@@ -36,12 +36,13 @@ def reconcile(symbol, bars, validation, scenarios):
     rules = rules_for(symbol, validation)
     if [case["rule"] for case in scenarios] != rules:
         raise DataError("LEAN_RULES")
-    prices = [float(b["close"]) for b in bars]
+    closes = [b["close"] for b in bars]
+    prices = [float(p) for p in closes]
     tradable = [b["tradable"] == "true" for b in bars]
     cases = []
     for case in scenarios:
         rule = case["rule"]
-        targets = decisions(prices, rule["family"], rule["period"], validation)
+        targets = decisions(closes, rule["family"], rule["period"], validation)
         _, ledger = simulate(prices, targets, tradable, first, rule["bps"])
         actual = case["rows"]
         if len(ledger) != len(actual):

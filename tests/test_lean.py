@@ -88,6 +88,21 @@ class LeanTests(unittest.TestCase):
             value = 10000 * 1.1 * 0.999 / 1.001 if volume == "1" else 10000
             self.assertAlmostEqual(actual[-1]["equity"], value, places=8)
 
+    def test_strict_sma_boundary_and_sub_float_tick_match_lean(self):
+        data = artificial()
+        for b in data["BTC/USDT"]:
+            b["close"] = "0.30"
+        for b in data["ETH/USDT"]:
+            b["close"] = "1000000.000000000000"
+        data["ETH/USDT"][140]["close"] = "1000000.000000000001"
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            replay = lean.replay(root, "b" * 64)
+            result = compare(root, replay)
+            self.assertEqual(result["differences"], 0, result)
+
     def test_forbidden_date_bad_volume_and_unknown_input(self):
         cases = [dict(sample(), url="other"), dict(sample(), mode="live")]
         bad_day = sample()

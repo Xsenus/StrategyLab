@@ -10,9 +10,8 @@ import numpy as np
 
 from dataset import ROOT, latest, publish, read_dataset, sync
 from history import default_root
-from lab import signals
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
-from portfolio import INITIAL, simulate
+from portfolio import INITIAL, signals, simulate
 from vision import (
     DAY,
     SCORE,
@@ -244,7 +243,7 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
             ]
         hold, costly = benchmarks[symbol]
         weights = (
-            decisions(prices, family, n, True)
+            decisions([r["close"] for r in bars], family, n, True)
             if validation
             else strategy(bars, family, n)
         )
