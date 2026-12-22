@@ -27,7 +27,7 @@ try {
         $events = @(Get-WinEvent -FilterHashtable $filter | ForEach-Object {
             $data = ([xml]$_.ToXml()).Event.EventData.Data
             if (($data | Where-Object Name -EQ TaskName).'#text' -eq "\$name") {
-                @{ id=$_.Id; time=$_.TimeCreated.ToUniversalTime().ToString('o')
+                @{ id=$_.Id; record=$_.RecordId; time=$_.TimeCreated.ToUniversalTime().ToString('o')
                    instance=($data | Where-Object Name -EQ InstanceId).'#text' }
             }
         })

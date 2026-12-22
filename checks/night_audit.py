@@ -51,20 +51,30 @@ def timestamp(value):
 
 def trigger(events, start):
     # Event 100 alone is also produced by a manual launch. Require the same instance.
-    ids = {e["instance"] for e in events if e["id"] == 100
-           and abs((timestamp(e["time"]) - start).total_seconds()) <= 2}
-    if len(ids) != 1 or not all(ids):
-        return "unknown", None
-    linked = [e for e in events if e["instance"] in ids]
+    unknown = ("unknown", None, None)
+    starts = [e for e in events if e["id"] == 100
+              and abs((timestamp(e["time"]) - start).total_seconds()) <= 2]
+    if len(starts) != 1:
+        return unknown
+    instance = starts[0]["instance"]
+    if not isinstance(instance, str) or not instance.strip():
+        return unknown
+    linked = [e for e in events if e["instance"] == instance]
     if any(e["id"] == 110 for e in linked):
-        return "manual", None
-    timers = [timestamp(e["time"]) for e in linked if e["id"] == 107]
-    ends = [timestamp(e["time"]) for e in linked if e["id"] == 102]
-    if (len(timers) == len(ends) == 1
-            and start - timedelta(seconds=30) <= timers[0] <= start + timedelta(seconds=2)
-            and start <= ends[0] <= start + timedelta(minutes=41)):
-        return "timer", ends[0]
-    return "unknown", None
+        return "manual", None, None
+    by_id = {e["id"]: e for e in linked}
+    if len(linked) != 3 or set(by_id) != {107, 100, 102}:
+        return unknown
+    ordered = [by_id[i] for i in (107, 100, 102)]
+    if any("record" in e for e in ordered):
+        ids = [e.get("record") for e in ordered]
+        if not all(type(i) is int for i in ids) or not 0 < ids[0] < ids[1] < ids[2]:
+            return unknown
+    timer, launched, end = [timestamp(e["time"]) for e in ordered]
+    if (start - timedelta(seconds=30) <= timer <= launched < end
+            and start <= end <= start + timedelta(minutes=41)):
+        return "timer", launched, end
+    return unknown
 
 
 def checked(path, digest, read):
@@ -74,6 +84,8 @@ def checked(path, digest, read):
 
 
 def verify_report(job, read):
+    require(isinstance(job["dataset"], str) and re.fullmatch(r"[a-f0-9]{64}", job["dataset"]),
+            "INVALID_DATA")
     path = "jobs/" + job["id"]
     report = checked(path, job["digest"], read)
     require(report["spec"] == job["spec"] and report["dataset"] == job["dataset"],
@@ -103,11 +115,12 @@ def audit(task, read=get):
         start = timestamp(task["start"])
         day = start.date().isoformat()
         planned = start.replace(hour=2, minute=0, second=0, microsecond=0)
-        cause, end = trigger(task["events"], start)
-        facts.update(planned=planned.isoformat(), started=start.isoformat(),
+        cause, launched, end = trigger(task["events"], start)
+        facts.update(planned=planned.isoformat() if start >= planned else None,
+                     started=start.isoformat(),
                      trigger=cause, lastTaskResult=task["result"])
         require(task["state"] == "Ready", "TASK_NOT_READY")
-        require(task["result"] == 0, "TASK_FAILED")
+        require(type(task["result"]) is int and task["result"] == 0, "TASK_FAILED")
         state = json.loads(read("state"))
         require(state["test"] is False, "TEST_DATABASE")
         # Same byte order as new Guid(ReadOnlySpan<byte>) in Nightly.ForDay.
@@ -120,12 +133,15 @@ def audit(task, read=get):
         require(len(matches) == 1, "JOB_COUNT")
         job = matches[0]
         require(job["id"] == key and job["spec"] == spec, "JOB_MISMATCH")
-        facts.update(job=key, attempts=job["attempts"])
+        facts["job"] = key
         require(job["state"] == "completed", "JOB_INCOMPLETE")
+        require(type(job["attempts"]) is int and 1 <= job["attempts"] <= 3, "INVALID_DATA")
+        facts["attempts"] = job["attempts"]
         facts["variants"] = verify_report(job, read)
         facts["digest"] = job["digest"]
         require(cause == "timer", "TIMER_UNCONFIRMED")
-        require(planned <= start <= timestamp(job["created"]) <= timestamp(job["updated"]) <= end,
+        require(start >= planned, "DELAYED_OR_UNKNOWN")
+        require(max(start, launched) <= timestamp(job["created"]) <= timestamp(job["updated"]) <= end,
                 "JOB_OUTSIDE_RUN")
         return dict(facts, status="MATCH")
     except AuditError as exc:
