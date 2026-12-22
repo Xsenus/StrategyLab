@@ -3,7 +3,9 @@ Lean Algorithmic Trading Engine v2.0. Copyright 2014 QuantConnect Corporation.
 Apache License 2.0, see ../licenses/LEAN.txt and ../sources.json.
 Changes: Python deque and float, no price data objects, IsReady returned with value.
 """
+
 from collections import deque
+
 
 class SMA:
     def __init__(self, period):

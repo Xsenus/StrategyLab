@@ -11,11 +11,13 @@
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -B src/test_lab.py -v
+.\.venv\Scripts\python.exe -B -m unittest discover -s src -v
 .\.venv\Scripts\python.exe -B src/lab.py
 ```
 
 В Linux и macOS используйте `python3.11 -m venv .venv` и `.venv/bin/python` вместо Windows-пути к интерпретатору. После установки зависимостей контрольный расчёт работает без сети и БД.
+
+[Регламент, поля JSON и коды ошибок](docs/experiment-v1.md)
 
 ## Что проверяем
 

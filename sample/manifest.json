@@ -19,9 +19,11 @@
   },
   "inputs": {
     "experiment.json": "a48448286590ed0df6a70254eb24654f6bba22fd5ce71e967e880352e7b65a86",
-    "src/lab.py": "17b32cc3a881a20a83b0f88680e46636c2a225ecd31452c7c978099e42930e1e",
-    "src/lean_sma.py": "3ab7362cacc2a0bf1aebe3043d8331ddfcb2e10d1c015d65dbd131d565dc6534",
+    "src/contracts.py": "2a35c2ccc581c0977ac17a25c932a0385dd1abfcf0a81491c593354c4991cfc7",
+    "src/lab.py": "8da1e3d6ea95f782924e068f77a0138a1b81492c5ab0ef91551d1eeaf67c38d9",
+    "src/lean_sma.py": "a774d17190546a267f06ea20aab49109e4149b72be31e1b58d9e83977eb85e07",
     "src/qt_reference.py": "1c6f3ab0e4649ecf3626509ca0474f69cfa4148c563e9a5b5b7444b4037da039",
-    "sources.json": "85329307aba53bb863f6d4e8bc0f6f5910c148deb8d4c1f24b2b7d2d2db76e41"
+    "sources.json": "85329307aba53bb863f6d4e8bc0f6f5910c148deb8d4c1f24b2b7d2d2db76e41",
+    "requirements.txt": "1f3c2040803fc04744bd62bb9fa19dbf4169d6d2a978827ded2bde2043e012cc"
   }
 }
