@@ -16,6 +16,7 @@ from vision import (
     STOP,
     SYMBOLS,
     TERMS,
+    VALIDATION_END,
     DataError,
     download,
     encode,
@@ -59,7 +60,7 @@ def publish(directory, files):
         raise DataError("RELEASE_CONFLICT")
 
 
-def import_pair(root, symbol, raw):
+def import_pair(root, symbol, raw, stop=STOP):
     with TemporaryDirectory(dir=root) as staging:
         path = Path(staging) / "input.csv"
         path.write_bytes(raw)
@@ -69,7 +70,7 @@ def import_pair(root, symbol, raw):
                 str(DLL),
                 "import",
                 str(path),
-                STOP.isoformat(),
+                stop.isoformat(),
                 str(root / "snapshots"),
             ],
             capture_output=True,
@@ -86,9 +87,9 @@ def import_pair(root, symbol, raw):
     if (
         meta["symbol"] != symbol
         or meta["venue"] != "BINANCE"
-        or meta["rows"] != DAYS
+        or meta["rows"] != (stop - START).days
         or meta["first"] != START.isoformat()
-        or meta["last"] != (STOP - DAY).isoformat()
+        or meta["last"] != (stop - DAY).isoformat()
     ):
         raise DataError("COVERAGE " + symbol)
     return meta
@@ -98,15 +99,16 @@ def latest(root):
     return require_id((root / "latest").read_text(encoding="ascii").strip())
 
 
-def sync(root, refresh=False):
+def sync(root, refresh=False, *, validation=False):
+    stop = VALIDATION_END if validation else STOP
     root.mkdir(parents=True, exist_ok=True)
     if not DLL.is_file():
         raise DataError("Build StrategyLab.slnx -c Release first")
-    inputs = download(root, refresh)
+    inputs = download(root, refresh, validation)
     series, quality = {}, {}
     for symbol in SYMBOLS:
         raw, pages = inputs[symbol]
-        meta = import_pair(root, symbol, raw)
+        meta = import_pair(root, symbol, raw, stop)
         snapshot = root / "snapshots" / require_id(meta["id"])
         series[symbol] = dict(
             id=meta["id"],
@@ -125,7 +127,7 @@ def sync(root, refresh=False):
         )
     report = encode(quality)
     manifest = dict(
-        profile=PROFILE,
+        profile=PROFILE if not validation else "vision-spot/validation-2021-2023/v1",
         calendar="1d UTC 24/7",
         series=series,
         quality_sha256=sha(report),
@@ -133,7 +135,7 @@ def sync(root, refresh=False):
         terms=TERMS,
         license="CC BY-NC-SA 4.0 + Vision Dataset Terms",
         available_utc="estimated at next UTC midnight, historical publication times unknown",
-        excluded="Before warmup and from 2021-01-01 UTC onwards",
+        excluded=f"Before warmup and from {stop} UTC onwards",
     )
     previous = latest(root) if (root / "latest").exists() else None
     if previous:
@@ -141,22 +143,24 @@ def sync(root, refresh=False):
             verified(root / "versions" / previous / "manifest.json", previous)
         )
         if {k: old.get(k) for k in manifest} == manifest:
-            read_dataset(root, previous)
+            read_dataset(root, previous, validation=validation)
             return previous
     body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
     version = sha(body)
     publish(
         root / "versions" / version, {"manifest.json": body, "quality.json": report}
     )
-    read_dataset(root, version)
+    read_dataset(root, version, validation=validation)
     replace(root / "latest", (version + "\n").encode())
     return version
 
 
-def read_dataset(root, version):
+def read_dataset(root, version, *, validation=False):
+    stop = VALIDATION_END if validation else STOP
+    profile = "vision-spot/validation-2021-2023/v1" if validation else PROFILE
     folder = root / "versions" / require_id(version)
     release = json.loads(verified(folder / "manifest.json", version))
-    if release["profile"] != PROFILE or set(release["series"]) != set(SYMBOLS):
+    if release["profile"] != profile or set(release["series"]) != set(SYMBOLS):
         raise DataError("UNSUPPORTED_DATASET")
     verified(folder / "quality.json", release["quality_sha256"])
     series = {}
@@ -168,7 +172,7 @@ def read_dataset(root, version):
             or m["id"] != entry["id"]
             or m["symbol"] != symbol
             or m["timeframe"] != "1d"
-            or m["as_of_utc"] != STOP.isoformat()
+            or m["as_of_utc"] != stop.isoformat()
         ):
             raise DataError("SNAPSHOT_METADATA")
         verified(snapshot / "source.csv", m["source_sha256"])
@@ -177,7 +181,7 @@ def read_dataset(root, version):
         if reader.fieldnames != (HEADER + ",tradable").split(","):
             raise DataError("BARS_HEADER")
         rows = list(reader)
-        if len(rows) != DAYS:
+        if len(rows) != (stop - START).days:
             raise DataError("COVERAGE")
         for i, row in enumerate(rows):
             if (

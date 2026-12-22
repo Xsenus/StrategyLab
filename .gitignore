@@ -17,6 +17,10 @@ appsettings.*.json
 **/snapshots/
 **/quarantine/
 **/reports/
+**/search/
+**/validation/
+**/latest
+**/.pending-*/
 **/versions/
 **/cache/
 *.zip.CHECKSUM

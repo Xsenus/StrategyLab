@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/apps/">
     <Project Path="apps/StrategyLab.Data/StrategyLab.Data.csproj" />
+    <Project Path="apps/StrategyLab.Web/StrategyLab.Web.csproj" />
   </Folder>
 </Solution>

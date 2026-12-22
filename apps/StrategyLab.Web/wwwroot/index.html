@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · Поиск стратегий</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="#overview"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="#overview" data-icon="grid">Обзор</a>
+          <a href="#runs" data-icon="history">Запуски</a>
+          <a href="#data" data-icon="database">Данные</a>
+        </nav>
+        <div class="right">
+          <span id="health" class="muted" role="status">Подключение…</span
+          ><button
+            class="icon"
+            data-icon="help"
+            id="help"
+            aria-label="Как проходит проверка"
+            title="Как проходит проверка"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1 id="title">Поиск стратегий</h1>
+          <div id="period" class="muted"></div>
+        </div>
+        <div class="actions">
+          <button
+            aria-label="Скачать CSV"
+            id="export"
+            data-icon="download"
+            hidden
+          >
+            Скачать CSV</button
+          ><button class="primary" data-icon="plus" id="start">
+            Новый поиск
+          </button>
+        </div>
+      </div>
+      <div id="test" class="notice" hidden>Тестовая база</div>
+      <div id="error" class="notice" role="alert" hidden></div>
+      <div role="status" id="notice" hidden></div>
+      <div id="active" hidden></div>
+      <section id="overview">
+        <div id="empty" class="box blank"><h2>Получаем результаты…</h2></div>
+        <div id="results" hidden>
+          <div class="overview">
+            <article class="box graph">
+              <div class="line">
+                <h2 id="chartTitle">Динамика капитала</h2>
+                <div
+                  class="seg"
+                  id="ranges"
+                  role="group"
+                  aria-label="Период графика"
+                ></div>
+              </div>
+              <div id="legend"></div>
+              <div
+                id="plot"
+                tabindex="0"
+                role="img"
+                aria-label="График капитала в USDT. Стрелки влево и вправо перемещают указатель"
+              ></div>
+              <div id="point" aria-live="polite" class="sr"></div>
+            </article>
+            <article class="box" id="focus"></article>
+          </div>
+          <article class="box listing">
+            <div class="line toolbar">
+              <div class="line">
+                <h2>Результаты поиска</h2>
+                <span class="count" id="count"></span>
+              </div>
+              <div class="filters">
+                <select id="scope" aria-label="Группа стратегий">
+                  <option value="core">Основные</option>
+                  <option value="near">Соседние окна</option>
+                  <option value="all">Все варианты</option>
+                </select>
+                <select id="pair" aria-label="Торговая пара">
+                  <option value="all">Все пары</option>
+                  <option>BTC/USDT</option>
+                  <option>ETH/USDT</option>
+                </select>
+                <select id="family" aria-label="Семейство">
+                  <option value="all">Все правила</option>
+                  <option value="sma">SMA</option>
+                  <option value="momentum">Импульс</option>
+                </select>
+                <select id="status" aria-label="Статус"></select>
+              </div>
+            </div>
+            <div
+              class="scroll"
+              tabindex="0"
+              role="region"
+              aria-label="Результаты поиска"
+            >
+              <table aria-label="Сравнение стратегий">
+                <thead id="cols"></thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+            <div id="paging" class="line"></div>
+          </article>
+        </div>
+      </section>
+      <section id="runs" hidden></section>
+      <section id="data" hidden></section>
+      <footer>
+        StrategyLab · Локальное исследование
+        <span>Binance Vision · 1 день · UTC</span>
+      </footer>
+    </main>
+    <dialog id="new" aria-labelledby="newTitle">
+      <form id="form">
+        <div class="line">
+          <h2 id="newTitle">Новый поиск</h2>
+          <button
+            type="button"
+            data-close
+            class="icon"
+            data-icon="x"
+            aria-label="Закрыть"
+          ></button>
+        </div>
+        <fieldset>
+          <legend>Режим расчёта</legend>
+          <label class="choice"
+            ><input type="radio" name="mode" value="explore" checked /><span
+              ><b>Подбор параметров</b
+              ><small>2019–2020 · собственная сетка окон</small></span
+            ></label
+          >
+          <label class="choice"
+            ><input type="radio" name="mode" value="validation" /><span
+              ><b>Проверка по протоколу</b
+              ><small>2021–2023 · шесть последовательных полугодий</small></span
+            ></label
+          >
+        </fieldset>
+        <div id="custom">
+          <div class="fields">
+            <label
+              >Инструмент<select name="symbol">
+                <option value="ALL">Обе пары</option>
+                <option value="BTC">BTC/USDT</option>
+                <option value="ETH">ETH/USDT</option>
+              </select></label
+            >
+            <label
+              >Правило<select name="family">
+                <option value="all">Оба правила</option>
+                <option value="sma">SMA</option>
+                <option value="momentum">Импульс</option>
+              </select></label
+            >
+          </div>
+          <div class="fields">
+            <label
+              >От, дней<input
+                name="min"
+                type="number"
+                min="5"
+                max="120"
+                value="20"
+                required /></label
+            ><label
+              >До, дней<input
+                name="max"
+                type="number"
+                min="5"
+                max="120"
+                value="120"
+                required /></label
+            ><label
+              >Шаг<input
+                name="step"
+                type="number"
+                min="1"
+                max="115"
+                value="10"
+                required
+            /></label>
+          </div>
+        </div>
+        <p id="locked" hidden>
+          12 исходных гипотез и 24 соседних окна. Пороги и поправка на перебор
+          зафиксированы до просмотра данных.
+        </p>
+        <div class="info" id="budget"></div>
+        <div id="formError" role="alert"></div>
+        <div class="actions end">
+          <button type="button" data-close>Отмена</button
+          ><button class="primary" id="submit" data-icon="play">
+            Запустить поиск
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="modal" aria-labelledby="modalTitle">
+      <div class="line">
+        <h2 id="modalTitle">Подробнее</h2>
+        <button
+          data-close
+          class="icon"
+          data-icon="x"
+          aria-label="Закрыть"
+        ></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+  </body>
+</html>
