@@ -68,6 +68,28 @@ sealed class Registry(NpgsqlDataSource pool)
             """, id);
         return await cmd.ExecuteNonQueryAsync() == 1;
     }
+    public async Task<string?> State(Guid id)
+    {
+        await using var query = Query("select state from search_job where id=$1", id);
+        return await query.ExecuteScalarAsync() as string;
+    }
+
+    public async Task<string[]> Previous(Storage storage, string day)
+    {
+        await using var query = Query("""
+            select distinct r.digest from search_job j join search_result r using (fingerprint)
+            where j.state='completed' and j.spec->>'mode'='research' and j.spec->>'day'<$1
+            """, day);
+        await using var reader = await query.ExecuteReaderAsync();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync())
+        {
+            using var doc = JsonDocument.Parse(storage.Summary(reader.GetString(0)));
+            foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
+                keys.Add(row.GetProperty("id").GetString()!);
+        }
+        return keys.Order(StringComparer.Ordinal).ToArray();
+    }
     public async Task<string?> Digest(Guid id)
     {
         await using var cmd = Query("""

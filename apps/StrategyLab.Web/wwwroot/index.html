@@ -6,6 +6,7 @@
     <title>StrategyLab · Поиск стратегий</title>
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="styles.css" />
+    <script defer src="study.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -57,6 +58,7 @@
       <section id="overview">
         <div id="empty" class="box blank"><h2>Получаем результаты…</h2></div>
         <div id="results" hidden>
+          <article id="study" class="box" hidden></article>
           <div class="overview">
             <article class="box graph">
               <div class="line">
@@ -152,6 +154,14 @@
               ><small>2021–2023 · шесть последовательных полугодий</small></span
             ></label
           >
+          <label class="choice"
+            ><input type="radio" name="mode" value="research" /><span
+              ><b>Ночное исследование</b
+              ><small id="nightTime"
+                >Три идеи ИИ и три контрольных варианта</small
+              ></span
+            ></label
+          >
         </fieldset>
         <div id="custom">
           <div class="fields">
@@ -201,6 +211,10 @@
         <p id="locked" hidden>
           12 исходных гипотез и 24 соседних окна. Пороги и поправка на перебор
           зафиксированы до просмотра данных.
+        </p>
+        <p id="nightHelp" hidden>
+          ИИ-исследователь учится на 2019 году. ИИ-критик независимо оценивает
+          результаты за 2020 год. Один отчёт в сутки, без платных запросов.
         </p>
         <div class="info" id="budget"></div>
         <div id="formError" role="alert"></div>

@@ -22,13 +22,20 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         }
     }
 
-    async Task Execute(Work job, CancellationToken stop)
+    internal async Task Execute(Work job, CancellationToken stop)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
         var token = timeout.Token;
         try
         {
+            var spec = JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web) ?? throw new InvalidDataException();
+            var previous = Array.Empty<string>();
+            if (spec.Mode == "research")
+            {
+                if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
+                previous = await db.Previous(storage, spec.Day);
+            }
             var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python")
             {
                 UseShellExecute = false,
@@ -47,6 +54,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 await worker.StandardInput.WriteAsync(JsonSerializer.Serialize(new
                 {
                     spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
+                    previous,
                     dataset = job.Dataset
                 }));
                 worker.StandardInput.Close();
@@ -76,7 +84,9 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 var stderr = await errors;
                 if (worker.ExitCode != 0 || digest == null)
                 {
-                    await db.Fail(job, stderr.Contains("DIGEST_MISMATCH") ? "DATA_CHANGED" : "CALCULATION");
+                    await db.Fail(job, stderr.Contains("DIGEST_MISMATCH") ? "DATA_CHANGED" :
+                        stderr.Contains("POOL_EXHAUSTED") ? "POOL_EXHAUSTED" :
+                        stderr.Contains("AUDIT_") ? "AUDIT_FAILED" : "CALCULATION");
                     return;
                 }
                 using var doc = JsonDocument.Parse(storage.Summary(digest));
@@ -86,6 +96,16 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web))
                     throw new InvalidDataException();
                 var rows = m.GetProperty("rows");
+                if (spec.Mode == "research")
+                {
+                    var study = m.GetProperty("research");
+                    var enabled = study.GetProperty("model").GetBoolean();
+                    var picks = rows.EnumerateArray().ToArray();
+                    if (picks.Length != (enabled ? 6 : 3) ||
+                        picks.Count(r => r.GetProperty("proposal").GetProperty("arm").GetString() == "baseline") != 3 ||
+                        picks.Any(r => previous.Contains(r.GetProperty("id").GetString())))
+                        throw new InvalidDataException();
+                }
                 foreach (var row in rows.EnumerateArray())
                     storage.Artifact(digest, row.GetProperty("id").GetString()!, row.GetProperty("hash").GetString()!);
                 if (m.TryGetProperty("bootstrap", out var hash)) storage.Artifact(digest, "bootstrap", hash.GetString()!);

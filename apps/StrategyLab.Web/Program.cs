@@ -37,6 +37,13 @@ builder.Services.AddHostedService<Runner>();
 var app = builder.Build();
 var registry = app.Services.GetRequiredService<Registry>();
 await registry.Verify(database);
+if (args.Contains("--nightly"))
+{
+    var worker = ActivatorUtilities.CreateInstance<Runner>(app.Services);
+    Environment.ExitCode = await Nightly.Run(registry, paths, worker);
+    await app.DisposeAsync();
+    return;
+}
 
 app.Use(async (ctx, next) =>
 {
@@ -61,11 +68,24 @@ app.Use(async (ctx, next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapGet("/api/state", async () => new
+app.MapGet("/api/state", async () =>
 {
-    jobs = await registry.List(),
-    test,
-    datasets = new[] { paths.Profile("explore"), paths.Profile("validation") }
+    var day = Nightly.Today();
+    return new
+    {
+        jobs = await registry.List(),
+        test,
+        night = new { day, id = Nightly.ForDay(day).Id, scheduled = !test && File.Exists("nightly.local.json") },
+        datasets = new[] { paths.Profile("explore"), paths.Profile("validation") }
+    };
+});
+app.MapPost("/api/research", async () =>
+{
+    var request = Nightly.ForDay(Nightly.Today());
+    var dataset = paths.Latest("explore");
+    if (dataset == null) return Results.Conflict(new { error = "NO_DATA" });
+    return await registry.Enqueue(request, dataset) ? Results.Ok(new { request.Id }) :
+        Results.Conflict(new { error = "BUSY" });
 });
 app.MapPost("/api/jobs", async (Request request) =>
 {
@@ -86,7 +106,7 @@ app.MapGet("/api/jobs/{id:guid}", async (Guid id) =>
 app.MapGet("/api/jobs/{id:guid}/variants/{key}", async (Guid id, string key) =>
 {
     var digest = await registry.Digest(id);
-    if (digest is null || !Regex.IsMatch(key, "^(BTC|ETH)-(sma|momentum)-[0-9]{1,3}$")) return Results.NotFound();
+    if (digest is null || !Regex.IsMatch(key, "^(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}$")) return Results.NotFound();
     using var doc = JsonDocument.Parse(paths.Summary(digest));
     foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
         if (row.GetProperty("id").GetString() == key)
@@ -96,15 +116,26 @@ app.MapGet("/api/jobs/{id:guid}/variants/{key}", async (Guid id, string key) =>
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
 
-record Spec(string Mode, string Symbol, string Family, int Min, int Max, int Step)
+record Spec(string Mode, string Symbol, string Family, int Min, int Max, int Step,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Day = null)
 {
     public bool Valid()
     {
+        if (Day != null) return false;
         if (Mode == "validation") return this == new Spec("validation", "ALL", "all", 20, 120, 10);
-        if (Mode != "explore" || Symbol is not ("BTC" or "ETH" or "ALL") ||
-            Family is not ("sma" or "momentum" or "all") ||
+        string[] families = ["sma", "momentum", "rsi", "macd", "bollinger", "atr", "breakout"];
+        var pairs = families.SelectMany((f, i) => families.Skip(i + 1).Select(other => f + "-and-" + other)).ToArray();
+        int factor = Family switch
+        {
+            "all" => 2,
+            "single" => families.Length,
+            "combined" => pairs.Length,
+            _ when families.Contains(Family) || pairs.Contains(Family) => 1,
+            _ => 0
+        };
+        if (Mode != "explore" || Symbol is not ("BTC" or "ETH" or "ALL") || factor == 0 ||
             Min < 5 || Max < Min || Max > 120 || Step is < 1 or > 115) return false;
-        return ((Max - Min) / Step + 1) * (Symbol == "ALL" ? 2 : 1) * (Family == "all" ? 2 : 1) <= 160;
+        return ((Max - Min) / Step + 1) * (Symbol == "ALL" ? 2 : 1) * factor <= 160;
     }
 }
 record Request(Guid Id, Spec Spec);

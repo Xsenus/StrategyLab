@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  moon: "M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z M17 4v6m-3-3h6",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   history: "M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v5l4 2",
   database:
@@ -19,7 +20,9 @@ document
   .querySelectorAll("[data-icon]")
   .forEach((b) => b.insertAdjacentHTML("afterbegin", icon(b.dataset.icon)));
 const labels = {
-  INSUFFICIENT: "Мало циклов",
+  INSUFFICIENT: "Мало данных",
+  REJECT: "Отклонена",
+  INVESTIGATE: "На разбор",
   NEIGHBOR: "Соседнее окно",
   REJECTED: "Отклонена",
   REVIEW: "На разбор",
@@ -44,7 +47,7 @@ const tone = (v) => (v > 0 ? "positive" : v < 0 ? "negative" : "");
 const metric = (label, v) => `<div><small>${label}</small><b>${v}</b></div>`;
 const asset = (s) =>
   `<span class="asset"><span class="coin ${s[0] === "E" ? "eth" : ""}" aria-hidden="true">${s[0] === "B" ? "₿" : "♦"}</span>${s}</span>`;
-const rule = (r) => (r.family === "sma" ? "SMA" : "Импульс") + " " + r.period;
+const rule = (r) => labelRule(r.family) + " " + r.period;
 const day = (d) => d.split("-").reverse().join(".");
 const time = (t) =>
   new Date(t).toLocaleString("ru-RU", {
@@ -55,8 +58,13 @@ const time = (t) =>
     second: "2-digit",
   });
 const mode = (m) =>
-  m === "validation" ? "Проверка по протоколу" : "Подбор параметров";
-const span = (m) => (m === "validation" ? "2021–2023" : "2019–2020");
+  m === "research"
+    ? "Исследование ИИ"
+    : m === "validation"
+      ? "Проверка по протоколу"
+      : "Подбор параметров";
+const span = (m) =>
+  m === "research" ? "2020" : m === "validation" ? "2021–2023" : "2019–2020";
 const perPage = 10;
 let state = { jobs: [], datasets: [] },
   run,
@@ -247,8 +255,7 @@ async function load(job) {
             `<option value="${v}">${labels[v]} (${report.rows.filter((r) => r.status === v).length})</option>`,
         )
         .join("");
-    $("scope").hidden = job.spec.mode !== "validation";
-    $("scope").value = $("scope").hidden ? "all" : "core";
+    renderStudy();
     $("pair").value = $("family").value = "all";
     year = "";
     asc = false;
@@ -287,7 +294,7 @@ function renderRuns() {
             s = j.spec;
           modal(
             "Параметры запуска",
-            `<p>${mode(s.mode)} · ${span(s.mode)}</p><p>${s.mode === "explore" ? escape([s.symbol, s.family, s.min + "–" + s.max + " дней", "шаг " + s.step].join(" · ")) : "12 основных гипотез, 24 соседних окна, 6 полугодий"}</p><h3>Задание</h3><code>${j.id}</code><h3>Снимок</h3><code>${j.dataset}</code><h3>Хеш результата</h3><code>${j.digest || "—"}</code>`,
+            `<p>${mode(s.mode)} · ${span(s.mode)}</p><p>${batchMeta(s)}</p><h3>Задание</h3><code>${j.id}</code><h3>Снимок</h3><code>${j.dataset}</code><h3>Хеш результата</h3><code>${j.digest || "—"}</code>`,
           );
         }),
     );
@@ -338,7 +345,7 @@ function renderTable() {
   const match = (id, v) => $(id).value === "all" || $(id).value === v;
   visible = report.rows.filter(
     (r) =>
-      match("scope", r.core ? "core" : "near") &&
+      match("scope", r.proposal?.arm ?? (r.core ? "core" : "near")) &&
       match("family", r.family) &&
       match("pair", r.symbol) &&
       match("status", r.status),
@@ -385,7 +392,7 @@ function renderTable() {
     part
       .map(
         (r) =>
-          `<tr data-id="${r.id}"><td><button class="cell" aria-label="${rule(r)} · ${r.symbol}">${rule(r)}</button></td><td>${asset(r.symbol)}</td><td>${spark(r)}</td><td class="${tone(r.net)}"><b>${pct(r.net)}</b></td><td class="${tone(r.edge)}">${sign(r.edge)} б.п.</td><td>−${num(r.dd)}%</td><td>${r.cycles}</td><td>${num(r.sharpe)}</td><td>${pill(r.status)}</td></tr>`,
+          `<tr data-id="${r.id}"><td><button class="cell" aria-label="${rule(r)} · ${r.symbol}">${rule(r)}</button>${r.proposal ? `<small class="originTag">${groupName(r.proposal.arm)}</small>` : ""}</td><td>${asset(r.symbol)}</td><td>${spark(r)}</td><td class="${tone(r.net)}"><b>${pct(r.net)}</b></td><td class="${tone(r.edge)}">${sign(r.edge)} б.п.</td><td>−${num(r.dd)}%</td><td>${r.cycles}</td><td>${num(r.sharpe)}</td><td>${pill(r.status)}</td></tr>`,
       )
       .join("") ||
     '<tr><td colspan="9">Нет совпадений. <button class="link" id="clear">Сбросить фильтры</button></td></tr>';
@@ -437,6 +444,7 @@ function highlight() {
     });
 }
 async function select(r) {
+  if (selected === r && detail) return;
   const token = ++seq;
   selected = r;
   detail = null;
@@ -590,7 +598,8 @@ function details() {
   modal(
     rule(r) + " · " + r.symbol,
     `<p>${pill(r.status)}　${span(report.spec.mode)} · 10 б.п. на сторону</p>
- <p>${r.family === "sma" ? "Вход, когда цена закрытия выше средней за " + r.period + " дней." : "Вход, когда цена закрытия выше цены " + r.period + " дней назад."} В остальных случаях позиция закрывается на следующем закрытии.</p>
+ ${explainRule(r.family, r.period)}
+ ${explainDecision(r)}
  ${r.reasons.length ? `<ul>${r.reasons.map((s) => `<li>${escape(s)}</li>`).join("")}</ul>` : ""}
  <div class="stats">${metric("Доходность", pct(r.net))}${metric("К удержанию", sign(r.net - r.hold) + " п.п.")}${metric("Просадка удержания", "−" + num(r.holdDD) + "%")}
  ${metric("При расходах 20 б.п.", sign(r.stress) + " б.п./день")}${metric("Задержка +1 день", sign(r.late) + " б.п./день")}${metric("В позиции", num(m.invested_pct, 1) + "%")}</div>
@@ -645,30 +654,42 @@ function csv(name, rows, keys) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 $("export").onclick = () =>
-  csv("StrategyLab-" + run.id.slice(0, 8), visible, [
-    "symbol",
-    "family",
-    "period",
-    "net",
-    "hold",
-    "edge",
-    "dd",
-    "cycles",
-    "sharpe",
-    "stress",
-    "late",
-    "status",
-  ]);
+  csv(
+    "StrategyLab-" + run.id.slice(0, 8),
+    visible.map((r) => ({
+      ...r,
+      arm: r.proposal?.arm,
+      prediction: r.proposal?.prediction,
+      lower_bps: r.critic?.lowerBps,
+    })),
+    [
+      ...(report.research ? ["arm", "prediction", "lower_bps"] : []),
+      "symbol",
+      "family",
+      "period",
+      "net",
+      "hold",
+      "edge",
+      "dd",
+      "cycles",
+      "sharpe",
+      "stress",
+      "late",
+      "status",
+    ],
+  );
 document
   .querySelectorAll("[data-close]")
   .forEach((b) => (b.onclick = () => b.closest("dialog").close()));
 const form = $("form");
+configurePicker(form);
 function config() {
   const fields = Object.fromEntries(
     [...form.elements]
       .filter((e) => e.name && (e.type !== "radio" || e.checked))
       .map((e) => [e.name, e.value]),
   );
+  if (fields.mode === "research") return { mode: "research" };
   return fields.mode === "validation"
     ? {
         mode: "validation",
@@ -682,16 +703,39 @@ function config() {
 }
 function setup() {
   const s = config(),
-    fixed = s.mode === "validation";
-  $("custom").hidden = fixed;
+    fixed = s.mode === "validation",
+    night = s.mode === "research";
+  $("nightHelp").hidden = !night;
+  $("nightTime").textContent = state.night?.scheduled
+    ? "Каждый день · 02:00 по Новосибирску"
+    : "Три идеи ИИ и три контрольных варианта";
+  const today = state.jobs.find((j) => j.id === state.night?.id);
+  $("submit").lastChild.textContent =
+    night && today?.state === "completed"
+      ? "Открыть отчёт за сегодня"
+      : "Запустить поиск";
+  $("custom").hidden = fixed || night;
   $("locked").hidden = !fixed;
   $("custom")
     .querySelectorAll("input,select")
-    .forEach((e) => (e.disabled = fixed));
+    .forEach((e) => (e.disabled = fixed || night));
+  if (night) {
+    const err = !state.datasets.find((d) => d.mode === "explore")?.ready
+      ? "Нет снимка разработки."
+      : today && today.state !== "completed"
+        ? "Сегодняшний запуск уже зарегистрирован. Откройте историю."
+        : "";
+    $("formError").textContent = err;
+    $("budget").textContent = today
+      ? "Запуск за сегодня · " + labels[today.state]
+      : "21 сочетание · две пары · окна от 5 до 120 дней";
+    $("submit").disabled = !!err || submitting;
+    return;
+  }
   const count = fixed
     ? 36
     : (Math.floor((s.max - s.min) / s.step) + 1) *
-      (s.family === "all" ? 2 : 1) *
+      ({ all: 2, single: 7, combined: 21 }[s.family] || 1) *
       (s.symbol === "ALL" ? 2 : 1);
   const err = !state.datasets.find((d) => d.mode === s.mode)?.ready
     ? "Снимок недоступен. Откройте раздел «Данные»."
@@ -728,7 +772,10 @@ form.onsubmit = async (e) => {
   submitting = true;
   $("start").disabled = $("submit").disabled = true;
   try {
-    const res = await api("jobs", { id: formId, spec });
+    const res =
+      spec.mode === "research"
+        ? await api("research", {})
+        : await api("jobs", { id: formId, spec });
     lastActive = res.id;
     note("");
     $("new").close();

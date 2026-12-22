@@ -11,6 +11,7 @@ import numpy as np
 from dataset import ROOT, latest, publish, read_dataset, sync
 from history import default_root
 from lab import signals
+from indicators import COMBOS, FAMILIES, SINGLE, strategy
 from portfolio import INITIAL, simulate
 from vision import (
     DAY,
@@ -42,6 +43,13 @@ def protocol():
     return json.loads(body)
 
 
+def family_set(name):
+    presets = {"all": SINGLE[:2], "single": SINGLE, "combined": COMBOS}
+    if name in FAMILIES:
+        return (name,)
+    return presets.get(name, ()) if isinstance(name, str) else ()
+
+
 def grid(spec):
     if spec == FIXED:
         p = protocol()
@@ -60,7 +68,7 @@ def grid(spec):
         or set(spec) != set(FIXED)
         or spec["mode"] != "explore"
         or spec["symbol"] not in ("BTC", "ETH", "ALL")
-        or spec["family"] not in ("all", "sma", "momentum")
+        or not family_set(spec["family"])
         or not all(type(spec[k]) is int for k in ("min", "max", "step"))
         or not 5 <= spec["min"] <= spec["max"] <= 120
         or not 1 <= spec["step"] <= 115
@@ -70,8 +78,7 @@ def grid(spec):
         (s, f, n, True)
         for s in SYMBOLS
         if spec["symbol"] in ("ALL", s[:3])
-        for f in ("sma", "momentum")
-        if spec["family"] in ("all", f)
+        for f in family_set(spec["family"])
         for n in range(spec["min"], spec["max"] + 1, spec["step"])
     ]
     if not 1 <= len(rows) <= 160:
@@ -166,31 +173,42 @@ def compact(value):
     ).encode()
 
 
-def search(root, spec, version, progress=lambda n: None):
-    choices = grid(spec)
+def search(root, spec, version, progress=lambda n: None, previous=()):
+    night = spec.get("mode") == "research"
+    choices = [] if night else grid(spec)
     validation = spec["mode"] == "validation"
     data = root / "validation" if validation else root
     series = read_dataset(data, version, validation=validation)
     begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
+    sources = [
+        "search",
+        "portfolio",
+        "dataset",
+        "vision",
+        "lab",
+        "lean_sma",
+        "qt_reference",
+        "indicators",
+    ]
+    if night:
+        from research import TEST, checked_replay, plan_night, review, compare_arms
+
+        begin = TEST
+        choices, book, study = plan_night(series, spec, previous, replay, progress)
+        sources.extend(["research", "verify_research"])
+        if study["model"]:
+            sources.append("agents_lab")
     first = (begin - START).days
     windows = folds() if validation else []
     spec_hash = sha(
         compact(
             dict(
                 spec=spec,
+                previous=sorted(set(previous)) if night else [],
                 version=version,
                 protocol=PLAN_SHA,
                 code={
-                    n: sha((ROOT / "src" / (n + ".py")).read_bytes())
-                    for n in (
-                        "search",
-                        "portfolio",
-                        "dataset",
-                        "vision",
-                        "lab",
-                        "lean_sma",
-                        "qt_reference",
-                    )
+                    n: sha((ROOT / "src" / (n + ".py")).read_bytes()) for n in sources
                 },
                 numpy=np.__version__,
                 python=sys.version.split()[0],
@@ -210,6 +228,10 @@ def search(root, spec, version, progress=lambda n: None):
         source="Binance Vision · CC BY-NC-SA 4.0",
         rows=[],
     )
+
+    def calculate(*args):
+        return checked_replay(replay, *args) if night else replay(*args)
+
     details, deltas, benchmarks = {}, [], {}
     for index, (symbol, family, n, core) in enumerate(choices):
         bars = series[symbol]
@@ -217,13 +239,18 @@ def search(root, spec, version, progress=lambda n: None):
         tradable = [r["tradable"] == "true" for r in bars]
         if symbol not in benchmarks:
             benchmarks[symbol] = [
-                replay(prices, [1] * len(prices), tradable, first, b) for b in (10, 20)
+                calculate(prices, [1] * len(prices), tradable, first, b)
+                for b in (10, 20)
             ]
         hold, costly = benchmarks[symbol]
-        weights = decisions(prices, family, n, validation)
-        metrics, ledger, equity, net = replay(prices, weights, tradable, first, 10)
-        stress = replay(prices, weights, tradable, first, 20)
-        late = replay(prices, [0] + weights[:-1], tradable, first, 10)
+        weights = (
+            decisions(prices, family, n, True)
+            if validation
+            else strategy(bars, family, n)
+        )
+        metrics, ledger, equity, net = calculate(prices, weights, tradable, first, 10)
+        stress = calculate(prices, weights, tradable, first, 20)
+        late = calculate(prices, [0] + weights[:-1], tradable, first, 10)
         delta = net - hold[3]
         deltas.append(delta)
         edges = [
@@ -286,7 +313,21 @@ def search(root, spec, version, progress=lambda n: None):
                 .tolist(),
             )
         )
-        progress(3 + int(85 * (index + 1) / len(choices)))
+        if night:
+            row = output["rows"][-1]
+            audit = review(row, delta * 10000, study["seed"])
+            row.update(
+                proposal=book[key],
+                critic=audit,
+                status=audit["verdict"],
+                reasons=audit["reasons"],
+            )
+            progress(68 + int(25 * (index + 1) / len(choices)))
+        else:
+            progress(3 + int(85 * (index + 1) / len(choices)))
+    if night:
+        study["arms"] = compare_arms(output["rows"])
+        output["research"] = study
     if validation:
         plan = protocol()["bootstrap"]
         matrix = np.column_stack(deltas)
@@ -328,7 +369,11 @@ def main():
         else:
             job = {"spec": FIXED, "dataset": latest(root / "validation")}
         digest = search(
-            root, job["spec"], job["dataset"], lambda n: print(n, flush=True)
+            root,
+            job["spec"],
+            job["dataset"],
+            lambda n: print(n, flush=True),
+            job.get("previous", []),
         )
         print(digest)
         return 0
