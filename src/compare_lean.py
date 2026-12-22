@@ -53,7 +53,8 @@ def reconcile(symbol, bars, validation, scenarios):
                                                   "quantity", "equity")})
             changed = differences(expected, observed, prices[i])
             if changed:
-                issues.append(dict(index=i, fields=changed, python=expected, lean=observed))
+                issues.append(dict(index=i, fields=changed, python=expected, lean=observed,
+                                   close=bars[i]["close"], tradable=tradable[i]))
         cases.append(dict(symbol=symbol, rule=rule, bars=len(ledger), issues=issues))
     return cases
 
@@ -89,13 +90,49 @@ def compare(root, replay):
     return dict(result, digest=digest)
 
 
+def diagnose(root, digest, case, day):
+    """Recreate a mismatch on the original release, never substitute latest."""
+    path = root / "reports" / "comparison" / require_id(digest) / "comparison.json"
+    saved = json.loads(verified(path, digest))
+    if saved["status"] != "BLOCKED" or not 1 <= case <= len(saved["cases"]):
+        raise DataError("LEAN_CASE")
+    scenario = saved["cases"][case - 1]
+    original = next((r for r in scenario["issues"] if r["python"]["day"] == day), None)
+    if original is None:
+        raise DataError("LEAN_DAY")
+    from lean_replay import replay
+
+    fresh = replay(root, saved["dataset"], validation=saved["mode"] == "validation")
+    current = compare(root, fresh)
+    other = root / "reports" / "comparison" / current["digest"] / "comparison.json"
+    now = json.loads(verified(other, current["digest"]))
+    match = next((c for c in now["cases"] if c["symbol"] == scenario["symbol"]
+                  and c["rule"] == scenario["rule"]), None)
+    if match is None:
+        raise DataError("LEAN_CASE_CHANGED")
+    issue = next((r for r in match["issues"] if r["python"]["day"] == day), None)
+    return dict(status="BLOCKED", original=digest, current=current["digest"],
+                reproduced=issue == original, same_build=fresh == saved["replay"],
+                symbol=scenario["symbol"], rule=scenario["rule"], day=day,
+                original_fields=original["fields"], current_fields=issue["fields"] if issue else [])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path)
-    parser.add_argument("--replay", required=True, help="LEAN manifest digest")
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--replay", help="LEAN manifest digest")
+    choice.add_argument("--diagnose", help="Blocked comparison digest")
+    parser.add_argument("--case", type=int, help="One-based index in cases")
+    parser.add_argument("--day", help="Execution day in UTC")
     args = parser.parse_args()
+    if (args.diagnose is not None and (args.case is None or not args.day)
+            or args.replay is not None and (args.case is not None or args.day is not None)):
+        parser.error("--diagnose requires --case and --day")
     try:
-        result = compare(args.root or default_root(), args.replay)
+        root = args.root or default_root()
+        result = (compare(root, args.replay) if args.replay is not None else
+                  diagnose(root, args.diagnose, args.case, args.day))
         print(json.dumps(result))
         return 0 if result["status"] == "MATCH" else 4
     except DataError as error:

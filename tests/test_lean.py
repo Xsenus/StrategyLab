@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import lean_replay as lean  # noqa: E402
-from compare_lean import compare, differences  # noqa: E402
+from compare_lean import compare, diagnose, differences  # noqa: E402
 from portfolio import simulate  # noqa: E402
 from vision import DAY, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
 
@@ -103,3 +103,32 @@ class LeanTests(unittest.TestCase):
             for version in (None, "latest", "../history", "a" * 63):
                 with self.assertRaisesRegex(DataError, "INVALID_ID"):
                     lean.replay(Path("."), version)
+
+    def test_isolate_mismatch_and_keep_original_blocked(self):
+        data = artificial()
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            digest = lean.replay(root, "b" * 64)
+            from compare_lean import decisions
+
+            def faulty(prices, family, period, validation):
+                result = decisions(prices, family, period, validation)
+                if family == "sma" and period == 20:
+                    result[129] = 1 - result[129]
+                return result
+
+            with patch("compare_lean.decisions", faulty):
+                result = compare(root, digest)
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertEqual(result["first_error"], "2019-01-01")
+                issue = diagnose(root, result["digest"], 1, "2019-01-01")
+                self.assertTrue(issue["reproduced"])
+                self.assertIn("signal", issue["current_fields"])
+            replayed = diagnose(root, result["digest"], 1, "2019-01-01")
+            self.assertEqual(replayed["status"], "BLOCKED")
+            self.assertFalse(replayed["reproduced"])
+            self.assertEqual(replayed["current_fields"], [])
+            with self.assertRaisesRegex(DataError, "LEAN_CASE"):
+                diagnose(root, result["digest"], 0, "2019-01-01")
