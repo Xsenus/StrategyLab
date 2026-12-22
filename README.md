@@ -82,6 +82,8 @@ python -B -m unittest discover -s tests -v
 
 Пограничная дата исключена. Локальный снимок содержит три демонстрационные свечи, включая 29 февраля и один день с нулевым объёмом. Подробнее в [спецификации daily-v1](docs/daily-v1.md).
 
+Для [отдельного воспроизведения в LEAN](docs/lean.md) используйте полный идентификатор снимка разработки. Адаптер применяет индикаторы и учёт портфеля QuantConnect без доступа к бирже.
+
 ## Происхождение кода
 
 Вычислительная функция из [awesome-chatgpt-trading](https://github.com/51bodila/awesome-chatgpt-trading) и адаптация индикатора с тестами из [QuantConnect LEAN](https://github.com/QuantConnect/Lean) описаны в [sources.json](sources.json). Авторские уведомления и тексты лицензий сохранены в [licenses](licenses/).
