@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dataset import read_dataset, require_id
 from history import default_root
-from lab import series, signals
+from lab import series
 from portfolio import INITIAL
 from vision import DAY, SCORE, START, STOP, DataError, encode, sha
 
@@ -35,6 +35,8 @@ def inputs(root, version, symbol, rule):
     spec = dict(schema=1, mode="DEMO", playback="accelerated", dataset=version,
                 symbol=label, rule=rule, bps=10, initial=INITIAL,
                 first=str(SCORE), last=str(STOP - DAY))
+    if rule == "sma20":
+        spec["signal_model"] = "decimal-v1"
     return spec, bars
 
 
@@ -46,10 +48,16 @@ def decisions(bars, rule):
         price = Decimal(bar["close"])
         if not price.is_finite() or price <= 0:
             raise DataError("PAPER_PRICE")
-        prices.append(float(price))
+        prices.append(price)
     if len(prices) != (STOP - START).days:
         raise DataError("PAPER_CALENDAR")
-    return signals(prices, *RULES[rule])
+    family, n = RULES[rule]
+    if family != "sma":
+        return [int(family == "hold")] * len(prices)
+    with localcontext() as ctx:
+        ctx.prec = 34
+        return [int(i + 1 >= n and x * n > sum(prices[i + 1 - n:i + 1]))
+                for i, x in enumerate(prices)]
 
 
 def step(previous, bar, target, next_target):

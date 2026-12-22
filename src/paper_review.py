@@ -1,13 +1,28 @@
 """Reconcile the persisted DEMO ledger against the batch portfolio engine."""
 
 from datetime import date
+from fractions import Fraction
 from math import isclose
 from pathlib import Path
 
 from dataset import publish
-from lab import signals
 from portfolio import simulate
 from vision import DataError, encode, sha
+
+
+def reference_targets(journal):
+    """Reconstruct the trailing mean independently from exact rational prices."""
+    if journal.family != "sma":
+        return [int(journal.family == "hold")] * len(journal.bars)
+    n = journal.window
+    prices = [Fraction(b["close"]) for b in journal.bars]
+    total, result = Fraction(), []
+    for i, price in enumerate(prices):
+        total += price
+        if i >= n:
+            total -= prices[i - n]
+        result.append(int(i >= n - 1 and price > total / n))
+    return result
 
 
 def review(journal):
@@ -17,7 +32,7 @@ def review(journal):
     prices = [float(b["close"]) for b in journal.bars]
     tradable = [b["tradable"] == "true" for b in journal.bars]
     first = journal.first
-    targets = signals(prices, journal.family, journal.window)
+    targets = reference_targets(journal)
     # The full calendar keeps the final MARK fixed even during a partial replay.
     _, reference = simulate(prices, targets, tradable, first, spec["bps"])
     rows = []
@@ -31,6 +46,8 @@ def review(journal):
             mismatches.append("calendar")
         if actual["target"] != expected["signal"]:
             mismatches.append("target")
+        if actual["next_target"] != targets[first + i]:
+            mismatches.append("next_target")
         if actual["action"] != expected["action"]:
             mismatches.append("action")
         for field in ("cost", "cash", "quantity", "equity", "drawdown_pct"):

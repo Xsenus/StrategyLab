@@ -68,6 +68,20 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report["status"], "MATCH")
         self.assertEqual(report["rows"][0]["expected_action"], "BLOCKED")
 
+    def test_strict_decimal_signal_and_independent_check_of_next_day(self):
+        for i, level in enumerate(("0.30", "1000000.000000000000")):
+            for bar in self.bars:
+                bar["close"] = level
+            self.bars[FIRST + 1]["close"] = ("0.300000000001" if i == 0
+                                             else "1000000.000000000001")
+            journal = self.journal(f"decimal-{i}")
+            journal.apply("replay", SCORE + 3 * DAY)
+            self.assertEqual([x["action"] for x in journal.rows],
+                             ["NONE", "NONE", "BUY", "SELL"])
+            self.assertEqual(review(journal)["status"], "MATCH")
+            journal.rows[1]["next_target"] = 0
+            self.assertEqual(review(journal)["rows"][1]["mismatches"], ["next_target"])
+
     def test_self_contained_view_keeps_embedded_data_inert(self):
         body = {"label": "</script><script>unexpected()</script>"}
         page = html_view(json.dumps(body).encode()).decode()
