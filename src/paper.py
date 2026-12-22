@@ -96,6 +96,8 @@ class Journal:
         self.stream = sha(encode(spec))
         self.bars = bars
         self.targets = decisions(bars, spec["rule"])
+        self.family, self.window = RULES[spec["rule"]]
+        self.first = FIRST
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS paper_stream (
                 stream TEXT PRIMARY KEY, spec TEXT NOT NULL, head TEXT NOT NULL)""")
@@ -195,7 +197,7 @@ class Journal:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("replay", "status", "pause", "resume"))
+    parser.add_argument("action", choices=("replay", "status", "pause", "resume", "review"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--dataset", help="Explicit development snapshot id, otherwise synthetic")
     parser.add_argument("--symbol", choices=("BTC", "ETH"), default="BTC")
@@ -211,6 +213,12 @@ def main():
         path.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path / "demo.sqlite3", timeout=10)) as db:
             journal = Journal(db, spec, bars)
+            if args.action == "review":
+                from paper_review import save_review
+
+                result = save_review(path, journal)
+                print(json.dumps(result, allow_nan=False))
+                return 0 if result["status"] == "MATCH" else 4
             if args.action != "status":
                 journal.apply(args.action, args.through)
             print(json.dumps(journal.status(), allow_nan=False))
