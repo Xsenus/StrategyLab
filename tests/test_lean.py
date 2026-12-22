@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import lean_replay as lean  # noqa: E402
-from vision import DAY, START, STOP, SYMBOLS, DataError, sha  # noqa: E402
+from compare_lean import compare, differences  # noqa: E402
+from portfolio import simulate  # noqa: E402
+from vision import DAY, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
 
 
 def sample():
@@ -49,6 +51,42 @@ class LeanTests(unittest.TestCase):
                     self.assertEqual(case["rows"][-1]["day"], "2020-12-31")
                     self.assertEqual(case["rows"][-1]["action"], "MARK")
             self.assertFalse((root / "latest").exists())
+            with patch("compare_lean.read_dataset", return_value=artificial()):
+                result = compare(root, digest)
+                self.assertEqual(result["status"], "MATCH")
+                self.assertEqual(result["bars"], 32 * 731)
+                (folder / "ETH.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                    compare(root, digest)
+
+    def test_six_folds_same_signals_and_accounting(self):
+        data = artificial(VALIDATION_END)
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data) as read):
+            root, version = Path(work), "b" * 64
+            digest = lean.replay(root, version, validation=True)
+            result = compare(root, digest)
+            read.assert_called_once_with(root / "validation", version, validation=True)
+            self.assertEqual(result["status"], "MATCH", result)
+            self.assertEqual(result["bars"], 36 * 1095)
+
+    def test_known_round_trip_and_blocked_entry(self):
+        for volume in ("1", "0"):
+            request = sample()
+            request["bars"][1]["volume"] = volume
+            actual = lean.invoke(request)["scenarios"][0]["rows"]
+            _, rows = simulate([100, 150, 165, 330], [1, 0, 1, 0],
+                               [True, volume == "1", True, True], 1, 10)
+            self.assertEqual([r["action"] for r in actual],
+                             ["BUY", "SELL", "MARK"] if volume == "1"
+                             else ["BLOCKED", "NONE", "MARK"])
+            for i, (row, observed) in enumerate(zip(rows, actual, strict=True), 1):
+                expected = dict(row, day=str(START + i * DAY), signalDay=str(START + (i - 1) * DAY))
+                price = float(request["bars"][i]["close"])
+                self.assertEqual(differences(expected, observed, price), [])
+            value = 10000 * 1.1 * 0.999 / 1.001 if volume == "1" else 10000
+            self.assertAlmostEqual(actual[-1]["equity"], value, places=8)
 
     def test_forbidden_date_bad_volume_and_unknown_input(self):
         cases = [dict(sample(), url="other"), dict(sample(), mode="live")]
