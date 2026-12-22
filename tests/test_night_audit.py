@@ -70,6 +70,58 @@ class AuditTests(unittest.TestCase):
         self.task["events"] = []
         self.check("TIMER_UNCONFIRMED")
 
+    def test_completion_cannot_precede_trigger_or_launch(self):
+        events = self.task["events"]
+        events[0]["time"] = "2026-12-22T19:00:02Z"
+        events[1]["time"] = "2026-12-22T19:00:03Z"
+        events[2]["time"] = "2026-12-22T19:00:01.5Z"
+        self.job.update(created=self.task["start"], updated=events[2]["time"])
+        self.check("TIMER_UNCONFIRMED")
+        events[2]["time"] = "2026-12-22T19:01:00Z"
+        events[0]["time"] = "2026-12-22T19:00:02.5Z"
+        events[1]["time"] = "2026-12-22T19:00:02Z"
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_duplicate_or_ambiguous_events(self):
+        events = self.task["events"]
+        for event in list(events):
+            events.append(dict(event))
+            self.check("TIMER_UNCONFIRMED")
+            events.pop()
+        for order, event in enumerate(events, 42):
+            event["record"] = order
+        events.reverse()  # Get-WinEvent normally returns newest first.
+        self.check("MATCH")
+        events[0]["record"] = 41
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_attempts_required_for_completed_jobs(self):
+        for n in (0, -1, 4, None, False, True, 1.0, "1"):
+            self.job["attempts"] = n
+            self.check("INVALID_DATA")
+        self.job["attempts"] = 3
+        self.check("MATCH")
+
+    def test_matching_invalid_snapshot_still_rejected(self):
+        for value in (None, "", "z" * 64, "f" * 63, "a" * 65, "A" * 64, True, 10):
+            self.job["dataset"] = value
+            self.publish()
+            self.check("INVALID_DATA")
+
+    def test_previous_day_delay_has_no_confirmed_planned_time(self):
+        self.task["start"] = "2026-12-23T00:30:01+07:00"
+        for event in self.task["events"]:
+            event["time"] = ("2026-12-23T00:31:00+07:00" if event["id"] == 102
+                             else self.task["start"])
+        self.job.update(created=self.task["start"], updated="2026-12-23T00:30:40+07:00")
+        result = self.check("DELAYED_OR_UNKNOWN")
+        self.assertIsNone(result["planned"])
+        self.assertEqual(result["trigger"], "timer")
+
+    def test_actual_launch_cannot_follow_job_creation(self):
+        self.task["events"][1]["time"] = "2026-12-22T19:00:02.5Z"
+        self.check("JOB_OUTSIDE_RUN")
+
     def test_stale_job_or_late_completion(self):
         self.job["created"] = "2026-12-22T18:59:59Z"
         self.check("JOB_OUTSIDE_RUN")

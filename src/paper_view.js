@@ -11,6 +11,7 @@ const day = (s) => calendar.format(new Date(s));
 const text = (id, value) => { byId(id).textContent = value; };
 const action = {BUY: "Покупка", SELL: "Продажа", MARK: "Оценка", BLOCKED: "Пропуск", NONE: "Без сделки"};
 const reasons = {action: "действие", calendar: "дата", target: "сигнал", equity: "капитал",
+  next_target: "сигнал на следующий день",
   cash: "остаток", cost: "затраты", quantity: "количество", drawdown_pct: "просадка"};
 const rule = {cash: "Деньги", hold: "Удержание", sma20: "SMA 20"}[spec.rule];
 const source = spec.dataset.startsWith("synthetic-") ? "Искусственные цены" : "История разработки";
