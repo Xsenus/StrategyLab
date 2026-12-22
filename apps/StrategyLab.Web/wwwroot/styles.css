@@ -662,6 +662,17 @@ p {
   margin: 13px 0;
   line-height: 1.6;
 }
+.finding {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.finding > span:last-child {
+  flex-basis: 100%;
+}
 #content h3 {
   margin: 20px 0 8px;
 }
@@ -954,6 +965,158 @@ code {
   .end button {
     font-size: 13px;
     padding-inline: 10px;
+  }
+}
+#study {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr auto;
+  align-items: center;
+  gap: 22px;
+  padding: 17px 24px;
+  margin-bottom: 20px;
+}
+.summaryLabel {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.summaryLabel small,
+.arm span,
+.originTag {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.arm {
+  padding-left: 22px;
+  border-left: 1px solid var(--line);
+}
+.arm b {
+  font-size: 16px;
+}
+.moon {
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  background: #eef0ff;
+  color: #4e4cb2;
+  width: 41px;
+  height: 41px;
+  flex: none;
+}
+.moon svg {
+  width: 24px;
+  height: 24px;
+}
+.originTag {
+  font-size: 11.5px;
+  margin-top: 3px;
+}
+.REJECT {
+  background: #fff0ee;
+  color: #aa362e;
+}
+.INVESTIGATE {
+  background: #e4f7ef;
+  color: #076b4d;
+}
+#new select {
+  max-width: 100%;
+}
+#family {
+  max-width: 216px;
+}
+#focus .line {
+  flex-wrap: wrap;
+}
+#focus .metric .big {
+  font-size: clamp(26px, 2.4vw, 33px);
+}
+#new .choice small {
+  line-height: 1.35;
+}
+#modalTitle {
+  min-width: 0;
+}
+@media (max-width: 980px) {
+  #study {
+    grid-template-columns: 1fr 1fr;
+    gap: 15px;
+    padding: 16px;
+  }
+  .arm {
+    border: 0;
+    padding-left: 0;
+  }
+  .summaryLabel {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  #morning {
+    justify-self: end;
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+@media (max-width: 640px) {
+  #study {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .arm b {
+    font-size: 14px;
+  }
+  .arm span {
+    font-size: 11px;
+  }
+  .summaryLabel {
+    gap: 8px;
+  }
+  .moon {
+    width: 32px;
+    height: 32px;
+  }
+  .summaryLabel b {
+    font-size: 13px;
+  }
+  .summaryLabel small {
+    font-size: 11px;
+  }
+  #morning {
+    width: 100%;
+    height: 32px;
+    background: var(--shade);
+  }
+  #family {
+    max-width: none;
+  }
+  #rows .cell {
+    max-width: 128px;
+    white-space: normal;
+    text-align: left;
+    line-height: 1.35;
+  }
+  .graph #legend {
+    gap: 4px 12px;
+  }
+  #legend span {
+    white-space: normal;
+  }
+  .fields:first-child {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .end {
+    flex-wrap: wrap;
+  }
+  #new .choice {
+    padding: 9px;
+  }
+  #new .choice input {
+    flex: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
