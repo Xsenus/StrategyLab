@@ -1,0 +1,84 @@
+import errno
+import os
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
+
+import search_storage as storage
+from vision import DataError
+
+
+class SearchStorageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "search"
+        self.dest = self.root / ("a" * 64)
+        self.files = {"variant.json": b"x" * (storage.MIB - 2), "summary.json": b"{}"}
+        self.enterContext(patch.dict(os.environ, STRATEGYLAB_SEARCH_MIB="1",
+                                     STRATEGYLAB_RESERVE_MIB="0"))
+
+    def test_exact_limit_and_read_only_reuse(self):
+        storage.publish_report(self.dest, self.files)
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+        os.environ["STRATEGYLAB_SEARCH_MIB"] = "0"
+        with patch("search_storage.shutil.disk_usage", side_effect=AssertionError):
+            storage.publish_report(self.dest, self.files)
+            with self.assertRaisesRegex(DataError, "RELEASE_CONFLICT"):
+                storage.publish_report(self.dest, {"summary.json": b"other"})
+        self.assertEqual((self.dest / "summary.json").read_bytes(), b"{}")
+
+    def test_orphan_counts_and_resume_after_owner_raises_limit(self):
+        orphan = self.root / ".pending-old"
+        orphan.mkdir(parents=True)
+        (orphan / "partial").write_bytes(b"x")
+        with self.assertRaisesRegex(DataError, "DISK_LIMIT"):
+            storage.publish_report(self.dest, self.files)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((orphan / "partial").read_bytes(), b"x")
+        os.environ["STRATEGYLAB_SEARCH_MIB"] = "2"
+        storage.publish_report(self.dest, self.files)
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB + 1)
+
+    def test_minimum_free_space(self):
+        os.environ["STRATEGYLAB_RESERVE_MIB"] = "1"
+        with patch("search_storage.shutil.disk_usage") as disk:
+            disk.return_value.free = storage.MIB * 2 - 1
+            with self.assertRaisesRegex(DataError, "DISK_LIMIT"):
+                storage.publish_report(self.dest, self.files)
+            self.assertFalse(self.dest.exists())
+            disk.return_value.free += 1
+            storage.publish_report(self.dest, self.files)
+
+    def test_invalid_budget_is_not_unlimited(self):
+        for value in ("", "1.5", "-1", "nan", "0x20", "9" * 11):
+            with self.subTest(value=value), self.assertRaisesRegex(DataError, "DISK_CONFIG"):
+                os.environ["STRATEGYLAB_SEARCH_MIB"] = value
+                storage.publish_report(self.dest, self.files)
+        self.assertFalse(self.root.exists())
+
+    def test_out_of_space_during_staging(self):
+        with patch.object(Path, "write_bytes", side_effect=OSError(errno.ENOSPC, "private")):
+            with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                storage.publish_report(self.dest, self.files)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.root.glob(".pending-*")), [])
+        storage.publish_report(self.dest, self.files)
+
+    def test_two_writers_share_one_budget(self):
+        ready = Barrier(2)
+
+        def writer(name):
+            ready.wait(timeout=10)
+            try:
+                storage.publish_report(self.root / (name * 64), self.files)
+                return "OK"
+            except DataError as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(writer, "ab"), ["OK", "DISK_LIMIT"])
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
