@@ -2,7 +2,7 @@
 
 import math
 
-from lab import signals
+from portfolio import signals
 
 SINGLE = ("sma", "momentum", "rsi", "macd", "bollinger", "atr", "breakout")
 COMBOS = tuple(
@@ -54,7 +54,7 @@ def _atr(close, high, low, n):
 
 def _target(bars, close, family, n):
     if family in ("sma", "momentum"):
-        return signals(close, family, n)
+        return signals([b["close"] for b in bars], family, n)
     result = [0] * len(close)
     if family == "rsi":
         for i, value in enumerate(_rsi(close, n), n):
