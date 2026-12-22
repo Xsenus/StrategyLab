@@ -13,6 +13,14 @@ appsettings.*.json
 /datasets/
 /private/
 /runs/
+**/archives/
+**/snapshots/
+**/quarantine/
+**/reports/
+**/versions/
+**/cache/
+*.zip.CHECKSUM
+history.local.json
 /artifacts/
 /work/
 /tmp/
