@@ -1,4 +1,4 @@
-"""Public, read-only Binance Vision adapter for the development window."""
+"""Read-only spot archives. Two explicit profiles, no final-period endpoint."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ SYMBOLS = ("BTC/USDT", "ETH/USDT")
 SCORE = date(2019, 1, 1)
 START = SCORE - timedelta(days=130)
 STOP = date(2021, 1, 1)  # exclusive, including at the network boundary
+VALIDATION_END = date(2024, 1, 1)
 DAY = timedelta(days=1)
 LIMIT = 128 * 1024
 HEADER = "venue,symbol,day_utc,open,high,low,close,volume"
@@ -55,15 +56,15 @@ def replace(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def months():
+def months(validation=False):
     first = START.replace(day=1)
-    while first < STOP:
+    while first < (VALIDATION_END if validation else STOP):
         yield first
         first += DAY * calendar.monthrange(first.year, first.month)[1]
 
 
-def endpoint(symbol, first):
-    if symbol not in SYMBOLS or first not in months():
+def endpoint(symbol, first, validation=False):
+    if symbol not in SYMBOLS or first not in months(validation):
         raise DataError("OUTSIDE_DEVELOPMENT")
     pair = symbol.replace("/", "")
     return f"/data/spot/monthly/klines/{pair}/1d/{pair}-1d-{first:%Y-%m}.zip"
@@ -100,7 +101,7 @@ class Client:
         raise DataError(f"{reason} {path}")
 
 
-def decode_page(data, filename, first):
+def decode_page(data, filename, first, validation=False):
     """Allow one bounded CSV member, read in memory, never extract paths."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -110,7 +111,13 @@ def decode_page(data, filename, first):
             if info.file_size > LIMIT:
                 raise DataError("ZIP_SIZE")
             body = archive.read(info).decode("ascii")
-    except (zipfile.BadZipFile, zlib.error, RuntimeError, UnicodeError, EOFError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        RuntimeError,
+        UnicodeError,
+        EOFError,
+    ) as exc:
         raise DataError("ZIP_FORMAT") from exc
 
     expected = first
@@ -124,7 +131,10 @@ def decode_page(data, filename, first):
             or cells[6] != str(opening + 86_399_999)
         ):
             raise DataError("UTC_CALENDAR")
-        if expected >= STOP or expected >= datetime.now(UTC).date():
+        if (
+            expected >= (VALIDATION_END if validation else STOP)
+            or expected >= datetime.now(UTC).date()
+        ):
             raise DataError("NOT_CLOSED")
         values = cells[1:6]
         if not all(NUMBER.fullmatch(v) for v in values):
@@ -140,8 +150,8 @@ def decode_page(data, filename, first):
     return rows
 
 
-def load_month(root, symbol, first, get, refresh=False):
-    path = endpoint(symbol, first)
+def load_month(root, symbol, first, get, refresh=False, validation=False):
+    path = endpoint(symbol, first, validation)
     filename = path.rsplit("/", 1)[1]
     index = root / "cache" / (filename + ".json")
     now = utc_now()
@@ -181,11 +191,11 @@ def load_month(root, symbol, first, get, refresh=False):
                 raise DataError("CACHE_PROOF")
         else:
             if not checksum:
-                return load_month(root, symbol, first, get, True)
+                return load_month(root, symbol, first, get, True, validation)
             data = get(path)
         if sha(data) != digest:
             raise DataError("CHECKSUM_MISMATCH")
-        rows = decode_page(data, filename, first)
+        rows = decode_page(data, filename, first, validation)
     except DataError as exc:
         folder = root / "quarantine" / uuid4().hex
         replace(folder / "error.json", encode(dict(path=path, at=now, reason=str(exc))))
@@ -211,14 +221,16 @@ def load_month(root, symbol, first, get, refresh=False):
     return rows, meta
 
 
-def download(root, refresh=False):
+def download(root, refresh=False, validation=False):
     def collect(symbol):
         client = Client()
         records = [HEADER]
         pages = []
         try:
-            for first in months():
-                rows, page = load_month(root, symbol, first, client.get, refresh)
+            for first in months(validation):
+                rows, page = load_month(
+                    root, symbol, first, client.get, refresh, validation
+                )
                 pages.append(page)
                 records.extend(",".join(("BINANCE", symbol, *row)) for row in rows)
         finally:
