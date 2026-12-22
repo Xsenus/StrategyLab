@@ -1,0 +1,101 @@
+"""Synthetic archive and files. No database or credentials required."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from test_history import dataset, response, vision
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import registry_backup as backup  # noqa: E402
+from search import search  # noqa: E402
+
+
+class RegistryBackup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        with patch.object(vision.Client, "get", side_effect=response):
+            cls.version = dataset.sync(cls.root)
+        cls.spec = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)
+        cls.digest = search(cls.root, cls.spec, cls.version)
+        cls.report = cls.root / "search" / cls.digest
+        cls.summary = json.loads((cls.report / "summary.json").read_bytes())
+
+    def setUp(self):
+        time = "2026-03-01T04:30:59+00:00"
+        fingerprint = self.summary["fingerprint"]
+        self.job = dict(id=str(uuid.uuid4()), spec=self.spec, dataset=self.version, state="completed",
+                        created_at=time, updated_at=time, attempts=1, progress=100, lease=None,
+                        error=None, fingerprint=fingerprint)
+        self.result = dict(fingerprint=fingerprint, digest=self.digest, variants=1, created_at=time)
+        self.archive = dict(schema=1, results=[self.result], jobs=[self.job])
+
+    def data(self):
+        return json.dumps(self.archive).encode()
+
+    def test_exact_copy_verify_and_rollback_acknowledgement(self):
+        target = self.root / "one.registry.local.json"
+        self.archive["jobs"].append(dict(self.job, id=str(uuid.uuid4()), state="cancelled",
+                                         fingerprint=None, progress=0, attempts=0))
+        data = self.data()
+        with patch.object(backup, "database", return_value=data) as call:
+            info = backup.execute("export", self.root, target)
+            call.assert_called_once_with("export", b"")
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_DESTINATION"):
+                backup.execute("export", self.root, target)
+            self.assertEqual(call.call_count, 1)
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(info, dict(jobs=2, results=1, datasets=1, sha256=vision.sha(data),
+                                    status="EXPORTED"))
+        with patch.object(backup, "database", return_value=b"ROLLED_BACK") as call:
+            for action, expected in (("verify", "VERIFIED"), ("drill", "ROLLED_BACK")):
+                reply = backup.execute(action, self.root, target, info["sha256"])
+                self.assertEqual(reply["status"], expected)
+            call.assert_called_once_with("drill", data)
+            with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+                backup.execute("drill", self.root, target, "f" * 64)
+            self.assertEqual(call.call_count, 1)
+
+    def test_wrong_links_active_jobs_and_unexpected_fields(self):
+        for changes in (dict(fingerprint="b" * 64), dict(state="running"),
+                        dict(spec=dict(self.spec, symbol="BTC")), dict(lease=str(uuid.uuid4())),
+                        dict(attempts=0), dict(progress=99), dict(extra="unexpected")):
+            with patch.dict(self.job, changes), self.assertRaises(vision.DataError):
+                backup.verify(self.root, self.data())
+        self.archive["jobs"].append(self.job)
+        with self.assertRaisesRegex(vision.DataError, "REGISTRY_DUPLICATE"):
+            backup.verify(self.root, self.data())
+
+    def test_bad_snapshot_or_variant_blocks_before_db(self):
+        target = self.root / "damaged.registry.local.json"
+        target.write_bytes(self.data())
+        for item in (next((self.root / "snapshots").glob("*/source.csv")),
+                     self.report / "ETH-rsi-20.json"):
+            original = item.read_bytes()
+            try:
+                item.write_bytes(original + b"bad")
+                with patch.object(backup, "database") as call, self.assertRaisesRegex(
+                        vision.DataError, "DIGEST_MISMATCH"):
+                    backup.execute("drill", self.root, target, vision.sha(self.data()))
+                call.assert_not_called()
+            finally:
+                item.write_bytes(original)
+
+    def test_compiled_host_rejects_mixed_roles_before_connection(self):
+        for action, database in (("export", "strategylab_test"), ("drill", "strategylab_dev"),
+                                 ("drill", ""), ("other", "strategylab_test")):
+            env = dict(os.environ, STRATEGYLAB_PASSWORD="fake-credential", STRATEGYLAB_DATABASE=database)
+            run = subprocess.run(["dotnet", str(backup.DLL), "--registry-copy", action],
+                                 input=b"", env=env, capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(run.stdout, b"")
+            self.assertEqual(run.stderr.strip(), b"REGISTRY_COPY_CONFIGURATION")
