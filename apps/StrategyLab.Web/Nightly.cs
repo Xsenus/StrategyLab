@@ -17,7 +17,7 @@ static class Nightly
 
     // The console can finish this day's job even when the web server is down.
     // Claim() in the web server and here compete for the same fenced lease.
-    public static async Task<int> Run(Registry db, Storage storage, Runner worker)
+    public static async Task<int> Run(Registry db, Storage storage, Runner worker, QueueGate gate)
     {
         var request = ForDay(Today());
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(33));
@@ -39,6 +39,7 @@ static class Nightly
                 return 0;
             }
             if (state == "failed") { Console.Error.WriteLine("Research failed, see the registry."); return 3; }
+            if (await gate.IsStopped()) { Console.Error.WriteLine("Queue stopped."); return 6; }
             if (state == null)
             {
                 var dataset = storage.Latest("explore");

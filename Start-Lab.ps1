@@ -1,7 +1,19 @@
-param([switch] $TestDatabase, [switch] $Nightly)
+param([switch] $TestDatabase, [switch] $Nightly, [ValidateSet('Stop','Resume','Status')] [string] $Queue)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $db = if ($TestDatabase) { 'strategylab_test' } else { 'strategylab_dev' }
+if ($Queue) {
+    if ($Nightly) { throw 'Choose either -Nightly or -Queue.' }
+    $previousDatabase = $env:STRATEGYLAB_DATABASE
+    try {
+        $env:STRATEGYLAB_DATABASE = $db
+        dotnet apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll --queue $Queue
+        if ($LASTEXITCODE -ne 0) { throw 'Queue command failed.' }
+    } finally {
+        $env:STRATEGYLAB_DATABASE = $previousDatabase
+    }
+    return
+}
 $secretFile = Join-Path $PSScriptRoot "$db.dpapi"
 if (-not $env:STRATEGYLAB_DATA) {
     if (Test-Path -LiteralPath 'history.local.json') {

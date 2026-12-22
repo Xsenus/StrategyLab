@@ -6,6 +6,33 @@ using Npgsql;
 
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
+var gate = new QueueGate(database);
+if (args.Contains("--queue"))
+{
+    if (args.Length != 2 || args[0] != "--queue" ||
+        args[1].ToLowerInvariant() is not ("stop" or "resume" or "status"))
+    {
+        Console.Error.WriteLine("Expected --queue stop|resume|status");
+        Environment.ExitCode = 2;
+        return;
+    }
+    try
+    {
+        bool stopped = args[1].ToLowerInvariant() switch
+        {
+            "stop" => await gate.SetStopped(true),
+            "resume" => await gate.SetStopped(false),
+            _ => await gate.IsStopped()
+        };
+        Console.WriteLine($"{database} {(stopped ? "STOPPED" : "OPEN")}");
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine("Queue state unavailable");
+        Environment.ExitCode = 3;
+    }
+    return;
+}
 var port = test ? 5189 : 5188;
 var origin = $"http://127.0.0.1:{port}";
 var config = new NpgsqlConnectionStringBuilder
@@ -31,6 +58,7 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.ConfigureHttpJsonOptions(x => x.SerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow);
 var paths = new Storage(Path.GetFullPath(Environment.GetEnvironmentVariable("STRATEGYLAB_DATA") ?? "runs/history"));
 builder.Services.AddSingleton(paths);
+builder.Services.AddSingleton(gate);
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(config.ConnectionString));
 builder.Services.AddSingleton<Registry>();
 builder.Services.AddHostedService<Runner>();
@@ -40,7 +68,7 @@ await registry.Verify(database);
 if (args.Contains("--nightly"))
 {
     var worker = ActivatorUtilities.CreateInstance<Runner>(app.Services);
-    Environment.ExitCode = await Nightly.Run(registry, paths, worker);
+    Environment.ExitCode = await Nightly.Run(registry, paths, worker, gate);
     await app.DisposeAsync();
     return;
 }

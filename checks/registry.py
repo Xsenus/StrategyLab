@@ -1,6 +1,9 @@
 """Opt-in integration check. Creates test jobs only on the dedicated test web app."""
 
 import json
+import os
+from pathlib import Path
+import subprocess
 import time
 import uuid
 from http.client import HTTPConnection
@@ -38,6 +41,16 @@ def submit(spec):
     return request["id"]
 
 
+def queue(action):
+    root = Path(__file__).resolve().parents[1]
+    dll = root / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
+    env = dict(os.environ, STRATEGYLAB_DATABASE="strategylab_test")
+    env.pop("STRATEGYLAB_PASSWORD", None)
+    return subprocess.check_output(
+        ["dotnet", str(dll), "--queue", action], cwd=root, env=env, timeout=40, text=True
+    ).strip()
+
+
 def finish(key):
     for _ in range(100):
         rows = [row for row in call()["jobs"] if row["id"] == key]
@@ -56,6 +69,17 @@ if __name__ == "__main__":
     ):
         raise SystemExit("An idle test instance is required.")
     req = dict(id=str(uuid.uuid4()), spec=JOB)
+    if queue("status") != "strategylab_test OPEN":
+        raise SystemExit("Require an open test queue in this installation.")
+    try:
+        if queue("stop") != "strategylab_test STOPPED":
+            raise AssertionError("stop failed")
+        call("jobs", req, 409)
+        call("research", {}, 409)
+        assert [j["id"] for j in call()["jobs"]] == [j["id"] for j in initial["jobs"]]
+    finally:
+        if queue("resume") != "strategylab_test OPEN":
+            raise AssertionError("resume failed")
     call("jobs", req, 403, "https://example.com")
     call("jobs", dict(req, spec=dict(JOB, max=1000)), 400)
     call("jobs", dict(req, spec=dict(JOB, mode="validation")), 400)
