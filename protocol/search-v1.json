@@ -1,0 +1,66 @@
+{
+  "id": "walk-forward-v1",
+  "instruments": [
+    "BTC/USDT",
+    "ETH/USDT"
+  ],
+  "families": {
+    "sma": [
+      20,
+      50,
+      100
+    ],
+    "momentum": [
+      20,
+      60,
+      120
+    ]
+  },
+  "multipliers_pct": [
+    75,
+    100,
+    125
+  ],
+  "rounding": "half-up",
+  "universe": 36,
+  "eligible": 12,
+  "first_test": "2021-01-01",
+  "exclusive_end": "2024-01-01",
+  "train_months": 24,
+  "test_months": 6,
+  "folds": 6,
+  "capital": 10000,
+  "primary": "mean daily net return minus same-instrument buy and hold, UTC",
+  "cost_bps": [
+    10,
+    20
+  ],
+  "lags": [
+    1,
+    2
+  ],
+  "bootstrap": {
+    "resamples": 1999,
+    "block_days": [
+      14,
+      7,
+      28
+    ],
+    "seed": 2132175,
+    "mode": "circular, common indices, truncate final block, max centered mean, plus one"
+  },
+  "criteria": {
+    "min_cycles": 30,
+    "min_positive_folds": 4,
+    "max_adjusted_p": 0.05,
+    "positive_excess": true,
+    "stress_cost_positive": true,
+    "drawdown_not_worse": true
+  },
+  "sort": [
+    "daily_excess_desc",
+    "turnover_asc",
+    "id_asc"
+  ],
+  "holdout_enabled": false
+}
