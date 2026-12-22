@@ -1,0 +1,130 @@
+"""Record the empty-selection outcome. No command grants or consumes disclosure."""
+
+import argparse
+import json
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+from dataset import require_id, verified
+from lean_replay import rules_for
+from review_packet import candidates
+from search import FIXED, PLAN_SHA, protocol
+from vision import DAY, STOP, SYMBOLS, VALIDATION_END, DataError, encode, sha, utc_now
+
+
+def refusal(root, packet_id, scope):
+    """Use only the three pinned metadata files. No price loader or latest pointer."""
+    if scope not in ("demo", "research"):
+        raise DataError("DECISION_SCOPE")
+    plan = protocol()
+    path = root / "reports" / "review" / PLAN_SHA / "packet.json"
+    packet = json.loads(verified(path, require_id(packet_id)))
+    if (plan["holdout_enabled"] is not False or packet["protocol"] != PLAN_SHA
+            or packet["schema"] != 1 or packet["status"] != "NO_CANDIDATE"
+            or packet["selected"] is not None or packet["eligible"] != []
+            or packet["independent_review"] is not None
+            or packet["disclosure_authorized"] is not False
+            or packet["criteria"] != plan["criteria"] or packet["metric"] != plan["primary"]
+            or packet["order"] != plan["sort"]):
+        raise DataError("DECISION_BLOCKED")
+    version = require_id(packet["dataset"])
+    search_id = require_id(packet["search"])
+    comparison = require_id(packet["comparison"])
+    replay = require_id(packet["lean"])
+    summary = json.loads(verified(root / "search" / search_id / "summary.json", search_id))
+    if (summary["protocol"] != PLAN_SHA or summary["spec"] != FIXED
+            or summary["dataset"] != version or summary["first"] != plan["first_test"]
+            or summary["last"] != str(VALIDATION_END - DAY) or candidates(summary)):
+        raise DataError("DECISION_SELECTION")
+    path = root / "reports" / "comparison" / comparison / "comparison.json"
+    check = json.loads(verified(path, comparison))
+    days = (VALIDATION_END - STOP).days
+    expected = [dict(symbol=symbol, rule=rule, bars=days, issues=[])
+                for symbol in SYMBOLS for rule in rules_for(symbol, True)]
+    if (check["status"] != "MATCH" or check["mode"] != "validation"
+            or check["dataset"] != version or check["replay"] != replay
+            or check["differences"] != 0 or check["scenarios"] != len(expected)
+            or check["bars"] != days * len(expected) or check["cases"] != expected):
+        raise DataError("DECISION_COMPARISON")
+    rejected = [dict(id=r["id"], status=r["status"], reasons=r["reasons"])
+                for r in summary["rows"] if r["core"]]
+    if len(rejected) != plan["eligible"] or any(
+            r["status"] not in ("INSUFFICIENT", "REJECTED") or not r["reasons"]
+            for r in rejected):
+        raise DataError("DECISION_REASONS")
+    return dict(schema=1, scope=scope, protocol=PLAN_SHA, packet=packet_id, dataset=version,
+                search=search_id, comparison=comparison, lean=replay,
+                authority="automatic:" + plan["id"], independent_review=None,
+                decision="NO_CANDIDATE", rejected=rejected,
+                validation=[summary["first"], summary["last"]],
+                holdout=["2024-01-01", "2025-12-31"], holdout_read_by_this_decision=False,
+                disclosure_authorized=False,
+                next_steps=["NEW_PREREGISTRATION", "INDEPENDENT_REVIEW", "OWNER_BEFORE_DISCLOSURE"])
+
+
+def path_for(root):
+    return root / "reports" / "decisions.sqlite3"
+
+
+def unpack(row):
+    protocol_id, body, digest = row
+    if sha(body) != require_id(digest):
+        raise DataError("DECISION_CORRUPT")
+    entry = json.loads(body)
+    if (entry["protocol"] != require_id(protocol_id) or entry["decision"] != "NO_CANDIDATE"
+            or entry["disclosure_authorized"] is not False
+            or entry["holdout_read_by_this_decision"] is not False):
+        raise DataError("DECISION_CORRUPT")
+    return dict(entry, receipt=digest)
+
+
+def record(root, packet_id, scope):
+    entry = refusal(root, packet_id, scope)
+    body = encode(dict(entry, recorded_utc=utc_now()))
+    with closing(sqlite3.connect(path_for(root), timeout=10)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS refusal (
+            protocol TEXT PRIMARY KEY NOT NULL, body BLOB NOT NULL, digest TEXT NOT NULL)""")
+        db.execute("""INSERT INTO refusal VALUES (?, ?, ?)
+                      ON CONFLICT(protocol) DO NOTHING""", (PLAN_SHA, body, sha(body)))
+        row = db.execute("SELECT protocol,body,digest FROM refusal WHERE protocol=?",
+                         (PLAN_SHA,)).fetchone()
+        saved = unpack(row)
+        if saved != dict(entry, recorded_utc=saved["recorded_utc"], receipt=saved["receipt"]):
+            raise DataError("DECISION_CONFLICT")
+        return saved
+
+
+def history(root):
+    path = path_for(root)
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        return [unpack(r) for r in db.execute("SELECT protocol,body,digest FROM refusal ORDER BY rowid")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    actions = parser.add_subparsers(dest="action", required=True)
+    save = actions.add_parser("record")
+    save.add_argument("--packet", required=True)
+    save.add_argument("--scope", choices=("demo", "research"), required=True)
+    actions.add_parser("history")
+    args = parser.parse_args()
+    try:
+        result = (record(args.root, args.packet, args.scope)
+                  if args.action == "record" else history(args.root))
+    except DataError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        print('{"error":"DECISION_INVALID"}', file=sys.stderr)
+    else:
+        print(json.dumps(result))
+        return 0
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
