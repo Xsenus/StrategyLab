@@ -1,0 +1,27 @@
+{
+  "status": "SYNTHETIC_ONLY",
+  "Python": "3.11.0",
+  "pandas": "2.2.2",
+  "first_score_date": "2021-05-11",
+  "tail_from": "2023-05-30",
+  "last_date": "2024-04-14",
+  "runs": 32,
+  "bars_verified": 38400,
+  "checks": [
+    "scalar replay",
+    "prefix invariance",
+    "cost monotonicity"
+  ],
+  "files": {
+    "results.csv": "f5a3575c6d2456905deced3343a4c1fe34de8a9c611c2426d9efbe8453731136",
+    "prices.csv": "be5ae86469871b0f35a8fbc09e24a5cf0a8ac0ce1ef9e7ba2e9ebfc162faaaf5",
+    "trace.csv": "c72b4fcb9eca97d67b5fc25631c3083f7d16fca57473556a9936dd236632ac99"
+  },
+  "inputs": {
+    "experiment.json": "a48448286590ed0df6a70254eb24654f6bba22fd5ce71e967e880352e7b65a86",
+    "src/lab.py": "17b32cc3a881a20a83b0f88680e46636c2a225ecd31452c7c978099e42930e1e",
+    "src/lean_sma.py": "3ab7362cacc2a0bf1aebe3043d8331ddfcb2e10d1c015d65dbd131d565dc6534",
+    "src/qt_reference.py": "1c6f3ab0e4649ecf3626509ca0474f69cfa4148c563e9a5b5b7444b4037da039",
+    "sources.json": "85329307aba53bb863f6d4e8bc0f6f5910c148deb8d4c1f24b2b7d2d2db76e41"
+  }
+}

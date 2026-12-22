@@ -1,0 +1,1336 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StrategyLab · План разработки</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:24px}body{--ink:#142c39;--green:#006d5c;--secondary:#536876;--line:#d7e0e2;color:var(--ink);background:#f4f6f5;margin:0;font:16.5px/1.64 "Segoe UI",Arial,sans-serif;overflow-wrap:anywhere}
+.layout{max-width:1500px;display:grid;grid-template-columns:268px minmax(0,1fr);margin:auto}
+aside{position:sticky;top:0;height:100vh;padding:32px 21px 26px;overflow-y:auto;border-right:1px solid var(--line)}
+.brand{display:flex;align-items:center;font-weight:750;letter-spacing:-.7px;font-size:24px;gap:10px;margin:0 10px 34px}
+.brand b{display:flex;align-items:flex-end;gap:3px;height:22px;transform:skew(-17deg)}.brand i{width:6px;background:#087360;height:12px}.brand i:nth-child(2){height:22px}.brand i:last-child{height:16px}
+a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:3px}a:hover{color:#994500}
+nav a{display:flex;gap:13px;align-items:center;color:#3e535f;text-decoration:none;padding:10px 11px;font-size:14px;border-radius:6px;font-weight:600}
+nav span,.marker,.tiny,.tag,#found{font:600 12px/1.5 Consolas,monospace;letter-spacing:1.2px;color:var(--green)}nav span{color:#748895}
+nav a.active,nav a:hover{background:#dcebe6;color:#07584e}nav a.active span{color:var(--green)}
+.progress{display:block;margin:29px 10px 0;padding-top:19px;border-top:1px solid var(--line);text-decoration:none}
+.info{display:flex;align-items:center;justify-content:space-between;font-weight:650;font-size:14px}progress{appearance:none;width:100%;height:6px;display:block;margin:12px 0 25px;border:none;background:#d4dfe0;border-radius:4px;overflow:hidden}
+progress::-webkit-progress-bar{background:#d4dfe0}progress::-webkit-progress-value{background:#087360}
+button{font:600 14px/1.4 "Segoe UI",sans-serif;cursor:pointer;border:1px solid #b8cdcc;color:#185448;padding:9px 13px;background:white;border-radius:6px}button:hover{background:#e7f4f0}
+aside button{margin:0 10px}
+main{background:#fff;padding:36px clamp(32px,5vw,80px) 100px;min-width:0}
+header{background:#102f3d;color:#fff;padding:38px 42px 32px;border-radius:14px;position:relative;overflow:hidden}
+header svg{width:280px;position:absolute;top:10px;right:0;opacity:.34}
+.tag{color:#8ee8c6;letter-spacing:2px}
+h1,h2,h3{line-height:1.16;margin:0;letter-spacing:-.03em}h1{font-size:clamp(38px,4.4vw,64px);letter-spacing:-.042em;position:relative;margin-top:24px;font-weight:650}
+header p{font-size:17px;color:#e5f1f1;max-width:590px;margin:22px 0 28px;position:relative}
+.path{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.path a{color:#fff;text-decoration:none;font-size:14px;line-height:1.3;font-weight:600;padding-top:12px;border-top:3px solid #4cc5a5}
+.path a:nth-child(2){border-color:#75abc0}.path a:nth-child(3){border-color:#8a9cd4}.path a:nth-child(4){border-color:#edba7c}.path span{display:block;color:#bed0d7;font:12px/1.75 Consolas,monospace}.path a:hover{background:#234755}
+section{margin-top:48px;border-bottom:1px solid var(--line);padding-bottom:38px}
+.marker{margin-bottom:9px;letter-spacing:1.8px}h2{font-size:clamp(29px,2.7vw,41px);margin-bottom:22px}h3{font-size:22px;margin:35px 0 12px;letter-spacing:-.017em}
+p{margin:14px 0}li{margin-bottom:10px}ul,ol{padding-left:24px}li::marker{color:#097763;font-weight:bold}
+.scroll{overflow:auto;border:1px solid var(--line);border-radius:9px;margin:22px 0}
+table{width:100%;text-align:left;border-spacing:0;border-collapse:collapse;font-size:15px;line-height:1.48}
+th,td{padding:13px 15px;vertical-align:top;text-align:left;border-bottom:1px solid #e1e7e8}
+thead{background:#e8f1ed;color:#204d49;font-size:13px}tbody tr:last-child td{border-bottom:0}tbody tr:nth-child(even){background:#f7f9f9}td:first-child{font-weight:600;min-width:150px}tbody tr:hover{background:#f2f8f5}
+#s8 table{table-layout:fixed}#s8 th:nth-child(1){width:23%}#s8 th:nth-child(2){width:15%}#s8 th:nth-child(3){width:16%}
+#s9 th:first-child,#s9 td:first-child{width:90px;min-width:90px}#s9 th:nth-child(2){width:16%}#s9 th:nth-child(3){width:29%}
+#s9 label{display:flex;align-items:center;gap:7px;cursor:pointer;color:#146250;font-family:Consolas,monospace}
+#s9 input{accent-color:#006951;cursor:pointer;width:17px;height:17px;margin:0}
+#s9 tr.checked{background:#e8f6ef;color:#536d68}#s9 tr.checked td:nth-child(3){text-decoration:line-through}
+pre{padding:22px;background:#122f3b;color:#d5f1e7;overflow:auto;font:14px/1.55 Consolas,monospace;border-radius:8px}
+p code,li code{font:90% Consolas,monospace;background:#edf2f3;padding:2px 4px;border-radius:3px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:23px 0;padding:16px;border:1px solid var(--line);border-radius:9px}
+#message{font-size:14px;color:var(--secondary);flex-basis:100%}
+#search{padding:12px;width:min(80%,420px);font-size:15px;border:1px solid #98b7ae;border-radius:6px}#found{margin-left:10px}
+footer{color:var(--secondary);font-size:14px;margin-top:28px}
+@media(max-width:1110px){.layout{grid-template-columns:226px minmax(0,1fr)}aside{padding:26px 10px}main{padding:24px}td,th{padding:11px 10px}#s8 table,#s9 table{min-width:680px}}
+@media(max-width:850px){.layout{display:block}aside{height:auto;position:static;padding:12px 15px}nav{display:flex;overflow-x:auto;white-space:nowrap}nav a{padding:8px 10px}.brand{margin:0 3px 10px;font-size:20px}.progress,aside button{display:none}main{padding:16px}header{padding:24px 20px 27px}header svg{opacity:.17}h1{font-size:clamp(29px,7.1vw,46px)}.path{grid-template-columns:1fr 1fr;row-gap:20px}section{margin-top:32px}table{min-width:560px}.tag{font-size:11px}body{font-size:16px}}
+@media print{body{background:#fff;font-size:10pt}.layout{display:block}aside,.tools,#search,#found,svg{display:none}main{padding:0}header,header p,.tag,.path a,.path span,pre{background:white;color:#132e36}header{padding:8px 0 0}h1{font-size:29pt}h2{font-size:20pt}h3{font-size:13pt}section{padding-bottom:8px;margin-top:18px}.scroll,pre{overflow:visible;border:none}pre{white-space:pre-wrap;font-size:9pt}h2,h3,.marker{break-after:avoid}tr{break-inside:avoid}th,td{font-size:8.7pt;padding:5px;border:1px solid #ccd9dc}table,#s8 table,#s9 table,td:first-child{min-width:0}tr[hidden]{display:table-row}a{text-decoration:none}}
+a:focus-visible,input:focus-visible,button:focus-visible,.scroll:focus-visible{outline:3px solid #b87512;outline-offset:2px}
+#s2 table:nth-of-type(1) td[style]{font-variant-numeric:tabular-nums}
+#s9 input[type=checkbox]{min-width:18px;min-height:18px}
+#found{display:inline-block}
+#tracker{font-size:14px;display:block;color:#07584e;font-weight:650}
+.mobileTop{display:none}
+@media(max-width:850px){
+.mobileTop{display:block;position:fixed;right:12px;bottom:12px;padding:7px 12px;background:#193a46;color:#fff;box-shadow:0 2px 10px #0c322733;border-radius:6px;font-size:14px;text-decoration:none;z-index:10}
+.brand{justify-content:space-between}.brand b{margin-right:0}.brand>span{margin-right:auto;margin-left:1px}
+#s9 .scroll,#s8 .scroll{border:none;border-radius:0}
+#s9 table,#s8 table{display:block;min-width:0}
+#s9 tbody,#s8 tbody{display:block}
+#s9 thead,#s8 thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#s9 tbody tr:not([hidden]),#s8 tbody tr:not([hidden]){display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:7px;margin:10px 0;padding:14px;gap:10px}
+#s9 td,#s8 td{display:block;border:0;padding:0}
+#s9 td:nth-child(2),#s8 td:nth-child(2){color:var(--secondary);font-size:14px}
+#s9 td:nth-child(n+3),#s8 td:first-child,#s8 td:last-child{flex-basis:100%}
+#s9 td:nth-child(3){font-weight:650}
+#s9 td:nth-child(4):before{content:'Проверка · ';font-weight:600;color:var(--green)}
+#s9 label{min-height:26px}
+}
+@media (max-width:429px){#search{width:100%;font-size:14px}#found{margin:6px 0 0}.tag{letter-spacing:1px}}
+@media print{.mobileTop,#search,#found{display:none!important}#s9 tr[hidden],#s8 tr[hidden]{display:table-row!important}}
+
+.mobileStatus{display:none}
+nav span{color:#506773}
+@media screen and (max-width:850px){
+ aside{position:sticky;z-index:9;top:0;overflow:visible;background:#f4f6f5;border-bottom:1px solid var(--line);padding:6px 12px}
+ .brand{margin:0 3px 4px}
+ .mobileStatus{display:block;font-size:14px;letter-spacing:0}
+ nav{padding:3px 0;scrollbar-width:thin}
+ nav a{font-size:13px;padding:7px 9px}
+ html{scroll-padding-top:111px}
+}
+@media screen and (max-width:429px){header svg{display:none}}
+@media screen and (max-height:460px){aside{position:static}html{scroll-padding-top:18px}}
+</style></head><body id="top">
+<div class="layout"><aside>
+<div class="brand"><b><i></i><i></i><i></i></b><span>StrategyLab</span><a class="mobileStatus" href="#s9">Задачи 0/48</a></div>
+<nav><a href="#s1"><span>01</span>Результат проекта</a><a href="#s2"><span>02</span>Проверенный образец</a><a href="#s3"><span>03</span>Архитектура</a><a href="#s4"><span>04</span>Данные и контракты</a><a href="#s5"><span>05</span>Отбор стратегий</a><a href="#s6"><span>06</span>Автоматизация</a><a href="#s7"><span>07</span>Панель и отчёты</a><a href="#s8"><span>08</span>Репозитории</a><a href="#s9"><span>09</span>План на 12 недель</a><a href="#s10"><span>10</span>Приёмка проекта</a></nav>
+<a class="progress" href="#s9"><div class="info">Готовность <span id="count" aria-live="polite">0 из 48</span></div><progress max="48" value="0" aria-label="Выполнено задач"></progress></a>
+<button onclick="window.print()">Печать плана</button>
+</aside>
+<main><header>
+<svg viewBox="0 0 280 175" aria-hidden="true"><g fill="none" stroke="#5ed3b5" stroke-width="1"><path d="M0 40H280M0 80H280M0 120H280M40 0V160M80 0V160M120 0V160M160 0V160M200 0V160M240 0V160" opacity=".26"/><path d="M0 135L40 100L65 104L90 58L125 94L150 65L191 83L221 34L248 45L280 15" stroke-width="2.2"/><path d="M0 102L27 111L102 85L136 108L175 66L206 93L248 76L280 81" stroke="#efc37b" stroke-width="2" stroke-dasharray="5 4"/></g></svg>
+<div class="tag">ПЛАН РАЗРАБОТКИ &nbsp; / &nbsp; 1.0</div>
+<h1>Лаборатория<br>торговых стратегий</h1>
+<p>От проверяемой гипотезы до виртуального портфеля.<br>12 недель разработки · 48 задач · 30 дней наблюдения</p>
+<div class="path"><a href="#s2"><span>СЕЙЧАС</span>Контрольный опыт</a><a href="#w1"><span>01 — 04</span>История и расчёты</a><a href="#w5"><span>05 — 09</span>Проверка идей</a><a href="#w10"><span>10 — 12</span>Пилот</a></div>
+</header>
+<section id="s1"><div class="marker">РАЗДЕЛ 01 / 10</div><h2>Результат проекта</h2><p>Каждое утро пользователь получает короткий ответ на три вопроса. Какие идеи проверены? Какие выдержали сравнение с простыми правилами после расходов? Что может объяснить результат случайностью или ошибкой? Из каждого числа можно перейти к исходным свечам, сделкам и версии расчёта.</p>
+<p><strong>Первый продукт — воспроизводимый эксперимент.</strong> По идентификатору можно повторить расчёт на тех же данных, увидеть отказы и проследить любое решение. Денег, брокерских ключей и отправки заявок в первой версии нет. Вывод «подходящих идей нет» считается полноценным результатом.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Рубеж</th>
+<th>Срок от старта</th>
+<th>Что демонстрируем</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M0 · Образец</td>
+<td>Уже в комплекте</td>
+<td>Локальная проверка на двух случайных рядах, контроль расчётов и тесты.</td>
+</tr>
+<tr>
+<td>M1 · История</td>
+<td>Конец недели 4</td>
+<td>Импорт одобренной истории, журнал, два семейства правил, расходы и ручная сверка.</td>
+</tr>
+<tr>
+<td>M2 · Исследования</td>
+<td>Конец недели 9</td>
+<td>Ночной поиск, критик, учёт перебора, независимое воспроизведение финалиста.</td>
+</tr>
+<tr>
+<td>M3 · Наблюдение</td>
+<td>Конец недели 12</td>
+<td>Однократная финальная проверка, виртуальный портфель, восстановление, инструкции оператора.</td>
+</tr>
+<tr>
+<td>Решение о продолжении</td>
+<td>Ещё 30 календарных дней или дольше</td>
+<td>Сверка с новыми данными. При малом числе сигналов наблюдение продолжается.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Моя оценка.</strong> Один опытный разработчик на полной ставке, 60 рабочих дней. На каждую неделю приходится четыре дня разработки и день на интеграцию и разбор ошибок. Для календарного обязательства разумно заложить ещё 2–4 недели, прежде всего на получение данных и сверку движков. Рецензирование методики владельцем или вторым специалистом предусмотрено до открытия контрольной выборки. Срок наблюдения идёт отдельно. Разработка нового брокерского коннектора, внутридневное исполнение и торговля реальными средствами сюда не входят.</p>
+<h3>Принятые допущения</h3>
+<ul>
+<li>Для пилота предлагаю спотовые BTC/USDT и ETH/USDT одной площадки, дневные свечи UTC, отдельный опыт по каждой паре, позицию 0% или 100% условного счёта. Это выбор для проверки технологии. Каждая пара оценивается отдельно, результаты не складываются в общий портфель.</li>
+<li>Площадку выбираем после проверки доступа, глубины истории и разрешённых способов использования. До этого тестируем на синтетике. Для акций потребуется другой календарь, корпоративные события, делистинги, состав индекса на историческую дату и политика дивидендов.</li>
+<li>Без плеча, коротких позиций, деривативов и заёмных средств. Денежная часть выражена в валюте котировки с нулевой ставкой. Изменение стоимости USDT относительно других валют в этой постановке не учитывается.</li>
+<li>Стоимость лицензий, исторических данных и запросов к моделям зависит от выбора поставщиков. По умолчанию платные вызовы выключены. Запуск без модели и без сети остаётся обязательным контрольным режимом.</li>
+</ul>
+<h3>Что перенесли из двух публикаций</h3>
+<p>Из <a target="_blank" rel="noreferrer" href="https://x.com/codexneo4/status/2133821061733224467">карточек @codexneo4</a> берём распределение ролей, плановые запуски, независимую проверку, программные ограничения и журнал. Из <a target="_blank" rel="noreferrer" href="https://x.com/51bodila/status/2132175013155590344">подборки @51bodila</a> и <a target="_blank" rel="noreferrer" href="https://x.com/51bodila/status/2131767814860001647">сопутствующего руководства</a> берём конкретные компоненты, тестирование на случайных рядах, проверку устойчивости и учёт отвергнутых вариантов. Обе схемы адаптированы для исследовательского режима. Ежедневная переоптимизация по закрытому тесту запрещена самой архитектурой.</p>
+</section><section id="s2"><div class="marker">РАЗДЕЛ 02 / 10</div><h2>Что уже проверено</h2><p>В комплекте есть небольшой контрольный эксперимент на Python. Его задача — поймать ошибки в расчётах до подключения рыночной истории. Использованы фрагмент <a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/code/qtlib.py">qtlib.py</a> и порт логики <a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/SimpleMovingAverage.cs">SMA из LEAN</a>. Полный движок LEAN пока не запускался.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Проверка</th>
+<th>Результат образца</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Искусственные цены</td>
+<td>Два ряда по 1 200 дней. Генератор с начальными значениями 7 и 73.</td>
+</tr>
+<tr>
+<td>Пакет</td>
+<td>По три окна средней и импульса, два контрольных правила, два уровня издержек на каждом ряду. 24 исследовательских сценария и 8 контрольных.</td>
+</tr>
+<tr>
+<td>Сверка</td>
+<td>32 × 1 200 = 38 400 строк расчёта. Доход, оборот и расходы построчно сопоставлены с независимым пошаговым расчётом при тех же сигналах. Допуск 10⁻¹².</td>
+</tr>
+<tr>
+<td>Автотесты</td>
+<td>10 проверок, включая задержку исполнения, прогрев, повтор, подмену будущих цен и просадку с первой операции.</td>
+</tr>
+<tr>
+<td>Граница вывода</td>
+<td>Контроль исправности вычислений. Доказательств рыночного преимущества нет.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Почему нужна отдельная проверка</h3>
+<p>Пример из <code>sample/results.csv</code> на ряде SIM-A. После 130 дней прогрева сравниваются первые 749 и следующие 321 день. Это накопленный результат за разные по длине интервалы без пересчёта на год. Затраты составляют 10 базисных пунктов на единицу оборота.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Правило</th>
+<th style="text-align:right">Первые 749 дней</th>
+<th style="text-align:right">Следующие 321 день</th>
+<th style="text-align:right">Макс. просадка второго отрезка</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Цена выше средней за 20 дней</td>
+<td style="text-align:right">+57,22%</td>
+<td style="text-align:right">−25,44%</td>
+<td style="text-align:right">35,70%</td>
+</tr>
+<tr>
+<td>Рост за 20 дней</td>
+<td style="text-align:right">+60,17%</td>
+<td style="text-align:right">−9,32%</td>
+<td style="text-align:right">25,78%</td>
+</tr>
+<tr>
+<td>Покупка и удержание</td>
+<td style="text-align:right">+77,56%</td>
+<td style="text-align:right">−9,35%</td>
+<td style="text-align:right">28,32%</td>
+</tr>
+<tr>
+<td>Только денежный остаток</td>
+<td style="text-align:right">0,00%</td>
+<td style="text-align:right">0,00%</td>
+<td style="text-align:right">0,00%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Даже на случайном ряду можно получить эффектную цифру. Правило со средней на первом отрезке уступило удержанию более чем на 20 процентных пунктов. На втором оно потеряло больше. Именно поэтому нужны сравнение с эталоном и учёт всех попыток. В образце все варианты видят второй отрезок, поэтому он служит учебной иллюстрацией. Для проекта предусмотрен отдельный режим закрытой проверки.</p>
+<p>Демонстрация начисляет издержки по соглашению qtlib в строке первой доходности новой позиции. Все правила работают непрерывно, позиция переносится через границу, в конце нет принудительной ликвидации. Удержание открыто до начала оценки. В точной денежной модели M1 вход и расходы учитываются при исполнении, с отдельной сверкой этого различия.</p>
+</section><section id="s3"><div class="marker">РАЗДЕЛ 03 / 10</div><h2>Архитектура и границы доступа</h2><p>Предлагаю одно приложение на .NET 10 для управления процессом и отдельные короткоживущие процессы Python для расчёта. Связь через файлы с версией формата. Сбой Python не должен останавливать панель или портить прошлый результат. На старте достаточно одной машины и очереди в существующем PostgreSQL.</p>
+<pre><code class="language-text">Публичные котировки / CSV       Публикации с датой
+           ↓                           ↓
+Проверка и версия данных        Исследователь → Критик
+           ↓                           ↓
+      Снимок цен    +     Описание проверяемого правила
+                         ↓
+            Каталог опытов и очередь .NET
+                         ↓
+           Python → сделки → проверка устойчивости
+                         ↓
+            Сверка в LEAN → решение владельца
+                         ↓
+           Одноразовый тест → виртуальный счёт
+                         ↓
+               Панель и утренний отчёт
+</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Модуль</th>
+<th>Ответственность</th>
+<th>Чего у него нет</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lab.Control / Worker</td>
+<td>Версии, расписание, зависимости, блокировки, лимиты, создание задания, протокол решений</td>
+<td>Брокерских ключей и права менять историю</td>
+</tr>
+<tr>
+<td>Lab.Web</td>
+<td>ASP.NET Core и Blazor. Таблицы, графики, фильтры, подтверждение этапов. DevExpress при наличии лицензии</td>
+<td>Исполнения команд из текста модели</td>
+</tr>
+<tr>
+<td>MarketData</td>
+<td>CSV, затем публичный адаптер CCXT. Сверка доступности, качество и публикация снимков</td>
+<td>Торговых методов и приватного API</td>
+</tr>
+<tr>
+<td>Research</td>
+<td>Python, pandas, NumPy. Сигналы, сравнения, тесты. На вход только снимок и декларативное правило</td>
+<td>Сети, пользовательских секретов, доступа к архивному периоду</td>
+</tr>
+<tr>
+<td>Verifier</td>
+<td>Отдельный процесс, пошаговый алгоритм и позднее локальный LEAN</td>
+<td>Права редактировать исходную гипотезу</td>
+</tr>
+<tr>
+<td>Holdout</td>
+<td>Выделенный локальный процесс с одноразовым разрешением и журналом раскрытий</td>
+<td>Генерации новых вариантов</td>
+</tr>
+<tr>
+<td>Paper</td>
+<td>Локальная имитация позиций и денег на новых свечах</td>
+<td>Сетевого маршрута к исполнению заявок</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Локальная инфраструктура</h3>
+<ul>
+<li>На этапе L09 использовать существующий сервер PostgreSQL 17. Проверить сервер, права и схему подключения. Для разработки и тестов нужны отдельные базы и непривилегированные роли.</li>
+<li>В БД хранить метаданные. Настраивать каталоги снимков, временных файлов и резервных копий локально. Не помещать ключи и частные данные в репозиторий.</li>
+<li>Подключение приложения через хранилище секретов пользователя. Python получает только пути к входной и своей выходной папкам. У процесса агента нет прав чтения секретов или закрытого снимка. Установка зависимостей из сгенерированного текста отключена. Для изоляции нужны права ОС, правила сети и отдельные роли. Одного AGENTS.md недостаточно.</li>
+</ul>
+</section><section id="s4"><div class="marker">РАЗДЕЛ 04 / 10</div><h2>Данные и контракт эксперимента</h2><h3>Набор данных</h3>
+<p>Для первой серии запрашиваем историю с 1 января 2019 по 31 декабря 2025 включительно и 130 предшествующих дней прогрева, если они доступны. Это пример календаря. При недостающей истории дата смещается до начала исследования, изменяется версия протокола. Склеивать площадки или уменьшать тест после просмотра результата нельзя.</p>
+<ol>
+<li>Записать площадку, инструмент, котируемую валюту, правила доступа и сохранения, время запроса, параметры страницы, диапазон и исходный ответ. В пилоте достаточно CSV. Позже добавить Parquet без изменения логического контракта.</li>
+<li>Значения свечи — <code>exchange, instrument_id, timeframe, open_utc, close_utc, available_utc, ingested_utc, open, high, low, close, volume, source_revision</code>. Ключ внутри снимка — площадка, инструмент, таймфрейм и начало свечи. Время открытия включительно, конец исключительно.</li>
+<li>Использовать только завершённые свечи. Последняя свеча в <a target="_blank" rel="noreferrer" href="https://github.com/ccxt/ccxt/wiki/manual#ohlcv-candlestick-charts">CCXT</a> может быть неполной. Для исторического импорта отделять фактическое время загрузки от предполагаемого времени доступности. Если исторические ревизии неизвестны, маркировать это ограничение.</li>
+<li>Семь причин отправить данные на повторную проверку — конфликтующий дубль, пропуск периода, обратный порядок времени, незакрытая свеча, неположительная или нечисловая цена, нарушение диапазона OHLC, отрицательный или неизвестный объём. Одинаковый повтор страницы поглощается. Нулевой объём отмечается, исполнение на нём блокируется. Никакого автоматического заполнения пропусков ценой вчерашнего дня.</li>
+<li>Опубликовать неизменяемый пакет <code>bars + manifest + quality</code>. Манифест содержит контрольную сумму, число строк, календарь, границы, версию адаптера и перечень исключений. Исправление даёт новый снимок и связь с предыдущим. Старые результаты сохраняют старые ссылки. Уже при первом импорте L08 публиковать для разработки только начальный диапазон. Поздние даты загружать отдельно в закрытую область либо отложить их загрузку. В L14 использовать только 2019–2020 годы и прогрев.</li>
+</ol>
+<h3>Как выглядит одна гипотеза</h3>
+<p>В обычном режиме агент передаёт значения из разрешённого словаря. Файл не содержит фрагментов кода, путей, произвольных формул или сетевых адресов. Ниже пример для будущей системы. Конфигурация запускаемого образца в архиве отдельная.</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;idea_id&quot;: &quot;H-001&quot;,
+  &quot;family&quot;: &quot;sma_filter&quot;,
+  &quot;lookbacks&quot;: [20, 50, 100],
+  &quot;instruments&quot;: [&quot;BTC/USDT&quot;, &quot;ETH/USDT&quot;],
+  &quot;interval&quot;: &quot;1d&quot;,
+  &quot;signal&quot;: &quot;close_above_sma&quot;,
+  &quot;execution&quot;: &quot;next_close&quot;,
+  &quot;weights&quot;: [0, 1],
+  &quot;cost_bps_per_side&quot;: [10, 20],
+  &quot;benchmarks&quot;: [&quot;hold&quot;, &quot;cash&quot;],
+  &quot;mode&quot;: &quot;research&quot;
+}
+</code></pre>
+<p>В отдельном паспорте фиксируются автор, источник и дата его публикации, предполагаемая причина эффекта, опровергающее наблюдение, список попыток, снимок данных, версия кода, набор зависимостей, правила выбора и граница доступного времени. Идея из статьи, опубликованной после исследуемой даты, маркируется как ретроспективная.</p>
+<h3>Минимальная модель хранения</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Сущность</th>
+<th>Ключевые поля и инварианты</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>dataset_version</td>
+<td>id, parent_id, uri, digest, from_utc, to_utc, quality, usage_rights. После выпуска только чтение.</td>
+</tr>
+<tr>
+<td>idea / variant</td>
+<td>family_id, source, rationale, invalidation, params, normalized_key. Изменение существенного правила даёт новую версию.</td>
+</tr>
+<tr>
+<td>study</td>
+<td>protocol_digest, budget, benchmark, folds, eligible_symbols, status. После старта параметры зафиксированы.</td>
+</tr>
+<tr>
+<td>trial / attempt</td>
+<td>experiment_key, seed, code_ref, cost_model, stage, reason. Перезапуски принадлежат одной попытке исследования, с разными техническими номерами.</td>
+</tr>
+<tr>
+<td>job</td>
+<td>job_key, state, lease_until, heartbeat, attempts, resource_cost. Единственный активный исполнитель на ключ.</td>
+</tr>
+<tr>
+<td>metric / artifact</td>
+<td>trial_id, scope, name, value, unit, uri, digest. Неопределённая метрика хранится с причиной.</td>
+</tr>
+<tr>
+<td>disclosure / decision</td>
+<td>protected_period_id, cohort, frozen_digest, reviewer, time_utc, reason, status. Разрешение уникально на защищённый период и всю серию.</td>
+</tr>
+<tr>
+<td>paper_event / audit</td>
+<td>portfolio_id, event_id, as_of, action, price, qty, fee, cash, equity, source. Дописываемые события с защитой от повторов.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Смысловой ключ идеи устраняет дубли при переименовании. Ключ вычисления строится по нормализованному правилу, снимку, версии расчёта, среде, окну, затратам и seed. Повторная проверка на другом движке связана с исходным опытом и не считается новой гипотезой. Изменение параметра при просмотре результата считается новой попыткой.</p>
+</section><section id="s5"><div class="marker">РАЗДЕЛ 05 / 10</div><h2>Как искать и отбраковывать стратегии</h2><h3>Первая серия</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Семейство</th>
+<th>Точное правило</th>
+<th>Что пытаемся опровергнуть</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SMA</td>
+<td>После полного окна N из 20, 50 или 100 закрытий условная позиция равна 1, если цена строго выше среднего по N ценам, иначе 0.</td>
+<td>Эффект объясняется одним годом роста или снижением времени в рынке.</td>
+</tr>
+<tr>
+<td>Импульс</td>
+<td>Позиция 1, если текущее закрытие выше закрытия N дней назад. N равен 20, 60 или 120. При равенстве 0.</td>
+<td>Результат пропадает при изменении горизонта или учёте расходов.</td>
+</tr>
+<tr>
+<td>Удержание</td>
+<td>Покупка в начале оцениваемого эксперимента при тех же условиях комиссии и ликвидации.</td>
+<td>Простое владение активом даёт тот же или лучший результат.</td>
+</tr>
+<tr>
+<td>Денежный остаток</td>
+<td>Все средства в валюте котировки без начисления процентов.</td>
+<td>Сложное правило проигрывает бездействию.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Первые шесть правил на двух инструментах дают 12 первичных гипотез. Издержки 10 и 20 базисных пунктов на сторону дают 24 расчёта плюс 8 контрольных. 10 базисных пунктов равны 0,10%. Эти величины нужны для сравнимого теста, фактическая модель требует документированного тарифа, половины спреда и проскальзывания на выбранном рынке. Когда основная оценка расходов превышает пробную, пересчитать всю серию. Не учитывать один расход дважды.</p>
+<p><strong>Календарь сделки.</strong> В момент t сигналу доступны только опубликованные значения. Заявка симулируется на закрытии следующей свечи t+1. Первая полная доходность позиции возникает от t+1 до t+2. Проверка из комплекта — цены 100, 150, 165, 330 и сигналы 1, 0, 1, 0. Рост со 100 до 150 недоступен. По упрощённой модели остаются +9,9% на первом удержании и −0,1% за выход. Отдельно тестируются пропуск свечи и запрет исполнения задним числом.</p>
+<p>В основном движке считаем движение денег и количества актива. Капитал равен остатку плюс рыночная стоимость позиции. Максимальная просадка считается от исторического максимума с учётом стартовой суммы. Показывать валовую и чистую доходность, годовой темп роста при достаточной длине периода, просадку, время восстановления, волатильность, коэффициент Шарпа, оборот, число полных циклов, долю времени в позиции и сопоставимое удержание. Для круглосуточного рынка принять 365 периодов в году. При нулевой дисперсии Шарп не определён. Конец периода показывать и по текущей цене, и с затратами на условное закрытие.</p>
+<h3>Защита от подгонки</h3>
+<ol>
+<li><strong>До расчёта</strong> зафиксировать весь список гипотез, одну главную метрику и правила выбора. Для пилота главная метрика — средняя дневная разность чистых доходностей правила и удержания той же пары на совпадающих датах. Риск оценивается отдельно. Успех по другой метрике не меняет решения задним числом.</li>
+<li><strong>Разработка.</strong> Начальное окно 2019–2020. На нём проверить готовность данных, формулы и соглашения исполнения. Проверочные полугодия — с января 2021 по декабрь 2023, всего шесть. Перед каждым полугодием доступны предыдущие 24 месяца. Для каждого фиксированного варианта сохранять всю последовательность результатов. Любой обучаемый коэффициент определяется только на прошлых данных.</li>
+<li><strong>На границе</strong> учитывать задержку исполнения и горизонт целевой переменной. Исключить обучающие примеры, использующие доходность из проверочного окна. Прошлые данные для прогрева доступны, будущие запрещены. Не обнулять позицию без записи сделки и расходов. Склеивать проверочные доходности по времени без повторяющихся дат.</li>
+<li><strong>Последняя проверка.</strong> Полные 2024–2025 отложены для единственного предварительно выбранного кандидата всей серии. Период должен быть действительно не использован в проекте. Если его уже смотрели при подборе, маркировать историю как исследовательскую и ждать новых данных. Разделение прав защищает внутри проекта, но не исключает знакомства модели с публичной историей.</li>
+<li><strong>После раскрытия</strong> зафиксировать результат даже при неудаче, запретить повторное ранжирование по этому же периоду. Смена имени, семейства или снимка не даёт нового независимого теста. Для всех следующих ревизий нужен новый период либо только наблюдение вперёд.</li>
+</ol>
+<h3>Поправка на перебор</h3>
+<p>Для пилота заморозить конечную сетку до первого просмотра проверочных окон. На каждой общей дате посчитать ряд разностей для каждого правила и его эталона. Взять максимум средних разностей по вариантам. Затем центрировать каждый ряд относительно его среднего и 1 999 раз пересобрать временные ряды блоками последовательных дат с возвращением. Для всех столбцов брать одинаковые индексы. Для каждого повтора снова находить лучший результат среди всех вариантов.</p>
+<ul>
+<li>Доля случайных превышений с поправкой — (1 + число максимумов не хуже наблюдаемого) / 2 000. Длина блока в пробном протоколе 14 дней, проверка чувствительности на 7 и 28. Сохранять seed, правило стыковки блоков и все максимумы. Малое число эффективных блоков либо сильная смена режимов требуют отдельного разбора.</li>
+<li>Это приближённая проверка для фиксированного семейства. Адаптивный поиск, меняющий гипотезы после просмотра результатов, требует повторения всего процесса отбора внутри моделирования либо нового независимого периода. Просто посчитать число запусков недостаточно. Если это невыполнимо, пометить результат как поисковый.</li>
+<li>Дополнительная диагностика — скорректированный коэффициент Шарпа с явными предпосылками о числе независимых испытаний, асимметрии и эксцессе. Не вводить универсальный порог Шарпа или число сделок как гарантию. Основания — <a target="_blank" rel="noreferrer" href="https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf">Bailey и López de Prado, Deflated Sharpe Ratio</a> и <a target="_blank" rel="noreferrer" href="https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf">Bailey и соавторы, вероятность подгонки</a>.</li>
+</ul>
+<h3>Решение для пилота</h3>
+<p>Пороги ниже — предложенные исследовательские настройки. Их утверждают до просмотра данных. Менять их после расчёта можно только в новой серии. Если у нового правила другое назначение, например снижение просадки, ему заранее задаётся отдельный критерий.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Статус</th>
+<th>Условие и действие</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>INVALID</td>
+<td>Нарушена хронология, данные неполны или два расчёта необъяснимо расходятся. Исправить ошибку, записать связь с исходным запуском.</td>
+</tr>
+<tr>
+<td>INSUFFICIENT</td>
+<td>Неполные шесть окон, менее 30 завершённых циклов на объединённой проверке или недостаточно данных для статистики. Нужна дополнительная история. 30 циклов — технический минимум пилота.</td>
+</tr>
+<tr>
+<td>REJECTED</td>
+<td>Нет положительной основной метрики, преимущество наблюдается менее чем в 4 из 6 полугодий, оно исчезло при двойных расходах, просадка хуже удержания или скорректированная доля превышений больше 0,05. Сохранить причину.</td>
+</tr>
+<tr>
+<td>REVIEW</td>
+<td>Все условия выше пройдены. Проверить задержку ещё на сутки, параметры ±25%, концентрацию прибыли в одном окне и реалистичность цены. Если вывод зависит от одного узкого выбора, отклонить или признать недостаточность данных.</td>
+</tr>
+<tr>
+<td>FROZEN</td>
+<td>Из прошедших проверку выбрать одного по главной метрике, при равенстве по меньшему обороту и далее по ID. Подписать паспорт и сверку LEAN. При отсутствии кандидата финальную историю не открывать.</td>
+</tr>
+<tr>
+<td>PAPER</td>
+<td>На финальном участке чистый результат и разность с удержанием положительны, просадка не хуже удержания, двойные расходы сохраняют преимущество, есть не менее 10 полных циклов и сверка без ошибок. Если циклов мало — INSUFFICIENT. Остальные неудачи архивировать. Только локальное наблюдение.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Два движка получают одинаковую цену, календарь, прогрев, лаг, округление, допустимое количество, комиссию и политику ликвидации. На малых примерах согласовать сигналы и даты точно, разность капитала до 0,01 единицы расчётной валюты на счёте 10 000 после единообразного округления. На длинных сериях вести журнал с указанием первой несовпавшей свечи. До устранения расхождений переход закрыт.</p>
+</section><section id="s6"><div class="marker">РАЗДЕЛ 06 / 10</div><h2>Как работает автоматизация</h2><h3>Роли и ограничения</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Роль</th>
+<th>Вход и результат</th>
+<th>Ограничения</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Координатор .NET</td>
+<td>Утверждённый план → задания и время завершения</td>
+<td>Только зарегистрированные операции. Лимиты меняет владелец.</td>
+</tr>
+<tr>
+<td>Исследователь</td>
+<td>Публичные материалы с датой → до трёх паспортов в сутки</td>
+<td>Нет доступа к закрытой истории, исходникам исполнения, секретам или сети вне утверждённого сборщика.</td>
+</tr>
+<tr>
+<td>Критик</td>
+<td>Паспорт → альтернативное объяснение и тест, способный опровергнуть вывод</td>
+<td>Не редактирует паспорт и пороги. Не видит результата финального опыта.</td>
+</tr>
+<tr>
+<td>Валидатор</td>
+<td>JSON → идентификатор варианта или мотивированный отказ</td>
+<td>Отклоняет новые операторы, команды, абсолютные пути, неограниченные диапазоны.</td>
+</tr>
+<tr>
+<td>Проверяющий</td>
+<td>Снимок, версия правила и отчёт → независимый пересчёт</td>
+<td>Запуск в чистом каталоге. Модель не определяет статистическое решение.</td>
+</tr>
+<tr>
+<td>Редактор сводки</td>
+<td>Подписанные метрики → объяснение с идентификаторами</td>
+<td>Числа подставляются из протокола. При сбое модели работает шаблон.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Начать с детерминированного перебора. К неделе 8 добавить предложения ИИ из ограниченного словаря. Для новой формулы агент создаёт отдельное описание и тестовые примеры. Человек рассматривает изменение кода и зависимостей до запуска. Не исполнять код из веб-страницы, ответа модели или входного JSON. Новые идеи после заморозки попадают в следующую серию.</p>
+<h3>Ночной цикл</h3>
+<p>Для дневной свечи UTC расписание привязано к её закрытию. Время панели переводится в локальный часовой пояс пользователя. Все значения ниже в UTC. Это проект расписания, задачи на ПК сейчас не запланированы.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Когда</th>
+<th>Действие и ограничение</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>00:10</td>
+<td>Загрузить завершённые свечи. При задержке сделать до двух повторов и отметить отсутствие данных.</td>
+</tr>
+<tr>
+<td>00:20</td>
+<td>Обновить виртуальный счёт по ранее принятым правилам. Отсутствующая цена не заменяется предполагаемой.</td>
+</tr>
+<tr>
+<td>00:30</td>
+<td>Подготовить паспорта новых гипотез, сверить с журналом отказов. Не менять текущую контрольную серию.</td>
+</tr>
+<tr>
+<td>00:45</td>
+<td>Два вычислительных процесса берут задания. До 48 новых конфигураций и 2 часов на ночь. Тяжёлые статистические прогоны имеют отдельный лимит.</td>
+</tr>
+<tr>
+<td>02:45</td>
+<td>Прекратить приём новых задач. Досчитать текущую порцию либо сохранить контрольную точку. Сверить контрольные примеры.</td>
+</tr>
+<tr>
+<td>03:00</td>
+<td>Записать локальную сводку, включая незавершённые опыты, затраты и причины исключения. Передача в мессенджеры вне пилота.</td>
+</tr>
+<tr>
+<td>Еженедельно</td>
+<td>Отдельный пакет до четырёх часов на устойчивость и второй движок. Финальный период автоматически не открывается.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Первые лимиты — два процесса, не более 4 ГиБ памяти суммарно для расчётов, до 15 минут на обычное задание, платный бюджет 0 до его явного включения. Подтвердить производительность на контрольном пакете. Для платного варианта учитывать токены, цену на дату запроса, остаток бюджета и максимальную стоимость следующего вызова. При недоступной оценке стоимости пропустить вызов.</p>
+<h3>Жизненный цикл и восстановление</h3>
+<ul>
+<li>Задание проходит состояния QUEUED → LEASED → RUNNING → VERIFIED → PUBLISHED. Отдельные исходы — RETRY, FAILED, CANCELLED. Статус обработки отделён от научного вывода. Задание может успешно завершиться с отклонённой стратегией.</li>
+<li>Исполнитель продлевает аренду каждые 30 секунд. Через 3 минуты без сигнала координатор возвращает обычное задание в очередь. Максимум два повтора временных ошибок. Итоги пишет сначала во временный каталог. После проверки контрольных сумм публикует одной логической транзакцией с уникальным ключом. Запоздавший исполнитель не может заменить опубликованную запись.</li>
+<li>Для финального теста до чтения данных резервируется неизменяемая запись раскрытия. После начала чтения автоматический повтор запрещён. При аварии хранить состояние «возможно раскрыто», входной снимок, доступные журналы и передавать решение владельцу.</li>
+<li>Кнопка остановки блокирует выдачу новых заданий. После перезапуска восстановить позиции из событий и пересчитать последние две свечи в режиме сверки. Скопировать метаданные и манифесты ежедневно, раз в неделю проверять восстановление на отдельной тестовой БД. Перегенерируемые временные файлы хранить 14 дней. Журнал попыток, итоговые снимки и отказы сохранять согласно условиям источника.</li>
+</ul>
+</section><section id="s7"><div class="marker">РАЗДЕЛ 07 / 10</div><h2>Интерфейс и рабочий день</h2><div class="scroll"><table>
+<thead>
+<tr>
+<th>Экран</th>
+<th>Что должно быть видно и доступно</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Утро</td>
+<td>Окно данных, статус ночи, план и факт, ошибки, кандидаты, требующие решения, время и стоимость.</td>
+</tr>
+<tr>
+<td>Гипотезы</td>
+<td>Источник, ожидаемый механизм, критерий опровержения, дубли, связанный прошлый отказ и статус заморозки.</td>
+</tr>
+<tr>
+<td>Опыт</td>
+<td>Версии, параметры, снимок, график капитала и просадки рядом с эталоном, журнал сделок, единицы измерения и команда воспроизведения.</td>
+</tr>
+<tr>
+<td>Сравнение</td>
+<td>Общие даты, результат после затрат, отклонение от эталона, устойчивость по окнам, стресс-тесты и независимая сверка.</td>
+</tr>
+<tr>
+<td>Решения</td>
+<td>Однократный допуск, кто одобрил, отказ с причиной, разрешённые дальнейшие действия и архив просмотренных периодов.</td>
+</tr>
+<tr>
+<td>Наблюдение</td>
+<td>Виртуальный остаток, позиции, задержки, отклонения от эталона, качество источника и журнал остановок.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Пример первой сводки по комплекту.</strong> Выполнены 32 сценария из 32 на искусственных данных. Расхождений между двумя расчётами нет. Допущено к виртуальному портфелю 0. Следующее действие — согласовать источник истории и сверить закрытие дневной свечи. Этот текст нельзя выдавать за результат анализа рынка.</p>
+<p>Через 30 дней виртуальной работы оценить долю своевременных запусков, пробелы в данных, расхождения ожидаемых и фактических цен симуляции, изменение затрат и число сигналов. Требование пилота — минимум 29 из 30 своевременных отчётов, ноль необъяснимых дублей и незарегистрированных решений. Ошибка данных должна быть видна в отчёте. Даже удачная симуляция не учитывает все эффекты реального исполнения, включая очередь и влияние заявки на рынок. См. <a target="_blank" rel="noreferrer" href="https://docs.alpaca.markets/us/docs/paper-trading">ограничения симулятора Alpaca</a>.</p>
+<h3>План первой рабочей недели</h3>
+<p>В первый день согласовать допущения и карточку эксперимента. На второй повторить комплект и проверить контрольные суммы. На третий провести ручную сверку четырёх цен и подмену будущих данных. На четвёртый описать форматы входа и отчёта. На пятый показать владельцу отчёт и принять решение об источнике истории. Если прав на историю нет, продолжить на собственных тестовых рядах, оставив M1 открытым.</p>
+</section><section id="s8"><div class="marker">РАЗДЕЛ 08 / 10</div><h2>Повторное использование кода</h2><p>В двух проектах использованы конкретные фрагменты. Для остальных строк таблица фиксирует решение о включении, переносе идеи или отказе от зависимости. Условия проверены по файлам лицензий доступных версий. Перед добавлением нового пакета фиксировать версию, контрольную сумму, зависимости и условия распространения. Права на исторические данные и веса модели проверяются отдельно.</p>
+<h3>Пять точек интеграции</h3>
+<ol>
+<li><a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/code/qtlib.py#L86-L109">qtlib.backtest</a> → <code>src/qt_reference.py</code>. Оставлен численный расчёт, сетевые и графические функции исключены. Исходная функция обрезает начальные дни без позиции. Обёртка возвращает их на общую временную шкалу. Входные цены проверяются до расчёта.</li>
+<li><a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/SimpleMovingAverage.cs">SimpleMovingAverage</a>, <a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/Sum.cs">Sum</a> и <a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Tests/Indicators/SimpleMovingAverageTests.cs">тесты LEAN</a> → <code>src/lean_sma.py</code> и <code>src/test_lab.py</code>. Адаптация с C# на Python. Во время прогрева значение индикатора уже существует, однако до накопления полного окна сигнал запрещён.</li>
+<li><a target="_blank" rel="noreferrer" href="https://github.com/ccxt/ccxt/blob/5999a2d8fc20467e8306ad8e5f60eab7960619dc/python/ccxt/base/exchange.py">Публичный интерфейс CCXT</a> → будущий MarketData. Изолировать чтение свечей, пагинацию и приведение к UTC. Тестировать на сохранённых ответах поставщика.</li>
+<li><a target="_blank" rel="noreferrer" href="https://github.com/openai/openai-agents-python/blob/e17cff1b669da4351f7e9a384c5b2a972a3d9a4a/examples/agent_patterns/agents_as_tools.py">Пример агентов как инструментов</a> → будущий модуль предложений. Полный текст источников остаётся у исследователя. Планировщик получает только разрешённые поля.</li>
+<li><a target="_blank" rel="noreferrer" href="https://github.com/microsoft/qlib/blob/8a165037314818e6d6b93dc165841e5582063a74/qlib/workflow/record_temp.py">Учёт результатов Qlib</a> → ориентир для разделения сигналов, оценки и отчёта портфеля. Нужна миграция только при появлении ML-задач с доказанной пользой.</li>
+</ol>
+<h3>Решение по 20 проектам и репозиторию автора</h3>
+<input id="search" type="search" placeholder="Найти проект, лицензию или назначение" aria-label="Поиск по репозиториям"><span id="found">21 / 21</span><div class="scroll"><table>
+<thead>
+<tr>
+<th>Проект</th>
+<th>Когда</th>
+<th>Лицензия</th>
+<th>Решение</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading">51bodila/awesome-chatgpt-trading</a></td>
+<td>Образец</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/LICENSE">MIT для кода, CC BY 4.0 для текста</a></td>
+<td>Извлечена функция backtest. Взять идею журналов и стресс-тестов. Не переносить установщик, сетевую загрузку и desk/openai_tradingagents/live.py.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean">QuantConnect/Lean</a></td>
+<td>Образец / неделя 9</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/LICENSE">Apache-2.0</a></td>
+<td>Перенесены SMA, сумма и тест. Позже проверить сделки полным локальным движком. Подключать модуль исполнения реальных заявок не требуется.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/ccxt/ccxt">ccxt/ccxt</a></td>
+<td>Неделя 2</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/ccxt/ccxt/blob/master/LICENSE.txt">MIT</a></td>
+<td>Публичные свечи через один адаптер чтения. Отрезать незакрытый интервал, учитывать лимиты и условия площадки. Резервный вход — CSV.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/openai/openai-agents-python">openai/openai-agents-python</a></td>
+<td>Неделя 8</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/openai/openai-agents-python/blob/main/LICENSE">MIT</a></td>
+<td>Координатор вызывает исследователя и критика как ограниченные инструменты. Все расчёты остаются в собственном коде.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/TauricResearch/TradingAgents">TauricResearch/TradingAgents</a></td>
+<td>Неделя 8</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/TauricResearch/TradingAgents/blob/main/LICENSE">Apache-2.0</a></td>
+<td>Перенять разделение доводов за и против. Роли проверяются по качеству найденных ошибок. Пакет целиком не нужен.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/HKUDS/Vibe-Trading">HKUDS/Vibe-Trading</a></td>
+<td>Неделя 8</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/HKUDS/Vibe-Trading/blob/main/LICENSE">MIT</a></td>
+<td>Использовать подход к пошаговой проверке гипотез и обсуждению. Новую зависимость вводить только после теста на тех же входных данных.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/microsoft/qlib">microsoft/qlib</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/microsoft/qlib/blob/main/LICENSE">MIT</a></td>
+<td>Сравнить ведение экспериментов и отчёты по факторам со своим журналом. Подключать при реальной потребности в обучении моделей.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/microsoft/RD-Agent">microsoft/RD-Agent</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/microsoft/RD-Agent/blob/main/LICENSE">MIT</a></td>
+<td>Пилот автоматического поиска факторов в отдельном процессе. Результат — спецификация и тест. Самостоятельную установку окружений отключить.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/polakowo/vectorbt">polakowo/vectorbt</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/polakowo/vectorbt/blob/master/LICENSE.md">Apache-2.0 + Commons Clause</a></td>
+<td>Проверить только при узком месте в пакетных расчётах. До возможной поставки заказчику отдельно оценить условия. В комплект не включён.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/shiyu-coder/Kronos">shiyu-coder/Kronos</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/shiyu-coder/Kronos/blob/master/LICENSE">MIT для кода</a></td>
+<td>Проверять как дополнительный прогноз относительно простого эталона. Сначала установить происхождение весов, обучающую отсечку и разрешения.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/openbq-org/OpenBB">openbq-org/OpenBB</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/openbq-org/OpenBB/blob/develop/LICENSE">Apache-2.0</a></td>
+<td>Кандидат для макроэкономических и корпоративных данных с датами публикации. Каждому провайдеру требуется своя проверка доступа.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/ranaroussi/yfinance">ranaroussi/yfinance</a></td>
+<td>После M3</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/ranaroussi/yfinance/blob/main/LICENSE.txt">Apache-2.0</a></td>
+<td>Только для допустимых учебных сравнений при переходе к акциям. Лицензия кода не определяет права на котировки Yahoo.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/nautechsystems/nautilus_trader">nautechsystems/nautilus_trader</a></td>
+<td>Резерв</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/nautechsystems/nautilus_trader/blob/develop/LICENSE">LGPL-3.0</a></td>
+<td>Альтернатива для событийных и внутридневных задач. Не сопровождать два полных симулятора, пока LEAN отвечает требованиям.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/freqtrade/freqtrade">freqtrade/freqtrade</a></td>
+<td>Резерв</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/freqtrade/freqtrade/blob/develop/LICENSE">GPL-3.0</a></td>
+<td>Изучить диагностику утечки будущего. Для первого выпуска достаточно собственного теста подмены суффикса цен.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/Lumiwealth/lumibot">Lumiwealth/lumibot</a></td>
+<td>Резерв</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/Lumiwealth/lumibot/blob/dev/LICENSE">GPL-3.0</a></td>
+<td>Альтернативный Python-движок. Пересекается с LEAN и расчётным модулем.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/virattt/ai-hedge-fund">virattt/ai-hedge-fund</a></td>
+<td>Справочно</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/virattt/ai-hedge-fund/blob/main/LICENSE">MIT</a></td>
+<td>Источники идей для критика. Мнения имитируемых инвесторов не подменяют проверку.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/janestreet/agent_skills">janestreet/agent_skills</a></td>
+<td>Справочно</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/janestreet/agent_skills/blob/master/LICENSE.md">MIT</a></td>
+<td>В просмотренной версии сократический наставник. Для торговых формул пользы нет.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/hummingbot/hummingbot">hummingbot/hummingbot</a></td>
+<td>Вне проекта</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/hummingbot/hummingbot/blob/master/LICENSE">Apache-2.0</a></td>
+<td>Маркетмейкинг требует моделей очереди заявок и стакана, которых нет в дневных свечах.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/krakenfx/kraken-cli">krakenfx/kraken-cli</a></td>
+<td>Вне проекта</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/krakenfx/kraken-cli/blob/main/LICENSE">MIT</a></td>
+<td>Командная строка биржи не нужна для локального исследования.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/alpacahq/alpaca-mcp-server">alpacahq/alpaca-mcp-server</a></td>
+<td>Вне проекта</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/alpacahq/alpaca-mcp-server/blob/main/LICENSE">MIT</a></td>
+<td>Брокерский сервер не требуется для собственной симуляции.</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/coinbase/agentkit">coinbase/agentkit</a></td>
+<td>Вне проекта</td>
+<td><a target="_blank" rel="noreferrer" href="https://github.com/coinbase/agentkit/blob/main/LICENSE.md">Apache-2.0</a></td>
+<td>Создание кошельков и блокчейн-транзакции вне задачи.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Две адаптации зафиксированы в <code>sources.json</code> с точными Git-ревизиями и идентификаторами файлов. Лицензии прилагаются в <code>licenses/</code>. Для VectorBT существенна <a target="_blank" rel="noreferrer" href="https://github.com/polakowo/vectorbt/blob/master/LICENSE.md">дополнительная оговорка Commons Clause</a>. Перечень выше помогает отобрать зависимости и не заменяет проверку условий под конкретный способ поставки.</p>
+</section><section id="s9"><div class="marker">РАЗДЕЛ 09 / 10</div><h2>План работ по неделям</h2><p><strong>48 задач на 12 недель.</strong> В каждой строке есть проверяемое условие завершения. Порядок внутри недели рекомендуемый. Для параллельной работы ориентироваться на зависимости, а не на процент выполненных пунктов.</p>
+<p>Критический путь проходит через данные, учёт исполнения, защиту от подгонки, сверку движков и одноразовую проверку. Начиная с M1, интерфейс и агенты можно разрабатывать параллельно. Если модель недоступна, перебор по каталогу и отчёт должны продолжать работать. Если нет разрешённой истории, реальные выводы блокируются. Разработка тестов, UI и имитации продолжается на синтетике.</p>
+<div class="tools"><button id="filter">Скрыть готовые</button><button id="export">Сохранить отметки</button><button id="import">Открыть отметки</button><input type="file" accept=".json" hidden id="file"><div id="message" role="status">Отметки хранятся в этом браузере. Для переноса сохраните файл отметок.</div></div><h3 id="w1">Неделя 1. Паспорт опыта и контрольный расчёт</h3>
+<p>Можно начинать автономно.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L01">L01</label></td>
+<td>Исследования</td>
+<td>Зафиксировать рынок, часовой пояс, валюту и сравнения</td>
+<td>Один документ задаёт 2 пары, 1 день UTC, наличные и покупку с удержанием, правила начисления комиссий.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L02">L02</label></td>
+<td>Инженерия</td>
+<td>Зафиксировать окружение и исходники</td>
+<td>Из чистой папки воспроизводятся три таблицы образца. Зафиксированы версии, права и источники.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L03">L03</label></td>
+<td>Качество</td>
+<td>Написать контрольные сделки до автоматизации</td>
+<td>На четырёх ценах вручную проверены прибыль, расходы и лаг. Изменение последней цены не меняет прошлое.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L04">L04</label></td>
+<td>Инженерия</td>
+<td>Создать контракт запуска и результата</td>
+<td>Неизвестное поле, путь к коду, отрицательное окно и повтор варианта отклоняются. Все ошибки имеют код.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w2">Неделя 2. История котировок и её происхождение</h3>
+<p>Нужен L01. Источник утверждает владелец.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L05">L05</label></td>
+<td>Данные</td>
+<td>Проверить источник и лицензию данных</td>
+<td>Есть протокол покрытия обеих пар, дат, часового пояса, права хранения. Если нет, этап остаётся заблокированным.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L06">L06</label></td>
+<td>Данные</td>
+<td>Реализовать импорт CSV и чтение OHLCV</td>
+<td>Повтор последней страницы и восстановление с контрольной точки дают тот же набор закрытых свечей.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L07">L07</label></td>
+<td>Качество</td>
+<td>Добавить карантин</td>
+<td>Семь испорченных примеров из раздела о данных остановлены с причинами. Исходник сохранён.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L08">L08</label></td>
+<td>Данные</td>
+<td>Выпускать неизменяемый снимок</td>
+<td>Для каждой строки известны источник и время доступности. Исправление формирует новую версию.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w3">Неделя 3. Локальный журнал исследований</h3>
+<p>L02, L04 и L08. Тестовые данные допустимы для отладки.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L09">L09</label></td>
+<td>Инженерия</td>
+<td>Выделить проектную и тестовую БД при начале разработки</td>
+<td>Сервер сверен с реестром. Роли разделены. Секретов в отчёте нет. Миграции прогнаны на тестовой БД.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L10">L10</label></td>
+<td>Инженерия</td>
+<td>Ввести сущности исследования и уникальный ключ</td>
+<td>Повтор запроса не удваивает наблюдение. Изменение одного окна создаёт новый вариант.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L11">L11</label></td>
+<td>Исследования</td>
+<td>Реализовать два семейства правил и два эталона</td>
+<td>Таблица сигналов совпала с ручным примером. Есть период прогрева, сравнения получают одинаковую сетку.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L12">L12</label></td>
+<td>Качество</td>
+<td>Проверить восстановление расчёта</td>
+<td>По идентификатору собраны снимок, спецификация и версия расчёта. Удаление копии отчёта не мешает его пересоздать.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w4">Неделя 4. Первая рабочая версия без агентов</h3>
+<p>L07, L10, L11. Демонстрация M1 требует L05.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L13">L13</label></td>
+<td>Инженерия</td>
+<td>Сделать детальный учёт позиции и денег</td>
+<td>Каждая строка связывает сигнал, момент условного исполнения, количество, денежный остаток, издержки и капитал.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L14">L14</label></td>
+<td>Исследования</td>
+<td>Провести пакетный расчёт на участке разработки</td>
+<td>Два инструмента × шесть правил × две модели затрат плюс восемь контрольных строк. Видны пустые результаты и ошибки.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L15">L15</label></td>
+<td>Качество</td>
+<td>Сопоставить с независимым расчётом</td>
+<td>На общем упрощённом режиме расхождения в доходности менее 10⁻¹⁰. Различия денежных моделей задокументированы.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L16">L16</label></td>
+<td>Отчёты</td>
+<td>Собрать первый отчёт по запуску</td>
+<td>Есть метрики, сравнения и ссылка на сделки. Выпуск M1 допускается только после воспроизведения на разрешённой истории.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w5">Неделя 5. Независимые временные окна</h3>
+<p>L12–L16. Границы фиксируются до запуска серии.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L17">L17</label></td>
+<td>Исследования</td>
+<td>Зарегистрировать протокол серии</td>
+<td>Зафиксированы семейства, первичная метрика, число попыток, лимит риска и длины блоков до просмотра результата.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L18">L18</label></td>
+<td>Данные</td>
+<td>Развести рабочий и закрытый наборы</td>
+<td>Рабочий процесс не читает финальную историю. Попытка доступа и повторный запрос зарегистрированы.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L19">L19</label></td>
+<td>Исследования</td>
+<td>Сформировать последовательные окна</td>
+<td>Для каждого окна доступен список обучающих и проверочных дат. Проверочные даты не повторяются.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L20">L20</label></td>
+<td>Качество</td>
+<td>Проверить отсутствие утечки будущего</td>
+<td>Подмена будущих свечей оставляет прежними сигналы до границы. Искусственно ошибочная стратегия обнаружена.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w6">Неделя 6. Проверка на случайную удачу</h3>
+<p>L17–L20. Сначала негативные тесты.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L21">L21</label></td>
+<td>Исследования</td>
+<td>Считать все исследованные варианты</td>
+<td>Включены ручные и автоматические попытки, отвергнутые идеи и паузы. Перезапуск той же задачи выделен отдельно.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L22">L22</label></td>
+<td>Исследования</td>
+<td>Реализовать проверку всего семейства</td>
+<td>Перестановка столбцов не меняет ответ. Использованы общие блоки дат и повторён полный выбор победителя.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L23">L23</label></td>
+<td>Исследования</td>
+<td>Выполнить стресс-тесты</td>
+<td>Сохранены повышенные издержки, задержка, соседние параметры и устойчивость по окнам. Новые варианты учтены.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L24">L24</label></td>
+<td>Качество</td>
+<td>Проверить решения на контрольных данных</td>
+<td>Нулевая серия не допускается. Серия с ошибкой помечена INVALID. Отсутствие истории даёт INSUFFICIENT.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w7">Неделя 7. Ночная обработка без присмотра</h3>
+<p>L10 и L14. Возможна параллельная разработка с неделями 5–6.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L25">L25</label></td>
+<td>Инженерия</td>
+<td>Реализовать устойчивую очередь</td>
+<td>Перезапуск службы в середине опыта не публикует два результата. Зависшее задание возвращается в очередь.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L26">L26</label></td>
+<td>Инженерия</td>
+<td>Ограничить вычисления</td>
+<td>Лимиты времени, диска и числа вариантов прерывают расширение поиска. Есть точка продолжения.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L27">L27</label></td>
+<td>Отчёты</td>
+<td>Сформировать утреннюю сводку</td>
+<td>Показаны план, факт, причины отказов, расходы, сомнения и действия оператора. Числа ведут к протоколам.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L28">L28</label></td>
+<td>Качество</td>
+<td>Проверить три последовательные ночи</td>
+<td>Одна ночь без сети, одна с перезапуском и одна штатная. Нет пропавших задач и необъяснимых дублей.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w8">Неделя 8. Поиск гипотез с участием ИИ</h3>
+<p>L21 и L25–L28. Не раскрывать контрольные результаты агентам.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L29">L29</label></td>
+<td>Агенты</td>
+<td>Выделить исследователя и каталог источников</td>
+<td>Каждая гипотеза имеет источник, дату, экономическое объяснение, условие опровержения и границы применимости.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L30">L30</label></td>
+<td>Агенты</td>
+<td>Проверять предложения до расчёта</td>
+<td>Разрешён только закрытый набор операций. Вставленная в текст команда не меняет права и не выполняется.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L31">L31</label></td>
+<td>Агенты</td>
+<td>Добавить критика и независимого проверяющего</td>
+<td>Критик отмечает утечки. Проверяющий пересчитывает числа. Искажённый отчёт останавливает публикацию.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L32">L32</label></td>
+<td>Исследования</td>
+<td>Сравнить поиск ИИ и плановый перебор</td>
+<td>При одинаковом бюджете измерены дубли, доля исполнимых идей, стоимость проверки и доля воспроизводимых выводов.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w9">Неделя 9. Второй движок и контроль исполнения</h3>
+<p>L13–L15 и L24. Сверять можно и на контрольном правиле.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L33">L33</label></td>
+<td>Инженерия</td>
+<td>Собрать автономный адаптер LEAN</td>
+<td>Один замороженный снимок читается локально. Отсутствуют внешние заявки и загрузка собственной альтернативной истории.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L34">L34</label></td>
+<td>Качество</td>
+<td>Сверить два движка на контрольных сделках</td>
+<td>Сигналы и даты равны. Для согласованного округления денежная разница укладывается в установленный допуск.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L35">L35</label></td>
+<td>Качество</td>
+<td>Расследовать расхождения</td>
+<td>Каждый несовпадающий бар имеет воспроизводимый пример. До решения система блокирует кандидата.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L36">L36</label></td>
+<td>Исследования</td>
+<td>Заморозить кандидата и оформить независимый обзор</td>
+<td>Параметры и метрика зафиксированы. Отсутствие подходящей идеи является допустимым итогом M2.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w10">Неделя 10. Финальный контроль и журнал решений</h3>
+<p>L18 и L33–L36. Реальный допуск требует решения владельца.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L37">L37</label></td>
+<td>Качество</td>
+<td>Проверить одноразовый доступ на макете</td>
+<td>Два параллельных запроса используют только один допуск. Обрыв процесса не открывает данные заново.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L38">L38</label></td>
+<td>Исследования</td>
+<td>Провести финальный опыт или зафиксировать отказ</td>
+<td>Либо одно согласованное открытие на версию закрытого периода, либо запись об отсутствии кандидата без чтения цен.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L39">L39</label></td>
+<td>Отчёты</td>
+<td>Создать журнал отказов и версий</td>
+<td>Видна причина, какие данные уже раскрыты, что требуется для нового опыта и кто принял решение.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L40">L40</label></td>
+<td>Интерфейс</td>
+<td>Реализовать обзор лаборатории</td>
+<td>По фильтру видны серии, затраты, стадии, сравнения и карточка опыта с переходом к первичным данным.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w11">Неделя 11. Виртуальный портфель</h3>
+<p>L13, L25, L39. При отсутствии кандидатов запуск на контрольном правиле.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L41">L41</label></td>
+<td>Инженерия</td>
+<td>Реализовать локальный симулятор</td>
+<td>Состояния сигнала, условной сделки, позиции и денег восстанавливаются из журнала без брокерских библиотек.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L42">L42</label></td>
+<td>Качество</td>
+<td>Смоделировать аварийные ситуации</td>
+<td>Нет новой свечи, двойное событие, остановка и изменённое время обработаны без повторной сделки.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L43">L43</label></td>
+<td>Интерфейс</td>
+<td>Добавить сверку ожиданий и наблюдений</td>
+<td>Отображаются задержка, пропуски, затраты, просадка и расхождения с теневым расчётом по дням.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L44">L44</label></td>
+<td>Исследования</td>
+<td>Проверить пересчёт на историческом воспроизведении</td>
+<td>Запуск с середины после восстановления совпадает с непрерывным. Ускоренное воспроизведение помечено отдельно.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="w12">Неделя 12. Приёмка и запуск наблюдения</h3>
+<p>L28, L37, L40 и L41–L44. Согласование владельца для наблюдения за кандидатами.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Код</th>
+<th>Направление</th>
+<th>Задача</th>
+<th>Готово, когда есть такой результат</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><label><input type="checkbox" id="L45">L45</label></td>
+<td>Инженерия</td>
+<td>Проверить резервирование и восстановление</td>
+<td>В изолированной тестовой БД на существующем сервере восстановлены метаданные и проверены ссылки на снимки.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L46">L46</label></td>
+<td>Качество</td>
+<td>Провести приёмку полномочий</td>
+<td>Исследователь не видит секретов и финальной выборки. Остановка блокирует новые задания. Внешние заявки невозможны.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L47">L47</label></td>
+<td>Отчёты</td>
+<td>Подготовить инструкцию оператора</td>
+<td>Другой человек может восстановить отчёт, остановить очередь, найти расхождение и повторить контрольный опыт.</td>
+</tr>
+<tr>
+<td><label><input type="checkbox" id="L48">L48</label></td>
+<td>Исследования</td>
+<td>Закрыть выпуск M3 и открыть наблюдение</td>
+<td>Утверждённый кандидат переходит в виртуальный режим. При пустом списке работают контрольные правила с пометкой DEMO.</td>
+</tr>
+</tbody>
+</table></div>
+</section><section id="s10"><div class="marker">РАЗДЕЛ 10 / 10</div><h2>Передача в разработку</h2><h3>Структура будущего репозитория</h3>
+<pre><code class="language-text">StrategyLab/
+  apps/Control/      HTTP, координация и очередь заданий
+  apps/Web/          локальная панель
+  adapters/Data/     загрузка и контроль свечей
+  workers/Python/    расчёты, пересчёт и статистика
+  workers/Lean/      независимое воспроизведение
+  research/          каталог правил и проверяемые паспорта
+  contracts/         схемы заданий, результатов и событий
+  migrations/        отдельные роли, тестовая схема и откат
+  checks/            сделки с известным ответом и сбои
+  docs/              правила эксплуатации и журнал решений
+</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Операция</th>
+<th>Контракт первого API</th>
+<th>Проверка</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Создать серию</td>
+<td>POST /studies с паспортом, снимком и бюджетом</td>
+<td>Невалидное правило отклонено до выдачи задачи.</td>
+</tr>
+<tr>
+<td>Запустить расчёт</td>
+<td>POST /studies/{id}/runs и ключ идемпотентности</td>
+<td>Повтор возвращает существующий идентификатор.</td>
+</tr>
+<tr>
+<td>Проверить результат</td>
+<td>GET /runs/{id} и GET /runs/{id}/artifacts</td>
+<td>Версии, ошибки, единицы и контрольные суммы доступны без секретов.</td>
+</tr>
+<tr>
+<td>Заморозить</td>
+<td>POST /studies/{id}/freeze</td>
+<td>Фиксирует единственного кандидата и хэш протокола.</td>
+</tr>
+<tr>
+<td>Открыть тест</td>
+<td>POST /disclosures с подтверждением владельца</td>
+<td>Выдача только один раз. Повтор отклонён и записан.</td>
+</tr>
+<tr>
+<td>Остановить</td>
+<td>POST /jobs/{id}/cancel</td>
+<td>Остановка не стирает журнал и не сбрасывает допуск.</td>
+</tr>
+</tbody>
+</table></div>
+<h3>Условия приёмки всей лаборатории</h3>
+<ol>
+<li>Из чистой копии проекта без внешнего доступа можно воспроизвести контрольный эксперимент и получить совпадающие таблицы либо диагностированную разницу версий.</li>
+<li>По выбранному числу в отчёте доступны формула, сделки, исходный файл, параметры, дата публикации данных и автор изменения.</li>
+<li>Подмена будущих данных, отсутствующая комиссия, повтор задания, отказ в доступе и недоступная модель покрыты автоматическими тестами. Нет скрытых пропусков.</li>
+<li>Утверждённый протокол отклоняет специально подгоняемое правило на независимом тесте макета. Вся история поиска видна, повторное открытие финального периода невозможно.</li>
+<li>Пользователь может восстановить эксперимент из копии, остановить поиск и объяснить решение. Отсутствие проходящих стратегий не блокирует приёмку ПО.</li>
+<li>При исчерпании вычислительного бюджета работа останавливается в известном состоянии. Все новые наблюдения относятся к симуляции. Для перехода к реальному счёту нужен отдельный проект с собственными критериями рисков.</li>
+</ol>
+<h3>Что открыть в комплекте</h3>
+<ol>
+<li><code>README.md</code> — команды и границы образца. Запускается без сетевого доступа при наличии указанных пакетов.</li>
+<li><code>sample/results.csv</code> и <code>sample/trace.csv</code> — 32 расчёта и две подробные последовательности для средней за 20 дней. <code>sample/manifest.json</code> связывает результаты с входами.</li>
+<li><code>plan/backlog.json</code> — 48 задач в машинном формате. <code>sources.json</code> и <code>licenses/</code> — происхождение и условия кода.</li>
+</ol>
+<p><strong>Первое решение владельца перед началом M1</strong> — выбрать рынок и источник с подходящими правами. Если рынок отличается от выбранного для примера, пересмотреть календарь, стоимость исполнения и пригодность исторических дат до запуска исследования.</p>
+</section>
+<footer>StrategyLab &nbsp; / &nbsp; 22 декабря 2026 &nbsp; / &nbsp; v1.0 &nbsp; · &nbsp; <a href="#s1">К началу ↑</a></footer>
+</main></div><script>
+const all=(sel)=>[...document.querySelectorAll(sel)],el=id=>document.getElementById(id)
+const boxes=all('#s9 input[type=checkbox]'),rows=all('#s8 tbody tr'),key='StrategyLab.1.0.tasks'
+const links=all('nav a'),sections=all('section')
+let filter=false,ver=0
+const marked=()=>boxes.filter(b=>b.checked).map(b=>b.id)
+const status=el('message')
+const tracker=document.createElement('span');tracker.id='tracker';tracker.setAttribute('role','status');status.before(tracker)
+function render(save=true){
+  for(const b of boxes){
+    const row=b.closest('tr')
+    row.classList.toggle('checked',b.checked)
+    row.hidden=filter&&b.checked
+  }
+  const n=marked().length
+  el('count').textContent=n+' из 48'
+  document.querySelector('.mobileStatus').textContent='Задачи '+n+'/48'
+  document.querySelector('progress').value=n
+  tracker.textContent='Выполнено '+n+' из 48.'+(filter?' Готовые задачи скрыты.':'')
+  el('filter').textContent=filter?'Показать все задачи':'Скрыть готовые'
+  el('filter').setAttribute('aria-pressed',filter)
+  if(save){
+    try{localStorage.setItem(key,JSON.stringify(marked()))}
+    catch{status.textContent='Браузер не разрешает хранение. Сохраните отметки в файл до закрытия страницы.'}
+  }
+}
+function restore(arr){
+   if(!Array.isArray(arr)||!arr.every(id=>boxes.some(b=>b.id===id)))throw Error()
+   boxes.forEach(b=>b.checked=arr.includes(b.id))
+}
+try{restore(JSON.parse(localStorage.getItem(key)||'[]'))}catch{status.textContent='Локальное хранилище недоступно. Используйте файл отметок.'}
+render(false)
+for(const b of boxes){
+  const task=b.closest('tr').cells[2].textContent
+  b.setAttribute('aria-label',b.id+' '+task)
+  b.onchange=()=>{
+    ver++
+    const next=boxes.slice(boxes.indexOf(b)+1).find(v=>!v.checked)||boxes.find(v=>!v.checked)||el('filter')
+    render()
+    if(filter&&b.checked){next.focus();status.textContent=b.id+' выполнена. Чтобы вернуть её в список, нажмите «Показать все задачи».'}
+  }
+}
+el('filter').onclick=()=>{filter=!filter;render(false)}
+el('export').onclick=()=>{
+ const url=URL.createObjectURL(new Blob([JSON.stringify({version:1,tasks:marked()},null,2)],{type:'application/json'}))
+ const a=document.createElement('a');a.download='StrategyLab-progress.json';a.href=url;a.click();setTimeout(()=>URL.revokeObjectURL(url),2500)
+}
+el('import').onclick=()=>el('file').click()
+el('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return
+ const v=++ver;e.target.value=''
+ try{
+   if(f.size>50000)throw Error()
+   const data=JSON.parse(await f.text())
+   if(v!==ver)return
+   if(data.version!==1||!Array.isArray(data.tasks)||data.tasks.some(id=>!boxes.some(b=>b.id===id)))throw Error()
+   if(marked().length&&!window.confirm('Заменить текущие отметки набором из файла? Сейчас отмечено '+marked().length+', в файле '+new Set(data.tasks).size+'.'))return
+   restore(data.tasks);status.textContent='Отметки загружены из файла.';render()
+ }catch{if(v===ver)status.textContent='Это не файл отметок StrategyLab. Текущие отметки сохранены.'}
+ finally{if(v===ver)el('import').focus()}
+}
+const search=el('search');el('found').setAttribute('role','status')
+function find(){
+ const term=search.value.toLowerCase().trim()
+ rows.forEach(row=>row.hidden=!row.textContent.toLowerCase().includes(term))
+ const count=rows.filter(r=>!r.hidden).length
+ el('found').textContent=count?count+' / 21':'Совпадений нет. Очистите поиск.'
+}
+search.oninput=find;find()
+function nav(){
+ let current=sections.filter(s=>s.getBoundingClientRect().top<=120).pop()||sections[0]
+ for(const a of links){
+   let on=a.hash==='#'+current.id
+   a.classList.toggle('active',on)
+   if(on&&a.getAttribute('aria-current')!=='location'&&window.innerWidth<=850){
+      const navBox=a.parentElement
+      navBox.scrollLeft=a.offsetLeft-navBox.offsetLeft-8
+   }
+   if(on)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')
+ }
+}
+for(const div of all('.scroll')){if(div.scrollWidth>div.clientWidth){div.tabIndex=0;div.setAttribute('aria-label','Таблица с прокруткой')}}
+window.addEventListener('scroll',nav,{passive:true});nav()
+</script></body></html>

@@ -1,0 +1,41 @@
+# Local configuration and credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.dpapi
+*.local.*
+appsettings.*.json
+.nuget/
+# Research inputs and outputs
+/data/
+/datasets/
+/private/
+/runs/
+/artifacts/
+/work/
+/tmp/
+*.parquet
+*.sqlite*
+*.db
+*.log
+*.csv
+!/sample/*.csv
+!/tests/fixtures/*.csv
+# Build and developer tools
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.user
+*.suo
+*.zip
+.DS_Store

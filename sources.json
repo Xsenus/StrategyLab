@@ -1,0 +1,44 @@
+[
+  {
+    "repo": "51bodila/awesome-chatgpt-trading",
+    "ref": "8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa",
+    "files": [
+      {
+        "source": "code/qtlib.py",
+        "git_blob": "5f59fb187bf560449d5313763988a6a284d00caf",
+        "url": "https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/code/qtlib.py"
+      },
+      {
+        "source": "LICENSE",
+        "git_blob": "d29318107de9d054bdcff44d3c92d314807d08b8",
+        "url": "https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/LICENSE"
+      }
+    ]
+  },
+  {
+    "repo": "QuantConnect/Lean",
+    "ref": "0111a989e7f534ef84f0fa3ef1fa17543a06f096",
+    "files": [
+      {
+        "source": "Indicators/SimpleMovingAverage.cs",
+        "git_blob": "6e92860a8127bbc99cd49dadae50c291225eb3ea",
+        "url": "https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/SimpleMovingAverage.cs"
+      },
+      {
+        "source": "Indicators/Sum.cs",
+        "git_blob": "01d6554c58a4e82f30d5657d6fa2a4092f7f7df6",
+        "url": "https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/Sum.cs"
+      },
+      {
+        "source": "Tests/Indicators/SimpleMovingAverageTests.cs",
+        "git_blob": "d9d6823f1147cf5c3dcbd92142e78ba3aabd907b",
+        "url": "https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Tests/Indicators/SimpleMovingAverageTests.cs"
+      },
+      {
+        "source": "LICENSE",
+        "git_blob": "6faed93d21a1a9551b11434e87c9000a393d73f2",
+        "url": "https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/LICENSE"
+      }
+    ]
+  }
+]

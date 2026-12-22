@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "run_mode": "SYNTHETIC_ONLY",
+  "start_utc": "2021-01-01",
+  "days": 1200,
+  "series": {
+    "SIM-A": 7,
+    "SIM-B": 73
+  },
+  "lookbacks": {
+    "sma": [
+      20,
+      50,
+      100
+    ],
+    "momentum": [
+      20,
+      60,
+      120
+    ]
+  },
+  "execution_lag_bars": 1,
+  "cost_bps": [
+    10,
+    20
+  ],
+  "score_after_bars": 130,
+  "holdout_fraction": 0.3
+}
