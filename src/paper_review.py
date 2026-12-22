@@ -2,6 +2,7 @@
 
 from datetime import date
 from math import isclose
+from pathlib import Path
 
 from dataset import publish
 from lab import signals
@@ -55,4 +56,20 @@ def save_review(folder, journal):
     data = encode(report)
     digest = sha(data)
     publish(folder / "reports" / digest, {"review.json": data})
-    return dict(digest=digest, **{k: v for k, v in report.items() if k != "rows"})
+    # Keep views separate: template edits must not invalidate historical JSON.
+    page = html_view(data)
+    view = folder / "views" / sha(page)
+    publish(view, {"review.html": page})
+    return dict(digest=digest, html=str(view / "review.html"),
+                **{k: v for k, v in report.items() if k != "rows"})
+
+
+def html_view(data):
+    source = Path(__file__).resolve().parent
+    mark = source.parent / "apps/StrategyLab.Web/wwwroot/mark.svg"
+    template = (source / "paper_view.html").read_text(encoding="utf-8")
+    return (template.replace("<!-- MARK -->", mark.read_text(encoding="utf-8"))
+            .replace("/* PAPER_STYLE */", (source / "paper_view.css").read_text(encoding="utf-8"))
+            .replace("/* PAPER_SCRIPT */", (source / "paper_view.js").read_text(encoding="utf-8"))
+            .replace("PAPER_DATA", data.decode().replace("<", "\\u003c"))
+            .encode("utf-8"))

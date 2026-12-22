@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from paper import FIRST, Journal, inputs
-from paper_review import review, save_review
+from paper_review import html_view, review, save_review
 from vision import DAY, SCORE, DataError, sha
 
 
@@ -67,3 +67,12 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report["fills"], 1)
         self.assertEqual(report["status"], "MATCH")
         self.assertEqual(report["rows"][0]["expected_action"], "BLOCKED")
+
+    def test_self_contained_view_keeps_embedded_data_inert(self):
+        body = {"label": "</script><script>unexpected()</script>"}
+        page = html_view(json.dumps(body).encode()).decode()
+        self.assertNotIn(body["label"], page)
+        embedded = page.split('id="report">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(json.loads(embedded), body)
+        self.assertNotIn("PAPER_SCRIPT", page)
+        self.assertNotIn("PAPER_STYLE", page)
