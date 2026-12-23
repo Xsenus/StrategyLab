@@ -90,6 +90,11 @@ static class ReviewEvidence
         }
     }
 
+    // Publication and download must enforce the same pinned shape and
+    // finite-number checks as the later, independent review of the packet.
+    internal static void CheckBootstrap(string protocol, byte[] bytes) =>
+        Samples(Protocol(protocol).GetProperty("bootstrap"), bytes);
+
     static Dictionary<string, double[]> Samples(JsonElement config, byte[] bytes)
     {
         var bootstrap = JsonElement.Parse(bytes, Strict);
