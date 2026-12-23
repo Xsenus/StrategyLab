@@ -1,6 +1,7 @@
 """Verify the synthetic reference, including its physical files, in an isolated copy."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -84,7 +85,8 @@ class Control(unittest.TestCase):
         self.assertFalse(self.dest.exists())
 
     def test_bad_output_or_another_publisher_never_produces_a_false_success(self):
-        def simulate(stage):
+        def simulate(stage, venv):
+            self.assertIsNone(venv)
             expected = {Path(k) for k in self.ref["inputs"]}
             self.assertEqual({p.relative_to(stage) for p in stage.rglob("*") if p.is_file()}, expected)
             result = stage / "result"
@@ -158,6 +160,59 @@ class Control(unittest.TestCase):
         self.assertIn("install", calls[1])
         self.assertFalse(self.dest.exists())
         self.assertFalse(list(self.home.glob(".control-env-*")))
+
+    def invoke(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["control", *map(str, args)]), \
+                patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
+            code = control.main()
+        return code, stdout.getvalue(), json.loads(stderr.getvalue())
+
+    def test_inaccessible_file_is_not_missing(self):
+        for method in ("lstat", "read_bytes"):
+            for failure in (PermissionError, OSError):
+                with self.subTest(method=method, failure=failure), \
+                        patch.object(Path, method, side_effect=failure("private detail")), \
+                        patch.object(control, "calculate", side_effect=AssertionError("unexpected execution")):
+                    self.assertEqual(self.invoke(), (3, "", {"error": "CONTROL_UNAVAILABLE"}))
+        with patch.object(Path, "lstat", side_effect=NotADirectoryError()):
+            self.assertEqual(self.invoke(), (2, "", {"error": "CONTROL_PATH", "member": "sample/manifest.json"}))
+
+    def test_wheels_report_final_process_failures_without_raw_exit_or_publication(self):
+        wheels = self.home / "packages"
+        wheels.mkdir()
+
+        def run(command, *, cwd, **options):
+            if "venv" in command:
+                for name, version in (("numpy", "2.4.4"), ("pandas", "2.2.2")):
+                    if case == "missing" and name == "pandas":
+                        continue
+                    package = cwd / "venv/Lib/site-packages" / f"{name}-{version}.dist-info"
+                    package.mkdir(parents=True)
+                    (package / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="ascii")
+            elif "-m" not in command:
+                if case == "timeout":
+                    raise subprocess.TimeoutExpired(command, 90)
+                return subprocess.CompletedProcess(command, case)
+            return subprocess.CompletedProcess(command, 0)
+
+        for case, expected in (
+            (2, dict(error="CONTROL_RUN", exit_code=2)),
+            (17, dict(error="CONTROL_RUN", exit_code=17)),
+            ("timeout", dict(error="CONTROL_TIMEOUT")),
+            ("missing", dict(error="CONTROL_VERSION", member="pandas", expected="2.2.2", actual=None)),
+        ):
+            with self.subTest(case=case), patch.object(control, "supports_wheels", return_value=True), \
+                    patch.object(subprocess, "run", side_effect=run) as child:
+                self.assertEqual(self.invoke("--wheels", wheels, "--destination", self.dest), (2, "", expected))
+                self.assertEqual(child.call_count, 3 if case == "missing" else 4)
+                if case != "missing":
+                    command = child.call_args.args[0]
+                    self.assertEqual(command[0].parts[-3:], ("venv", "Scripts", "python.exe"))
+                    self.assertIn("-c", command)
+                    self.assertEqual(child.call_args.kwargs["timeout"], 90)
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(list(self.home.glob(".control-*")))
 
     def test_windows_lock_matches_direct_requirements(self):
         lock = control.read(control.ROOT, "checks/requirements-control-win311.txt", control.WHEEL_LOCK)

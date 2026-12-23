@@ -50,8 +50,10 @@ def read(root, name, expected=None):
         path /= part
         try:
             info = path.lstat()
-        except OSError as exc:
+        except FileNotFoundError as exc:
             raise Rejected("CONTROL_MISSING", name) from exc
+        except NotADirectoryError as exc:
+            raise Rejected("CONTROL_PATH", name) from exc
         kind = stat.S_ISREG if path == root / name else stat.S_ISDIR
         if not kind(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise Rejected("CONTROL_PATH", name)
@@ -61,26 +63,37 @@ def read(root, name, expected=None):
     return data
 
 
-def environment():
+def environment(venv=None):
     actual = {"Python": platform.python_version()}
     if sys.version_info[:2] != (3, 11):
         raise Rejected("CONTROL_VERSION", "Python", expected="3.11.x", actual=actual["Python"])
     for package, version in (("numpy", "2.4.4"), ("pandas", "2.2.2")):
-        try:
-            found = metadata.version(package)
-        except metadata.PackageNotFoundError:
-            found = None
+        if venv is None:
+            try:
+                found = metadata.version(package)
+            except metadata.PackageNotFoundError:
+                found = None
+        else:
+            # This Windows venv was created by the running interpreter.
+            # Do not let a package on the host mask a missing local wheel.
+            site = str(venv / "Lib/site-packages")
+            installed = list(metadata.Distribution.discover(name=package, path=[site]))
+            found = installed[0].version if len(installed) == 1 else None
         if found != version:
             raise Rejected("CONTROL_VERSION", package, expected=version, actual=found)
         actual[package] = found
     return actual
 
 
-def calculate(stage):
+def calculate(stage, venv=None):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR") if k in os.environ}
     env["OPENBLAS_NUM_THREADS"] = "1"
+    python = sys.executable
+    if venv is not None:
+        python = venv / "Scripts/python.exe"
+        env.update(TEMP=str(venv.parent), TMP=str(venv.parent))
     try:
-        job = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", CONTROL],
+        job = subprocess.run([python, "-I", "-B", "-X", "utf8", "-c", CONTROL],
                              cwd=stage, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, timeout=90)
     except subprocess.TimeoutExpired as exc:
@@ -111,7 +124,7 @@ def destination_path(destination):
     return destination
 
 
-def verify(root, destination=None):
+def verify(root, destination=None, *, venv=None):
     destination = destination_path(destination)
     reference = json.loads(read(root, "sample/manifest.json", SAMPLE))
     tables = {name: read(root, "sample/" + name, digest) for name, digest in reference["files"].items()}
@@ -119,7 +132,7 @@ def verify(root, destination=None):
         read(root, name, digest)
     inputs = dict(reference["inputs"])
     inputs["sources.json"] = SOURCES_L33
-    runtime = environment()
+    runtime = environment(venv)
     parent = destination.parent if destination is not None else None
     with tempfile.TemporaryDirectory(prefix=".control-", dir=parent) as tmp:
         stage = Path(tmp)
@@ -127,7 +140,7 @@ def verify(root, destination=None):
             body = read(root, name, digest)
             (stage / name).parent.mkdir(parents=True, exist_ok=True)
             (stage / name).write_bytes(body)
-        calculate(stage)
+        calculate(stage, venv)
         compare(stage, reference, tables, inputs, runtime)
         if destination is not None:
             # Use the same no-replacement operation as report recovery.
@@ -179,10 +192,9 @@ def windows_control(wheels, destination):
                 raise Rejected("CONTROL_TIMEOUT", code) from exc
             if status.returncode:
                 raise Rejected(code)
-        check = [python, "-I", "-B", "-X", "utf8", Path(__file__).resolve()]
-        if destination is not None:
-            check.extend(["--destination", destination])
-        return subprocess.run(check, cwd=work, env=env, stdin=subprocess.DEVNULL).returncode
+        # Keep the deadline, diagnostics and publication in the parent.
+        # Only the numerical calculation needs to run under the new interpreter.
+        return verify(ROOT, destination, venv=work / "venv")
 
 
 def main():
@@ -193,8 +205,9 @@ def main():
     try:
         if args.wheels is not None:
             target = destination_path(args.destination)
-            return windows_control(args.wheels, target)
-        result = verify(ROOT, args.destination)
+            result = windows_control(args.wheels, target)
+        else:
+            result = verify(ROOT, args.destination)
     except Rejected as exc:
         print(json.dumps(exc.details), file=sys.stderr)
         return 2
