@@ -261,6 +261,35 @@ def generate(root, state_file, digest, day, demo):
     return dict(status=status, report=str(folder / "report.md"), receipt=folder.name)
 
 
+def utc_clock():
+    return datetime.now(timezone.utc)
+
+
+def observe_receipt(root, receipt):
+    """Record when these bytes were verified locally, including repeat observations."""
+    root = root.resolve()
+    folder = root / "morning" / require_id(receipt)
+    note = artifact(folder, "receipt.json", receipt)
+    require(note["schema"] == "morning-v1")
+    report = folder / "report.md"
+    require(report.resolve() == report, "MORNING_PATH")
+    verified(report, note["reportSha256"])
+    observed = utc_clock()
+    deadline = datetime.fromisoformat(note["day"] + "T03:00:00+00:00")
+    if note["job"]:
+        require(datetime.fromisoformat(note["job"]["updated"]) <= observed, "MORNING_CLOCK")
+    evidence = dict(
+        schema="morning-observed-v1", day=note["day"], receipt=receipt,
+        status=note["status"], demo=note["demo"], observedUtc=observed.isoformat(),
+        deadlineUtc=deadline.isoformat(), observedByDeadline=observed <= deadline,
+    )
+    raw = compact(evidence)
+    path = root / "morning-observations" / sha(raw) / "observed.json"
+    require(path.resolve() == path, "MORNING_PATH")
+    publish(path.parent, {path.name: raw})
+    return dict(evidence, path=str(path), sha256=path.parent.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -268,9 +297,13 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--day", required=True, type=date.fromisoformat)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--record-time", action="store_true",
+                        help="Record a separate local UTC observation of the published files")
     args = parser.parse_args()
     try:
         result = generate(args.root, args.state, args.sha256, args.day, args.demo)
+        if args.record_time:
+            result["observation"] = observe_receipt(args.root, result["receipt"])
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
         print(str(error) if isinstance(error, DataError) else "MORNING_INPUT", file=sys.stderr)
         return 2

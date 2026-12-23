@@ -44,6 +44,46 @@ class MorningTests(unittest.TestCase):
         self.assertEqual(sha(path.read_bytes()), note["reportSha256"])
         return note, path.read_text(encoding="utf-8")
 
+    def test_observe_verified_receipt_before_at_and_after_deadline(self):
+        self.note([self.job])
+        run = m.generate(self.root, self.state, sha(self.state.read_bytes()), self.day, False)
+        deadline = m.datetime.fromisoformat("2026-12-22T03:00:00+00:00")
+        observed = []
+        for delta in (-1, 0, 1):
+            now = deadline + m.timedelta(microseconds=delta)
+            with patch("morning.utc_clock", return_value=now):
+                result = m.observe_receipt(self.root, run["receipt"])
+            self.assertEqual(result["observedByDeadline"], delta <= 0)
+            self.assertEqual(result["observedUtc"], now.isoformat())
+            self.assertEqual(result["deadlineUtc"], deadline.isoformat())
+            self.assertTrue(result["demo"])
+            self.assertEqual(result["status"], "COMPLETE")
+            observed.append(result)
+        self.assertEqual(len({o["path"] for o in observed}), 3)
+        for item in observed:
+            raw = Path(item["path"]).read_bytes()
+            self.assertEqual(sha(raw), item["sha256"])
+            self.assertEqual(json.loads(raw)["receipt"], run["receipt"])
+        self.assertEqual(run, m.generate(self.root, self.state, sha(self.state.read_bytes()), self.day, False))
+
+    def test_observation_preserves_absence_and_refuses_damage_or_clock_skew(self):
+        self.note([])
+        run = m.generate(self.root, self.state, sha(self.state.read_bytes()), self.day, False)
+        self.assertEqual(m.observe_receipt(self.root, run["receipt"])["status"], "absent")
+        path = Path(run["report"])
+        original = path.read_bytes()
+        try:
+            path.write_bytes(original + b"!")
+            with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                m.observe_receipt(self.root, run["receipt"])
+        finally:
+            path.write_bytes(original)
+        self.note([self.job])
+        run = m.generate(self.root, self.state, sha(self.state.read_bytes()), self.day, False)
+        with patch("morning.utc_clock", return_value=m.datetime.fromisoformat(self.job["created"])):
+            with self.assertRaisesRegex(DataError, "MORNING_CLOCK"):
+                m.observe_receipt(self.root, run["receipt"])
+
     def test_exact_fees_links_and_stable_repeat(self):
         note, body = self.note([self.job])
         self.assertEqual((note, body), self.note([self.job]))
