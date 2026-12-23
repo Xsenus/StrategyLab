@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from atomic_directory import publish_new
 from contracts import unique_object
 from dataset import require_id, verified
 from lean_replay import rules_for
@@ -215,7 +216,8 @@ def transfer(root, target, packet_id, scope, receipt, *, restore):
     root = root.resolve()
     if os.path.lexists(target):
         raise DataError("DECISION_DESTINATION")
-    target = target.resolve()
+    # Never resolve a last-component link that arrived after the first check.
+    target = target.parent.resolve() / target.name
     if (not target.parent.is_dir() or target.is_relative_to(root)
             or root.is_relative_to(target)):
         raise DataError("DECISION_DESTINATION")
@@ -243,14 +245,7 @@ def transfer(root, target, packet_id, scope, receipt, *, restore):
         else:
             (stage / "decision.json").write_bytes(body)
             result = verify_backup(stage, packet_id, scope, receipt)
-        try:
-            if os.path.lexists(target):
-                raise DataError("DECISION_DESTINATION")
-            stage.rename(target)
-        except OSError as error:
-            if os.path.lexists(target):
-                raise DataError("DECISION_DESTINATION") from error
-            raise
+        publish_new(stage, target, "DECISION_DESTINATION")
     return dict(result, status="RESTORED" if restore else "BACKED_UP")
 
 

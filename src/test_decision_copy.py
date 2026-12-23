@@ -129,6 +129,27 @@ class DecisionCopy(DecisionFixture, unittest.TestCase):
         self.cli(self.root, "backup", self.root / "inside", "DECISION_DESTINATION")
         self.assertEqual(list(self.restored.iterdir()), [])
 
+    def test_empty_directory_created_at_publication_is_preserved(self):
+        publish = journal.publish_new
+        for action, source, target in (("backup", self.root, self.backup),
+                                       ("restore", self.backup, self.restored)):
+            before = inventory(source)
+            reserved = []
+
+            def race(stage, path, conflict):
+                path.mkdir()
+                reserved.append(path.stat())
+                publish(stage, path, conflict)
+
+            with patch.object(journal, "publish_new", race):
+                self.cli(source, action, target, "DECISION_DESTINATION")
+            self.assertTrue(journal.os.path.samestat(reserved[0], target.stat()))
+            self.assertEqual(list(target.iterdir()), [])
+            self.assertEqual(inventory(source), before)
+            self.assertFalse(list(self.parent.glob(".pending-*")))
+            target.rmdir()
+            self.cli(source, action, target)
+
     def test_concurrent_publication_has_one_writer(self):
         for action, source, target in (("backup", self.root, self.backup),
                                        ("restore", self.backup, self.restored)):
