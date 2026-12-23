@@ -10,6 +10,7 @@ from ctypes import wintypes as w
 from contextlib import contextmanager, ExitStack
 import json
 import msvcrt
+import _winapi as win
 import os
 import re
 from pathlib import Path
@@ -290,18 +291,70 @@ def _unique(items):
     return values
 
 
-def _connect(name):
+OFFER_SECONDS = 10
+ACK_SECONDS = 15
+
+
+def _remaining(deadline, phase):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError(phase)
+    return seconds
+
+
+@contextmanager
+def _connect(name, deadline):
     if not re.fullmatch(r"StrategyLab\.Model\.[a-f0-9]{32}", name):
         raise ValueError("AUDIT_MODEL_PIPE")
-    deadline = time.monotonic() + 5
     while True:
         try:
-            return open(r"\\.\pipe" + "\\" + name, "r+b", buffering=0)
+            handle = win.CreateFile(r"\\.\pipe" + "\\" + name, win.GENERIC_READ | win.GENERIC_WRITE,
+                                    0, 0, win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED, 0)
+            break
         except OSError as exc:
             # The previous call may still be closing its connection.
-            if time.monotonic() >= deadline or getattr(exc, "winerror", None) not in (None, 231):
+            if exc.winerror != win.ERROR_PIPE_BUSY:
                 raise
-            time.sleep(.025)
+            time.sleep(min(.025, _remaining(deadline, "AUDIT_MODEL_OFFER")))
+    try:
+        yield handle
+    finally:
+        win.CloseHandle(handle)
+
+
+def _transfer(handle, data, deadline, phase):
+    # One monotonic deadline covers the signal and every fragment of its reply.
+    _remaining(deadline, phase)
+    reading = isinstance(data, int)
+    call = win.ReadFile if reading else win.WriteFile
+    op, error = call(handle, data, overlapped=True)
+    if error == win.ERROR_IO_PENDING:
+        try:
+            millis = max(1, int(1000 * _remaining(deadline, phase)))
+            if win.WaitForSingleObject(op.event, millis) != win.WAIT_OBJECT_0:
+                raise TimeoutError(phase)
+        except BaseException:
+            op.cancel()
+            raise
+    size, error = op.GetOverlappedResult(False)
+    _remaining(deadline, phase)
+    if error or not size or (not reading and size != len(data)):
+        raise OSError(phase)
+    if reading:
+        return op.getbuffer()
+
+
+def _offer(handle, deadline):
+    phase = "AUDIT_MODEL_OFFER"
+    _transfer(handle, b"\x01", deadline, phase)
+    line = bytearray()
+    while len(line) < 4096:
+        line.extend(_transfer(handle, 4096 - len(line), deadline, phase))
+        if b"\n" in line:
+            if line.find(b"\n") != len(line) - 1:
+                raise ValueError(phase)
+            return json.loads(line)
+    raise ValueError(phase)
 
 
 @contextmanager
@@ -316,11 +369,9 @@ def _workspace():
             yield root, None
         return
 
-    with _connect(name) as pipe:
-        if pipe.write(b"\x01") != 1:
-            raise OSError()
-        line = pipe.readline(4096)
-        profile, path = json.loads(line)
+    deadline = time.monotonic() + OFFER_SECONDS
+    with _connect(name, deadline) as pipe:
+        profile, path = _offer(pipe, deadline)
         if not re.fullmatch(r"StrategyLab\.[a-f0-9]{32}", profile):
             raise ValueError("AUDIT_MODEL_PROFILE")
         root = _direct(Path(path))
@@ -328,8 +379,11 @@ def _workspace():
                 or not root.name.startswith("sl-model-") or not root.is_dir() or any(root.iterdir())):
             raise ValueError("AUDIT_MODEL_DIRECTORY")
         yield root, profile
-        if pipe.write(b"\x02") != 1 or pipe.read(1) != b"\x01":
-            raise ValueError("AUDIT_MODEL_CLEANUP")
+        deadline = time.monotonic() + ACK_SECONDS
+        phase = "AUDIT_MODEL_ACK"
+        _transfer(pipe, b"\x02", deadline, phase)
+        if _transfer(pipe, 1, deadline, phase) != b"\x01":
+            raise ValueError(phase)
 
 
 def _request(operation, arguments):
