@@ -97,13 +97,14 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         var token = timeout.Token;
         try
         {
-            var spec = JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web) ?? throw new InvalidDataException();
+            var spec = JsonSerializer.Deserialize<Spec>(job.Spec, Study.Format) ?? throw new InvalidDataException();
             var previous = Array.Empty<string>();
             if (spec.Mode == "research")
             {
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
                 previous = await db.Previous(storage, spec.Day, token);
             }
+            else if (!spec.Valid()) throw new InvalidDataException();
             var acquired = await AcquireInputs(job, spec.Mode, token);
             using var inputs = acquired.Files;
             if (!acquired.Owned) return;

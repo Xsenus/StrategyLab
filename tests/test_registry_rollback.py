@@ -322,6 +322,11 @@ class RegistryRollback(unittest.TestCase):
         finally:
             target.write_bytes(original)
 
+    def test_invalid_stored_spec_is_rejected_before_starting_the_worker(self):
+        for cause in ("extra-field", "numeric-string", "invalid-grid"):
+            with self.subTest(cause=cause):
+                self.check_attempt("snapshot", cause, "failed ARTIFACT 0 0")
+
     def test_conflicting_registered_variant_count_rolls_back(self):
         self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")
 
