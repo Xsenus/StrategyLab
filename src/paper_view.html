@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Сверка портфеля · StrategyLab</title>
+  <style>/* PAPER_STYLE */</style>
+</head>
+<body>
+  <a class="skip" href="#main">К отчёту</a>
+  <header>
+    <div class="shell bar">
+      <strong translate="no"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</strong>
+      <span class="mode"><b translate="no">DEMO</b> Ускоренный повтор</span>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="heading">
+      <div>
+        <h1>Сверка портфеля</h1>
+        <p id="period"></p>
+      </div>
+      <button id="passport">Паспорт расчёта</button>
+    </div>
+    <section class="summary" aria-label="Итоги за период">
+      <div class="chart">
+        <h2>Капитал <span>· USDT</span></h2>
+        <div class="balance"><strong id="balance"></strong> <b id="change"></b></div>
+        <div class="plot">
+          <div class="axis"><span id="high"></span><span id="mid"></span><span id="low"></span></div>
+          <div>
+            <svg id="chart" viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-labelledby="graphTitle">
+              <title id="graphTitle"></title>
+              <defs>
+                <linearGradient id="tint" x1="0" x2="0" y1="0" y2="1">
+                  <stop stop-color="#3357db" stop-opacity=".16"/>
+                  <stop offset="1" stop-color="#3357db" stop-opacity=".01"/>
+                </linearGradient>
+              </defs>
+              <path d="M0 0H1000 M0 100H1000 M0 200H1000" stroke="#dfe5ee" stroke-dasharray="6 4"/>
+              <polygon id="shade" fill="url(#tint)"/>
+              <polyline id="curve" fill="none" stroke="#294dcc" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <div class="dates"><span id="from"></span><span id="to"></span></div>
+          </div>
+        </div>
+      </div>
+      <div class="stats">
+        <h2 id="verdict"></h2>
+        <p id="comparison"></p>
+        <dl id="metrics"></dl>
+      </div>
+    </section>
+    <section class="journal" aria-labelledby="journalTitle">
+      <div class="toolbar">
+        <h2 id="journalTitle">Журнал по дням</h2>
+        <select id="filter" name="filter" aria-label="Показать события">
+          <option value="all">Все дни</option>
+          <option value="fills">Сделки</option>
+          <option value="blocked">Пропуски</option>
+          <option value="errors">Расхождения</option>
+        </select>
+        <form novalidate>
+          <label for="date">Дата</label>
+          <input type="date" id="date" name="day" autocomplete="off" aria-describedby="error" required>
+          <button type="submit" class="primary">Открыть день</button>
+        </form>
+      </div>
+      <p role="alert" id="error"></p>
+      <div class="table" tabindex="0" role="region" aria-label="Сверка по датам, суммы в USDT">
+        <table>
+          <caption>Суммы в USDT. Выберите дату для разбора сигнала и позиции.<span id="scrollHint"> Прокрутите таблицу вправо для сравнения.</span></caption>
+          <thead><tr>
+            <th scope="col">День · UTC</th><th scope="col">Действие</th><th scope="col">Капитал</th>
+            <th scope="col">Теневой расчёт</th><th scope="col">Разница</th><th scope="col">Затраты</th>
+            <th scope="col">Просадка</th><th scope="col">Лаг, дн.</th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p id="empty" hidden></p>
+      <div class="pages">
+        <span id="count" role="status"></span>
+        <button id="prev">Назад</button>
+        <button id="next">Далее</button>
+      </div>
+    </section>
+    <p class="note">Локальная симуляция. Сигнал исполняется на следующем закрытии. На последней свече позиция только оценивается.</p>
+  </main>
+  <dialog aria-labelledby="detail">
+    <div class="top"><h2 id="detail"></h2><button id="close" autofocus>Закрыть</button></div>
+    <dl id="fields"></dl>
+  </dialog>
+  <script type="application/json" id="report">PAPER_DATA</script>
+  <script>/* PAPER_SCRIPT */</script>
+</body>
+</html>

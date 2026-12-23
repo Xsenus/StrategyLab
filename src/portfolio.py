@@ -1,13 +1,40 @@
-"""Development-only spot portfolio. Signals are calculated by the existing lab."""
+"""Development-only spot portfolio with decimal close comparisons."""
 
 import math
+from decimal import Decimal, localcontext
 from statistics import mean, stdev
 
-from lab import compare, signals
+from lab import compare
 
 INITIAL = 10_000.0
 WINDOWS = {"sma": [20, 50, 100], "momentum": [20, 60, 120], "hold": [0], "cash": [0]}
 COSTS = [10, 20]
+
+
+def signals(closes, family, n):
+    """Strict comparison on the original decimal closes, before float accounting."""
+    if family in ("cash", "hold"):
+        return [int(family == "hold")] * len(closes)
+    if family not in ("sma", "momentum") or type(n) is not int or not 1 <= n <= 150:
+        raise ValueError("Invalid signal")
+    values = [Decimal(str(x)) for x in closes]
+    if any(not x.is_finite() or x <= 0 for x in values):
+        raise ValueError("Invalid close")
+    if family == "momentum":
+        return [int(i >= n and x > values[i - n]) for i, x in enumerate(values)]
+    # daily-v1 allows 16 integral and 12 fractional digits. Even 150 such
+    # closes sum exactly in this context. Never round a mean at the boundary.
+    result = [0] * len(values)
+    with localcontext() as ctx:
+        ctx.prec = 34
+        total = Decimal(0)
+        for i, value in enumerate(values):
+            total += value
+            if i >= n:
+                total -= values[i - n]
+            if i + 1 >= n:
+                result[i] = int(value * n > total)
+    return result
 
 
 def simulate(prices, targets, tradable, first, bps):
@@ -114,13 +141,14 @@ def simulate(prices, targets, tradable, first, bps):
 def evaluate(series, first):
     summary, trace = [], []
     for symbol, bars in series.items():
-        prices = [float(row["close"]) for row in bars]
+        closes = [row["close"] for row in bars]
+        prices = [float(x) for x in closes]
         tradable = [row["tradable"] == "true" for row in bars]
         for family, windows in WINDOWS.items():
             for n in windows:
-                weights = signals(prices, family, n)
+                weights = signals(closes, family, n)
                 cut = (len(prices) + first) // 2
-                if signals(prices[:cut], family, n) != weights[:cut]:
+                if signals(closes[:cut], family, n) != weights[:cut]:
                     raise ArithmeticError("Future dependence")
                 previous = None
                 for bps in COSTS:
