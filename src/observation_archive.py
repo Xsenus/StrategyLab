@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
+from atomic_directory import publish_new
 from dataset import require_id
 import observation as obs
 from observation import ensure
@@ -95,13 +96,7 @@ def execute(action, root, head, target=None):
             ensure(read_journal(stage, head) == (body, receipt), "OBS_ARCHIVE_MISMATCH")
             status = "RESTORED"
 
-        ensure(not os.path.lexists(target), "OBS_ARCHIVE_DESTINATION")
-        try:
-            stage.rename(target)
-        except OSError as error:
-            if os.path.lexists(target):
-                raise DataError("OBS_ARCHIVE_DESTINATION") from error
-            raise
+        publish_new(stage, target, "OBS_ARCHIVE_DESTINATION")
     return dict(receipt, status=status)
 
 
