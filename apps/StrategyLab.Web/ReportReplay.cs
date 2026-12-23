@@ -50,13 +50,9 @@ internal static class ReportReplay
         {
             var errors = worker.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
             var sent = WorkerPipe.Send(worker, input);
-            string? digest = null;
-            while (await worker.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(token) is { } line)
-            {
-                if (digest != null) throw new InvalidDataException();
-                if (Storage.IsDigest(line)) digest = line;
-                else if (!int.TryParse(line, out int progress) || progress is < 1 or > 95) throw new InvalidDataException();
-            }
+            var output = new WorkerOutput(worker.StandardOutput.BaseStream);
+            while (await output.ReadAsync(token).WaitAsync(token)) { }
+            var digest = output.Digest;
             await Task.WhenAll(worker.WaitForExitAsync(token), errors, sent).WaitAsync(token);
             if (worker.ExitCode != 0 || !await sent || budget.Failure(worker.ExitCode) != null ||
                 digest == null || !await roles.ConfirmAsync(true, token))
