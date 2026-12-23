@@ -103,3 +103,19 @@ class SearchStorageTests(unittest.TestCase):
             with self.assertRaises(OSError) as exc:
                 storage.publish_report(self.root / "other", self.files)
             self.assertEqual(exc.exception.errno, errno.EIO)
+
+    def test_late_wake_cannot_acquire_a_newly_released_lock(self):
+        now = [0.0]
+
+        def lock(_):
+            if now[0] == 0:
+                now[0] = 29.9
+                raise OSError(errno.EAGAIN, "busy")
+
+        with patch.object(storage, "try_lock", side_effect=lock) as attempt, \
+                patch.object(storage.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(storage.time, "sleep", side_effect=lambda _: now.__setitem__(0, 32.0)):
+            with self.assertRaisesRegex(DataError, "^DISK_BUSY$"):
+                storage.publish_report(self.dest, self.files)
+        self.assertEqual(attempt.call_count, 1)
+        self.assertFalse(self.dest.exists())
