@@ -28,19 +28,26 @@ class DecisionJournal(unittest.TestCase):
                           cases=[dict(symbol=s, rule=r, bars=1095, issues=[])
                                  for s in SYMBOLS for r in rules_for(s, True)])
 
-    def publish(self):
+    def publish(self, edit_file=None, old=None, new=None):
+        def artifact(name, obj):
+            body = encode(obj)
+            if name == edit_file:
+                self.assertIn(old, body)
+                return body.replace(old, new, 1)
+            return body
+
         for key, base, obj, name in (
             ("search", "search", self.summary, "summary.json"),
             ("comparison", "reports/comparison", self.check, "comparison.json")
         ):
-            body = encode(obj)
+            body = artifact(name, obj)
             self.packet[key] = sha(body)
             path = self.root / base / sha(body)
             path.mkdir(parents=True, exist_ok=True)
             (path / name).write_bytes(body)
         folder = self.root / "reports" / "review" / PLAN_SHA
         folder.mkdir(parents=True, exist_ok=True)
-        body = encode(self.packet)
+        body = artifact("packet.json", self.packet)
         (folder / "packet.json").write_bytes(body)
         return sha(body)
 
@@ -84,6 +91,28 @@ class DecisionJournal(unittest.TestCase):
                 with self.assertRaisesRegex(DataError, "DECISION_BLOCKED"):
                     journal.record(self.root, self.publish(), "demo")
         self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_criteria_preserve_number_and_boolean_types(self):
+        for change in (dict(positive_excess=1), dict(min_cycles=30.0)):
+            with self.subTest(change=change), patch.dict(self.packet["criteria"], change):
+                with self.assertRaisesRegex(DataError, "DECISION_BLOCKED"):
+                    journal.record(self.root, self.publish(), "demo")
+        self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_duplicate_keys_block_rehashed_inputs_before_opening_journal(self):
+        for name, old, new in (
+            ("packet.json", b'"schema": 1', b'"schema":999,"schema":1'),
+            ("packet.json", b'"schema": 1', b'"schema":1,"schema":999'),
+            ("packet.json", b'"schema": 1', b'"sch\\u0065ma":1,"schema":1'),
+            ("packet.json", b'"min_cycles": 30', b'"min_cycles":0,"min_cycles":30'),
+            ("summary.json", b'"cycles": 40', b'"cycles":0,"cycles":40'),
+            ("comparison.json", b'"issues": []', b'"issues":["error"],"issues":[]'),
+        ):
+            with self.subTest(name=name, new=new):
+                packet = self.publish(name, old, new)
+                with self.assertRaisesRegex(DataError, "DECISION_INVALID"):
+                    journal.record(self.root, packet, "demo")
+                self.assertFalse(journal.path_for(self.root).exists())
 
     def test_rehashed_but_incomplete_journal_entries_are_not_decisions(self):
         packet = self.publish()

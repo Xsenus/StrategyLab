@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from contracts import unique_object
 from dataset import require_id, verified
 from lean_replay import rules_for
 from review_packet import candidates
@@ -27,33 +28,41 @@ def fixed_fields(plan):
                 next_steps=["NEW_PREREGISTRATION", "INDEPENDENT_REVIEW", "OWNER_BEFORE_DISCLOSURE"])
 
 
+def metadata(path, digest):
+    raw = verified(path, digest)
+    try:
+        return json.loads(raw, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as error:
+        raise DataError("DECISION_INVALID") from error
+
+
 def refusal(root, packet_id, scope):
     """Use only the three pinned metadata files. No price loader or latest pointer."""
     if scope not in ("demo", "research"):
         raise DataError("DECISION_SCOPE")
     plan = protocol()
     path = root / "reports" / "review" / PLAN_SHA / "packet.json"
-    packet = json.loads(verified(path, require_id(packet_id)))
+    packet = metadata(path, require_id(packet_id))
     if (plan["holdout_enabled"] is not False or packet["protocol"] != PLAN_SHA
             or type(packet.get("schema")) is not int or packet["schema"] != 1
             or packet["status"] != "NO_CANDIDATE"
             or packet["selected"] is not None or packet["eligible"] != []
             or packet["independent_review"] is not None
             or packet["disclosure_authorized"] is not False
-            or packet["criteria"] != plan["criteria"] or packet["metric"] != plan["primary"]
+            or encode(packet["criteria"]) != encode(plan["criteria"]) or packet["metric"] != plan["primary"]
             or packet["order"] != plan["sort"]):
         raise DataError("DECISION_BLOCKED")
     version = require_id(packet["dataset"])
     search_id = require_id(packet["search"])
     comparison = require_id(packet["comparison"])
     replay = require_id(packet["lean"])
-    summary = json.loads(verified(root / "search" / search_id / "summary.json", search_id))
+    summary = metadata(root / "search" / search_id / "summary.json", search_id)
     if (summary["protocol"] != PLAN_SHA or summary["spec"] != FIXED
             or summary["dataset"] != version or summary["first"] != plan["first_test"]
             or summary["last"] != str(VALIDATION_END - DAY) or candidates(summary)):
         raise DataError("DECISION_SELECTION")
     path = root / "reports" / "comparison" / comparison / "comparison.json"
-    check = json.loads(verified(path, comparison))
+    check = metadata(path, comparison)
     days = (VALIDATION_END - STOP).days
     expected = [dict(symbol=symbol, rule=rule, bars=days, issues=[])
                 for symbol in SYMBOLS for rule in rules_for(symbol, True)]
@@ -82,7 +91,7 @@ def unpack(row):
     try:
         if protocol_id != PLAN_SHA or not isinstance(body, bytes) or sha(body) != digest:
             raise ValueError()
-        entry = json.loads(body)
+        entry = json.loads(body, object_pairs_hook=unique_object)
         const = fixed_fields(protocol())
         fields = const.keys() | PINS | {"scope", "rejected", "recorded_utc"}
         # Compare canonical bytes so true, 1 and 1.0 cannot substitute for each other.
@@ -106,7 +115,7 @@ def unpack(row):
             remaining.remove(item["id"])
         if remaining:
             raise ValueError()
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as error:
         raise DataError("DECISION_CORRUPT") from error
     return dict(entry, receipt=digest)
 
