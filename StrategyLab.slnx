@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/apps/">
     <Project Path="apps/StrategyLab.Data/StrategyLab.Data.csproj" />
+    <Project Path="apps/StrategyLab.Lean/StrategyLab.Lean.csproj" />
     <Project Path="apps/StrategyLab.Web/StrategyLab.Web.csproj" />
   </Folder>
   <Folder Name="/checks/">
