@@ -21,10 +21,15 @@ DECISIONS = {
 }
 
 
-def identity(row):
+def identity(row, *, grid_rows=None):
     symbol, family, period = row["symbol"], row["family"], row["period"]
-    require(symbol in SYMBOLS and family in FAMILIES and type(period) is int
-            and 5 <= period <= 120, "TRIAL_RULE")
+    require(symbol in SYMBOLS and family in FAMILIES and type(period) is int, "TRIAL_RULE")
+    if grid_rows is None:
+        require(5 <= period <= 120, "TRIAL_RULE")
+    else:
+        # The registered validation grid also has 125- and 150-day neighbors.
+        key = symbol, family, period, row["core"]
+        require(type(row["core"]) is bool and key in grid_rows, "TRIAL_GRID")
     canonical = candidate(symbol, family, period)
     require(row["id"] == canonical["id"], "TRIAL_ID")
     components = sorted(family.split("-and-"))
@@ -91,7 +96,7 @@ def published(root, result):
     else:
         expected = set(grid(spec))
     for row in report["rows"]:
-        idea = identity(row)
+        idea = identity(row, grid_rows=None if mode == "research" else expected)
         require(type(row["core"]) is bool and row["status"] in DECISIONS[mode]
                 and isinstance(row["reasons"], list)
                 and all(isinstance(s, str) for s in row["reasons"]), "TRIAL_DECISION")
@@ -105,9 +110,7 @@ def published(root, result):
                 require(proposal["passport"]["semanticKey"] == idea["semanticKey"], "TRIAL_KEY")
         else:
             arm = "grid" if row["core"] else "neighbor"
-            key = row["symbol"], row["family"], row["period"], row["core"]
-            require(key in expected, "TRIAL_GRID")
-            expected.remove(key)
+            expected.remove((row["symbol"], row["family"], row["period"], row["core"]))
         rows.append(dict(**idea, arm=arm, status=row["status"], reasonCount=len(row["reasons"]),
                          detail=require_id(row["hash"])))
     if mode == "research":

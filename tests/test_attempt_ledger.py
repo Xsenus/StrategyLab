@@ -76,6 +76,34 @@ class AttemptLedgerTests(unittest.TestCase):
         self.assertEqual(sum(c["decisions"].values()), 7)
         self.assertEqual(len(record["pauses"]), 2)
 
+    def test_full_registry_includes_preregistered_long_neighbors(self):
+        with patch.object(vision.Client, "get", side_effect=response):
+            version = dataset.sync(self.root / "validation", validation=True)
+        digest = search(self.root, FIXED, version)
+        report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+        key = report["fingerprint"]
+        result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)
+        job = dict(self.jobs[0], id=str(uuid.UUID(int=5)), spec=FIXED, dataset=version, fingerprint=key)
+        raw = vision.encode(dict(schema=1, jobs=self.jobs + [job], results=self.results + [result]))
+        record = ledger.build(self.root, raw)
+        self.assertEqual(record["counts"]["rows"], 43)
+        rows = record["results"][key]["rows"]
+        self.assertEqual({row["id"] for row in rows if row["period"] > 120},
+                         {f"{s}-{name}" for s in ("BTC", "ETH") for name in ("sma-125", "momentum-150")})
+        long_row = next(r for r in report["rows"] if r["period"] == 150)
+        long_row.update(period=151, id=long_row["id"].replace("-150", "-151"))
+        with patch.object(ledger, "verified", return_value=vision.encode(report)):
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_GRID"):
+                ledger.published(self.root, result)
+
+    def test_long_neighbors_are_not_manual_or_nightly_rules(self):
+        for n in (125, 150):
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_RULE"):
+                ledger.identity(ledger.candidate("BTC/USDT", "sma", n))
+            event = dict(self.events[3], idea=dict(symbol="BTC/USDT", family="sma", period=n))
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_RULE"):
+                ledger.declarations(vision.encode([event]), set())
+
     def test_no_declarations_means_unknown(self):
         record = ledger.build(self.root, self.archive)
         self.assertEqual(record["counts"]["sources"], {"unknown": 4})
