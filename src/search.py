@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from dataset import ROOT, latest, publish, read_dataset, sync
+from dataset import ROOT, latest, read_dataset, sync
+from search_storage import publish_report
 from history import default_root
 from lab import signals
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
@@ -385,7 +386,7 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
     progress(95)
     summary = compact(output)
     digest = sha(summary)
-    publish(root / "search" / digest, {**details, "summary.json": summary})
+    publish_report(root / "search" / digest, {**details, "summary.json": summary})
     return digest
 
 
