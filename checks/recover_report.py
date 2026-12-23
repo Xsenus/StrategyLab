@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from atomic_directory import publish_new  # noqa: E402
 from dataset import read_dataset, require_id, verified  # noqa: E402
 from search import PLAN_SHA, protocol, search  # noqa: E402
 from vision import DataError  # noqa: E402
@@ -97,7 +98,7 @@ def restore(backup, digest, destination):
     backup = backup.resolve(strict=True)
     if os.path.lexists(destination):
         raise DataError("DESTINATION")
-    destination = destination.resolve()
+    destination = destination.parent.resolve() / destination.name
     if destination.is_relative_to(backup):
         raise DataError("DESTINATION")
     summary, mode, version, prefix, folder = read_report(backup, digest)
@@ -129,14 +130,7 @@ def restore(backup, digest, destination):
         result = verify_restored(export, digest)
         # Competing recoveries may have finished during replay. Publish only a
         # complete, nonempty directory on the same volume, never merge trees.
-        if os.path.lexists(destination):
-            raise DataError("DESTINATION")
-        try:
-            export.rename(destination)
-        except OSError as error:
-            if os.path.lexists(destination):
-                raise DataError("DESTINATION") from error
-            raise
+        publish_new(export, destination, "DESTINATION")
     return dict(result, status="RESTORED")
 
 
