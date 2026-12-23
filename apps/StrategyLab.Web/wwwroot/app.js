@@ -95,12 +95,13 @@ const escape = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-async function api(path, body) {
+async function api(path, body, signal) {
   const r = await fetch(
     "/api/" + path,
     body === undefined
-      ? {}
+      ? { signal }
       : {
+          signal,
           method: "POST",
           headers: { "Content-Type": "application/json", "X-StrategyLab": "1" },
           body: JSON.stringify(body),
@@ -164,36 +165,137 @@ function navigate() {
   if (route === "overview") requestAnimationFrame(draw);
 }
 window.addEventListener("hashchange", navigate);
+let queueBusy = false,
+  lastStop = null;
+
+async function queueRequest(path, body) {
+  const controller = new AbortController();
+  let deadline;
+  try {
+    // A server can commit the stop even if the response never reaches us.
+    // Bound the entire read. A late response cannot settle this promise twice.
+    return await Promise.race([
+      api(path, body, controller.signal),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => {
+          controller.abort();
+          reject(Error("QUEUE_TIMEOUT"));
+        }, 12000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+function queueBlock() {
+  if (queueBusy) return "Дождитесь подтверждения состояния очереди.";
+  if (state.queueStopped === true) return "Очередь остановлена. Запуск новых заданий закрыт.";
+  if (state.queueStopped !== false) return "Состояние очереди неизвестно. Дождитесь связи с лабораторией.";
+  if (active()) return "Дождитесь завершения активного задания.";
+  return "";
+}
+function renderQueue() {
+  const stopped = state.queueStopped === true,
+    open = state.queueStopped === false,
+    confirmed = lastStop !== null,
+    button = $("queueStop");
+  $("start").disabled = !!queueBlock() || submitting;
+  const phase = stopped ? "stopped" : open ? "open" : "unknown";
+  $("testFlag").hidden = !lastStop?.test;
+  if ($("queue").dataset.state === phase &&
+      button.getAttribute("aria-disabled") === String(queueBusy)) return;
+  $("queue").dataset.state = phase;
+  if (!open && !completed() && !report)
+    $("empty").innerHTML = "<h2>Завершённых расчётов пока нет</h2>";
+  $("queueStatus").textContent = queueBusy
+    ? confirmed ? "Проверяем очередь…" : "Останавливаем очередь…"
+    : stopped ? "Очередь остановлена" : open ? "Очередь открыта" : "Состояние очереди неизвестно";
+  $("queueHint").textContent = stopped
+    ? "Новые задания не запускаются. Возобновить очередь можно из папки проекта в PowerShell."
+    : confirmed
+      ? "Подтверждена остановка при последней связи. Проверьте текущий статус перед возобновлением в PowerShell."
+      : "Остановка запретит новые запуски. Текущий расчёт продолжится.";
+  $("queueResume").hidden = !confirmed;
+  button.textContent = confirmed ? "Проверить статус" : "Остановить очередь";
+  button.setAttribute("aria-disabled", String(queueBusy));
+  if (stopped) $("queueError").textContent = "";
+  if ($("new").open && !submitting) setup();
+}
+$("queueStop").onclick = async () => {
+  if (queueBusy) return;
+  if (lastStop !== null) {
+    queueBusy = true;
+    renderQueue();
+    await poll();
+    queueBusy = false;
+    renderQueue();
+    return;
+  }
+  // Ignore responses started before this stop, including a slow state refresh.
+  ++pollSeq;
+  clearTimeout(timer);
+  queueBusy = true;
+  $("queueError").textContent = "";
+  renderQueue();
+  try {
+    const data = await queueRequest("queue/stop", {});
+    if (data?.queueStopped !== true || typeof data.test !== "boolean") throw Error();
+    lastStop = { test: data.test };
+    state.queueStopped = true;
+    state.test = data.test;
+    $("test").hidden = !data.test;
+  } catch {
+    state.queueStopped = undefined;
+    $("queueError").textContent = "Нет подтверждения остановки. Повторите запрос или проверьте очередь в PowerShell.";
+  } finally {
+    ++pollSeq;
+    queueBusy = false;
+    renderQueue();
+    poll();
+  }
+};
 async function poll() {
   const token = ++pollSeq;
   clearTimeout(timer);
   try {
-    const data = await api("state");
+    const data = await queueRequest("state");
     if (token !== pollSeq) return;
+    if (typeof data?.queueStopped !== "boolean" || typeof data.test !== "boolean" ||
+        !Array.isArray(data.jobs) || !Array.isArray(data.datasets)) throw Error();
+    lastStop = data.queueStopped ? { test: data.test } : null;
     const changed = JSON.stringify(data) !== JSON.stringify(state);
+    const hadJob = !!active();
     state = data;
     if ($("health").className !== "muted ok") error("");
     $("health").className = "muted ok";
     $("health").textContent = "Подключено";
     $("test").hidden = !data.test;
     const job = active();
-    $("start").disabled = !!job || submitting;
+    renderQueue();
+    if ($("new").open && !submitting && hadJob !== !!job) setup();
+    if ((!job || job.id !== $("active").dataset.id) && document.activeElement?.id === "cancel")
+      ($("start").disabled ? $("queueStop") : $("start")).focus();
     $("active").hidden = !job;
     if (job) {
       lastActive = job.id;
       if ($("active").dataset.id !== job.id) {
         $("active").dataset.id = job.id;
         $("active").innerHTML =
-          `<div class="line"><b id="progress"></b><button id="cancel">Остановить</button></div><progress max="100" aria-label="Ход поиска"></progress>`;
-        $("cancel").onclick = async () => {
+          `<div class="line"><b id="progress"></b><button id="cancel">Отменить задание</button></div><progress max="100" aria-label="Ход поиска"></progress>`;
+        const cancel = $("cancel");
+        cancel.onclick = async () => {
+          if (cancel.getAttribute("aria-disabled") === "true") return;
           try {
-            $("cancel").disabled = true;
+            cancel.setAttribute("aria-disabled", "true");
+            cancel.textContent = "Отменяем…";
             await api("jobs/" + job.id + "/cancel", {});
             note("Запрос остановки отправлен.");
           } catch {
-            note("Задание уже завершено или остановлено.");
+            note("Нет подтверждения отмены. Если задание ещё активно, повторите запрос.");
           } finally {
-            poll();
+            await poll();
+            cancel.removeAttribute("aria-disabled");
+            cancel.textContent = "Отменить задание";
           }
         };
       }
@@ -215,11 +317,13 @@ async function poll() {
               finished.variants +
               ".",
       );
-      if (finished.state === "completed") await load(finished);
-    } else if (!run && completed() && !observedId) await load(completed());
+      // Report loading has its own sequence and must not suspend queue polling.
+      if (finished.state === "completed") void load(finished);
+    } else if (!run && completed() && !observedId) void load(completed());
     else if (!completed() && !report) {
-      $("empty").innerHTML =
-        `<h2>Запустите первый поиск</h2><p>После расчёта здесь появятся график капитала и таблица стратегий.</p>`;
+      $("empty").innerHTML = state.queueStopped || job
+        ? "<h2>Завершённых расчётов пока нет</h2>"
+        : `<h2>Запустите первый поиск</h2><p>После расчёта здесь появятся график капитала и таблица стратегий.</p>`;
     }
     if (changed && route === "runs") renderRuns();
     if (changed && route === "data") renderData();
@@ -227,7 +331,8 @@ async function poll() {
     if (token !== pollSeq) return;
     $("health").className = "muted";
     $("health").textContent = "Нет связи";
-    $("start").disabled = true;
+    state.queueStopped = undefined;
+    renderQueue();
     error(
       "Нет связи с лабораторией. Отображаются последние полученные данные. Повторяем запрос…",
     );
@@ -707,7 +812,7 @@ function setup() {
     night = s.mode === "research";
   $("nightHelp").hidden = !night;
   $("nightTime").textContent = state.night?.scheduled
-    ? "Каждый день · 02:00 по Новосибирску"
+    ? "План на 02:00 НСК · запуск требует проверки"
     : "Три идеи ИИ и три контрольных варианта";
   const today = state.jobs.find((j) => j.id === state.night?.id);
   $("submit").lastChild.textContent =
@@ -720,11 +825,11 @@ function setup() {
     .querySelectorAll("input,select")
     .forEach((e) => (e.disabled = fixed || night));
   if (night) {
-    const err = !state.datasets.find((d) => d.mode === "explore")?.ready
+    const err = queueBlock() || (!state.datasets.find((d) => d.mode === "explore")?.ready
       ? "Нет снимка разработки."
       : today && today.state !== "completed"
         ? "Сегодняшний запуск уже зарегистрирован. Откройте историю."
-        : "";
+        : "");
     $("formError").textContent = err;
     $("budget").textContent = today
       ? "Запуск за сегодня · " + labels[today.state]
@@ -737,7 +842,7 @@ function setup() {
     : (Math.floor((s.max - s.min) / s.step) + 1) *
       ({ all: 2, single: 7, combined: 21 }[s.family] || 1) *
       (s.symbol === "ALL" ? 2 : 1);
-  const err = !state.datasets.find((d) => d.mode === s.mode)?.ready
+  const err = queueBlock() || (!state.datasets.find((d) => d.mode === s.mode)?.ready
     ? "Снимок недоступен. Откройте раздел «Данные»."
     : !fixed &&
         (!Number.isInteger(count) ||
@@ -748,7 +853,7 @@ function setup() {
       ? "Окна должны быть от 5 до 120 дней. Проверьте границы и шаг."
       : count > 160
         ? "Лимит 160 вариантов. Увеличьте шаг или сузьте диапазон."
-        : "";
+        : "");
   $("budget").textContent =
     "Вариантов — " +
     (count > 0 && Number.isFinite(count) ? count : "—") +
@@ -761,13 +866,16 @@ $("start").onclick = () => {
   setup();
   $("new").showModal();
 };
+$("new").addEventListener("close", () => {
+  if ($("start").disabled && !submitting) $("queueStop").focus();
+});
 form.oninput = () => {
   formId = crypto.randomUUID();
   setup();
 };
 form.onsubmit = async (e) => {
   e.preventDefault();
-  if (submitting || $("submit").disabled) return;
+  if (submitting || $("submit").disabled || queueBlock()) return;
   const spec = config();
   submitting = true;
   $("start").disabled = $("submit").disabled = true;
@@ -782,11 +890,12 @@ form.onsubmit = async (e) => {
     location.hash = "overview";
     await poll();
   } catch (e) {
-    $("formError").textContent = e.message;
-    $("submit").disabled = false;
+    $("formError").textContent = queueBlock() || e.message;
+    $("submit").disabled = !!queueBlock();
+    poll();
   } finally {
     submitting = false;
-    $("start").disabled = !!active();
+    renderQueue();
   }
 };
 navigate();

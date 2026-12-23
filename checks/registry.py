@@ -80,17 +80,24 @@ if __name__ == "__main__":
     ):
         raise SystemExit("An idle test instance is required.")
     req = dict(id=str(uuid.uuid4()), spec=JOB)
-    if queue("status") != "strategylab_test OPEN":
+    if initial["queueStopped"] is not False or queue("status") != "strategylab_test OPEN":
         raise SystemExit("Require an open test queue in this installation.")
+    call("queue/stop", {}, 403, "https://example.com")
+    assert call()["queueStopped"] is False
     try:
-        if queue("stop") != "strategylab_test STOPPED":
+        for _ in range(2):
+            stopped = call("queue/stop", {})
+            assert stopped == {"queueStopped": True, "test": True}
+        if queue("status") != "strategylab_test STOPPED" or not call()["queueStopped"]:
             raise AssertionError("stop failed")
+        call("queue/resume", {}, 404)
         call("jobs", req, 409)
         call("research", {}, 409)
         assert [j["id"] for j in call()["jobs"]] == [j["id"] for j in initial["jobs"]]
     finally:
         if queue("resume") != "strategylab_test OPEN":
             raise AssertionError("resume failed")
+    assert call()["queueStopped"] is False
     call("jobs", req, 403, "https://example.com")
     call("jobs", dict(req, spec=dict(JOB, max=1000)), 400)
     call("jobs", dict(req, spec=dict(JOB, mode="validation")), 400)

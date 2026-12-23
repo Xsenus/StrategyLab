@@ -1,0 +1,224 @@
+"""Synthetic Windows events and reports, including the 2020 leap day."""
+
+import contextlib
+from copy import deepcopy
+from datetime import date, timedelta
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+import test_night_audit as fixtures
+import night_audit as night
+import night_series as series
+from vision import DataError, encode, sha
+
+
+def example(root, index, *, history=None):
+    fixture = fixtures.AuditTests()
+    fixture.setUp()
+    day = (date(2020, 2, 28) + timedelta(days=index)).isoformat()
+    key = night.daily_id(day)
+    instance = str(uuid.UUID(int=index + 1))
+
+    def at(clock):
+        return f"{day}T{clock}+07:00"
+
+    start = at("02:00:01")
+    fixture.task.update(start=start)
+    for event in fixture.task["events"]:
+        event.update(instance=instance, time=at("02:01:00") if event["id"] == 102 else start)
+    fixture.process.update(activity=instance, time=start)
+    fixture.job.update(id=key, created=at("02:00:02"), updated=at("02:00:55"),
+                       attempts=2 if index == 2 else 1)
+    fixture.job["spec"]["day"] = day
+    fixture.receipt.update(id=key, created=fixture.job["created"], started=start)
+    fixture.path = "jobs/" + key
+    fixture.files.clear()
+    def rule(n):
+        return f"BTC-sma-and-momentum-{n + 5}"
+
+    for i, row in enumerate(fixture.rows):
+        row["id"] = rule(index * 6 + i)
+        row["period"] = index * 6 + i + 5
+        row["proposal"].update(id=row["id"], day=day)
+        body = encode(dict(id=row["id"], prices=["private"]))
+        row["hash"] = sha(body)
+        fixture.files[fixture.path + "/variants/" + row["id"]] = body
+    fixture.publish()
+    summary = night.parse(fixture.files[fixture.path])
+    summary["research"]["previous"] = ([rule(n) for n in range(index * 6)]
+                                       if history is None else history)
+    fixture.files[fixture.path] = encode(summary)
+    fixture.job["digest"] = sha(fixture.files[fixture.path])
+    fixture.files["state"] = encode(dict(fixture.state, note="private"))
+    folder = root / "search" / fixture.job["digest"]
+    folder.mkdir(parents=True)
+    for name, body in fixture.files.items():
+        if name != "state":
+            base = "summary" if name == fixture.path else name.split("/")[-1]
+            (folder / (base + ".json")).write_bytes(body)
+    return fixture
+
+
+def save(root, fixture, scope="demo"):
+    return series.capture(root, scope, fixture.task, fixture.files.__getitem__,
+                          lambda _: fixture.receipt)
+
+
+class NightSeriesTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.examples = [example(self.root, i) for i in range(3)]
+        self.items = []
+        for fixture, case in zip(self.examples, ("normal", "offline", "restart")):
+            saved = save(self.root, fixture)
+            item = {key: saved[key] for key in ("day", "instance", "evidence")}
+            item["case"] = case
+            self.items.append(item)
+        self.items[1].update({"from": "2020-02-28T18:59:00Z", "until": "2020-02-28T19:02:00Z"})
+        self.items[2].update({"from": "2020-03-01T02:00:10+07:00", "until": "2020-03-01T02:00:40+07:00"})
+        self.book = dict(schema=1, scope="demo", nights=self.items)
+        self.journal = self.root / "notes.json"
+
+    def path(self, i):
+        return series.directory(self.root, self.items[i]["evidence"]) / "night.json"
+
+    def review(self):
+        raw = encode(self.book)
+        self.journal.write_bytes(raw)
+        return series.review(self.root, self.journal, sha(raw))
+
+    def test_calendar_replay_offline_idempotent_and_no_prices(self):
+        saved = save(self.root, self.examples[0])
+        self.assertEqual(saved["evidence"], self.items[0]["evidence"])
+        self.assertNotIn(b"private", self.path(0).read_bytes())
+        with patch.object(night, "task_info", side_effect=AssertionError), \
+                patch.object(night, "HTTPConnection", side_effect=AssertionError):
+            result = self.review()
+            self.assertEqual(result["status"], "DEMO_CONSISTENT")
+            self.assertIs(result["accepted"], False)
+            self.assertEqual([r["attempts"] for r in result["nights"]], [1, 1, 2])
+            self.assertNotIn("private", json.dumps(result))
+            out = io.StringIO()
+            args = ["review", "--root", str(self.root), "--journal", str(self.journal),
+                    "--sha256", result["journal"]]
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(series.main(args), 0)
+            self.assertEqual(json.loads(out.getvalue()), result)
+            self.journal.write_bytes(b"{}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(series.main(args), 1)
+
+    def test_cannot_promote_demo_or_automatically_approve_observations(self):
+        self.book["scope"] = "observation"
+        with self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+            self.review()
+        for item, fixture in zip(self.items, self.examples):
+            item["evidence"] = save(self.root, fixture, "observation")["evidence"]
+        result = self.review()
+        self.assertEqual((result["status"], result["accepted"]), ("REVIEW_REQUIRED", False))
+
+    def test_missing_duplicate_reordered_and_relabelled(self):
+        a, b, c = self.items
+        for items, code in (([a, b], "NIGHT_COUNT"), ([a, b, c, c], "NIGHT_COUNT"),
+                            ([a, c, b], "DAY_SEQUENCE"), ([a, a, c], "CASE_COUNT"),
+                            ([a, dict(b, day=c["day"]), c], "DAY_SEQUENCE"),
+                            ([a, dict(b, instance=a["instance"]), c], "INSTANCE_MISMATCH"),
+                            ([a, dict(b, evidence=a["evidence"]), c], "INSTANCE_MISMATCH")):
+            self.book["nights"] = items
+            with self.subTest(code=code), self.assertRaisesRegex(night.AuditError, code):
+                self.review()
+
+    def test_reused_instance_on_distinct_days(self):
+        second = self.examples[1]
+        instance = self.items[0]["instance"]
+        for event in second.task["events"]:
+            event["instance"] = instance
+        second.process["activity"] = instance
+        self.items[1].update(instance=instance, evidence=save(self.root, second)["evidence"])
+        with self.assertRaisesRegex(night.AuditError, "REUSED_INSTANCE"):
+            self.review()
+
+    def test_marked_synthetic_root_cannot_be_used_as_an_observation(self):
+        self.book["scope"] = "observation"
+        for item, fixture in zip(self.items, self.examples):
+            item["evidence"] = save(self.root, fixture, "observation")["evidence"]
+        (self.root / "SYNTHETIC-DEMO.txt").write_text("demo", encoding="ascii")
+        with self.subTest(action="review"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+            self.review()
+        with self.subTest(action="capture"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+            series.capture(self.root, "observation", self.examples[0].task, lambda _: self.fail("read"))
+        self.assertEqual(save(self.root, self.examples[0])["scope"], "demo")
+
+    def test_unknown_idea_cannot_seed_first_night_history(self):
+        fixture = example(self.root, 0, history=["BTC-sma-and-momentum-999"])
+        with self.assertRaisesRegex(night.AuditError, "INVALID_HISTORY"):
+            save(self.root, fixture)
+
+    def test_published_ideas_must_carry_forward_without_reselection(self):
+        for history, error in (([], "HISTORY_GAP"), (["BTC-sma-and-momentum-11"], "REPEATED_IDEA")):
+            fixture = example(self.root, 1, history=history)
+            with self.subTest(error=error), self.assertRaisesRegex(night.AuditError, error):
+                self.items[1]["evidence"] = save(self.root, fixture)["evidence"]
+                self.review()
+
+    def test_incident_windows_and_unexplained_retries(self):
+        for i, change, error in ((1, {"from": "2020-02-28T19:00:03Z"}, "OUTAGE_WINDOW"),
+                                 (1, {"until": "2020-02-28T19:00:54Z"}, "OUTAGE_WINDOW"),
+                                 (2, {"until": "2020-02-29T19:01:00Z"}, "RESTART_WINDOW"),
+                                 (2, {"from": "2020-02-29T19:00:41Z"}, "RESTART_WINDOW"),
+                                 (2, {"from": "2020-03-01T02:00:11"}, "TIME_ZONE")):
+            with self.subTest(error=error), patch.dict(self.items[i], change), \
+                    self.assertRaisesRegex(night.AuditError, error):
+                self.review()
+        for i, attempts, code in ((0, 2, "UNEXPLAINED_RETRY"), (1, 3, "UNEXPLAINED_RETRY"),
+                                  (2, 1, "RESTART_ATTEMPTS"), (2, 3, "RESTART_ATTEMPTS")):
+            fixture = self.examples[i]
+            with patch.dict(fixture.job, attempts=attempts):
+                fixture.files["state"] = encode(fixture.state)
+                item = save(self.root, fixture)
+            with patch.dict(self.items[i], evidence=item["evidence"]), \
+                    self.assertRaisesRegex(night.AuditError, code):
+                self.review()
+
+    def test_mutated_evidence_changed_process_and_corrupt_local_variant(self):
+        page = self.path(0)
+        raw = page.read_bytes()
+        page.write_bytes(raw + b" ")
+        with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+            self.review()
+        page.write_bytes(raw)
+        record = night.parse(raw)
+        record["origin"]["pid"] += 1
+        changed = encode(record)
+        with patch.dict(self.items[0], evidence=sha(changed)):
+            self.path(0).parent.mkdir()
+            self.path(0).write_bytes(changed)
+            with self.assertRaisesRegex(night.AuditError, "ORIGIN_UNCONFIRMED"):
+                self.review()
+        file = next((self.root / "search").glob("*/BTC-*.json"))
+        file.write_bytes(b"{}")
+        with self.assertRaisesRegex(night.AuditError, "DIGEST_MISMATCH"):
+            self.review()
+        file.unlink()
+        with self.assertRaisesRegex(night.AuditError, "FILE_MISSING"):
+            self.review()
+
+    def test_capture_does_not_publish_failed_or_inconsistent_checks(self):
+        fresh = self.root / "other"
+        with self.assertRaisesRegex(night.AuditError, "TASK_MISSING"):
+            series.capture(fresh, "demo", {"error": "TASK_MISSING"}, lambda _: self.fail())
+        fixture = self.examples[0]
+        with self.assertRaisesRegex(night.AuditError, "FILE_MISSING"):
+            save(fresh, fixture)
+        fixture.state["jobs"].append(deepcopy(fixture.job))
+        fixture.files["state"] = encode(fixture.state)
+        with self.assertRaisesRegex(night.AuditError, "JOB_COUNT"):
+            save(fresh, fixture)
+        self.assertFalse(fresh.exists())
