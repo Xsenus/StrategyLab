@@ -1,4 +1,5 @@
 """Compile and exercise the real endpoints on synthetic snapshots without a database."""
+from hashlib import sha256
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,7 +27,10 @@ class StudyApi(unittest.TestCase):
             build = subprocess.run(["dotnet", "build", "-c", "Release", "--nologo"], cwd=root,
                                    text=True, capture_output=True, timeout=90)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            result = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll"], cwd=root,
+            plan = sha256((TESTS.parent / "protocol/search-v1.json").read_bytes()).hexdigest()
+            generator = (TESTS.parent / "src/search.py").read_text(encoding="utf-8")
+            self.assertIn(f'PLAN_SHA = "{plan}"', generator.splitlines())
+            result = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", plan], cwd=root,
                                     text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("STUDY_ROUTES_PASS", result.stdout)

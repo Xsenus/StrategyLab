@@ -126,7 +126,7 @@ await Call(start, 409, study, key:"new");
 File.WriteAllBytes(Path.Combine(snapshot,"bars.csv"), originalBars);
 Check((await Call("/studies/{id}", 200, study)).GetProperty("study").GetProperty("dataset").GetString() == version);
 await Call("/studies/{id}", 404, "missing");
-db.Stopped = true;
+db.RefuseSubmission = true; // Simulates a busy registry. See checks/study_queue.py for real STOP.
 await Call(start, 409, study, key:"other");
 Check((await Call(start, 200, study, key:"first")).GetProperty("id").GetString() == run);
 await Call(get, 404, Guid.NewGuid().ToString());
@@ -139,9 +139,10 @@ db.Job = db.Job! with { Dataset = new string('0', 64) };
 await Call(start, 409, study, key:"first");
 
 var bytes = """{"id":"BTC-sma-5"}"""u8.ToArray();
+var protocol = args.Single();
 var row = new { id = "BTC-sma-5", hash = Hash(bytes) };
 var summary = JsonSerializer.SerializeToUtf8Bytes(new { dataset = version, spec = request.Passport,
-    rows = new[] {row}, protocol = Hash(bytes), fingerprint = Hash(bytes) }, Study.Format);
+    rows = new[] {row}, protocol, fingerprint = Hash(bytes) }, Study.Format);
 var digest = Hash(summary);
 var folder = Directory.CreateDirectory(Path.Combine(storage.Root, "search", digest)).FullName;
 File.WriteAllBytes(Path.Combine(folder,"summary.json"), summary);
@@ -150,6 +151,7 @@ File.WriteAllBytes(detail, bytes);
 db.Job = db.Job with { State = "completed", Dataset = version, Digest = digest, Variants = 1, Fingerprint = Hash(bytes) };
 var published = await Call(artifacts, 200, run);
 Check(published.GetProperty("files").GetArrayLength() == 2);
+Check(published.GetProperty("protocol").GetString() == protocol);
 Check(published.GetProperty("units").GetProperty("edge").GetString() == "bp/day");
 await Call(artifacts + "/bootstrap", 404, run);
 var completed = db.Job;
@@ -165,18 +167,51 @@ async Task RejectSummary(object invalid, Spec spec, int count)
     catch (InvalidDataException) { }
     db.Job = completed;
 }
+// Internally consistent files and registry. Only the protocol is not pinned.
+await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
+    protocol = Hash(bytes), fingerprint = Hash(bytes) }, request.Passport, 1);
 var two = request.Passport with { Max = 6 };
 await RejectSummary(new { dataset = version, spec = two, rows = new[] {row,row},
-    protocol = Hash(bytes), fingerprint = Hash(bytes) }, two, 2);
+    protocol, fingerprint = Hash(bytes) }, two, 2);
 await RejectSummary(new { dataset = version, spec = two, rows = new[] {row},
-    protocol = Hash(bytes), fingerprint = Hash(bytes) }, two, 1);
+    protocol, fingerprint = Hash(bytes) }, two, 1);
 var foreign = request.Passport with { Symbol = "ETH" };
 await RejectSummary(new { dataset = version, spec = foreign, rows = new[] {row},
-    protocol = Hash(bytes), fingerprint = Hash(bytes) }, foreign, 1);
+    protocol, fingerprint = Hash(bytes) }, foreign, 1);
 await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
-    protocol = Hash(bytes), fingerprint = new string('a',64) }, request.Passport, 1);
+    protocol, fingerprint = new string('a',64) }, request.Passport, 1);
 await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
-    protocol = Hash(bytes), fingerprint = Hash(bytes), bootstrap = Hash(bytes) }, request.Passport, 1);
+    protocol, fingerprint = Hash(bytes), bootstrap = Hash(bytes) }, request.Passport, 1);
+// Both routes must check the pin, even when the entire validation grid and
+// the bootstrap file match a rehashed summary and its registry entry.
+var controls = (from symbol in new[] { "BTC", "ETH" }
+                from family in new[] { "sma", "momentum" }
+                from period in Enumerable.Range(5, 146)
+                let id = $"{symbol}-{family}-{period}"
+                where validation.Passport.Includes(id)
+                select id).ToDictionary(id => id, id => JsonSerializer.SerializeToUtf8Bytes(new { id }));
+Check(controls.Count == 36);
+var bootstrap = "[]"u8.ToArray();
+foreach (var declared in new[] { protocol, Hash(bytes) })
+{
+    var report = JsonSerializer.SerializeToUtf8Bytes(new {
+        validation.Dataset, spec = validation.Passport, protocol = declared,
+        fingerprint = Hash(bytes), bootstrap = Hash(bootstrap),
+        rows = controls.Select(kv => new { id = kv.Key, hash = Hash(kv.Value) })
+    }, Study.Format);
+    var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(report))).FullName;
+    File.WriteAllBytes(Path.Combine(dir, "summary.json"), report);
+    File.WriteAllBytes(Path.Combine(dir, "bootstrap.json"), bootstrap);
+    foreach (var (id, data) in controls) File.WriteAllBytes(Path.Combine(dir, id + ".json"), data);
+    db.Job = completed with { Digest = Hash(report), Variants = 36, Dataset = validation.Dataset,
+        Spec = JsonSerializer.SerializeToElement(validation.Passport, Study.Format) };
+    foreach (var route in new[] { artifacts, artifacts + "/bootstrap" })
+    {
+        try { await Call(route, 200, run); Check(declared == protocol); }
+        catch (InvalidDataException) when (declared != protocol) { }
+    }
+}
+db.Job = completed;
 Check(validation.Passport.Includes("ETH-momentum-150") && validation.Passport.Includes("BTC-sma-125"));
 Check(!validation.Passport.Includes("BTC-momentum-149") && !validation.Passport.Includes("ETH-rsi-120"));
 Check(!(request.Passport with { Min = 5, Max = 10, Step = 5 }).Includes("BTC-sma-6"));
@@ -191,12 +226,12 @@ Console.WriteLine("STUDY_ROUTES_PASS");
 sealed class Registry
 {
     public RunInfo? Job;
-    public bool Stopped;
+    public bool RefuseSubmission;
     public int Count;
     public Task<RunInfo?> Find(Guid id) => Task.FromResult(Job?.Id == id ? Job : null);
     public Task<bool> Enqueue(Request req, string dataset)
     {
-        if (Stopped) return Task.FromResult(false);
+        if (RefuseSubmission) return Task.FromResult(false);
         Count++;
         Job = new(req.Id, "queued", JsonSerializer.SerializeToElement(req.Spec, Study.Format),
             DateTime.UtcNow, DateTime.UtcNow, 0, 0, null, dataset, 0, null);
