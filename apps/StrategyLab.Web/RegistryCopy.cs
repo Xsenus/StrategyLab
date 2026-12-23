@@ -16,6 +16,25 @@ static class RegistryCopy
             """;
     }
 
+    static void CheckArchive(JsonElement root)
+    {
+        // jsonb normalizes numeric spellings. Validate the original tokens first.
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("schema", out var schema) || schema.GetRawText() != "1" ||
+            !root.TryGetProperty("jobs", out var jobs) || jobs.ValueKind != JsonValueKind.Array)
+            throw new JsonException();
+        foreach (var job in jobs.EnumerateArray())
+        {
+            if (job.ValueKind != JsonValueKind.Object ||
+                !job.TryGetProperty("spec", out var spec) || spec.ValueKind != JsonValueKind.Object)
+                throw new JsonException();
+            foreach (var field in new[] { "min", "max", "step" })
+                if (!spec.TryGetProperty(field, out var value) ||
+                    value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out _))
+                    throw new JsonException();
+        }
+    }
+
     public static async Task<int> Run(NpgsqlConnectionStringBuilder config, bool drill)
     {
         try
@@ -27,11 +46,8 @@ static class RegistryCopy
             var data = drill ? await Console.In.ReadToEndAsync() : "";
             if (drill)
             {
-                // jsonb normalizes numeric spellings. Validate the original token first.
                 using var document = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
-                if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                    !document.RootElement.TryGetProperty("schema", out var schema) || schema.GetRawText() != "1")
-                    throw new JsonException();
+                CheckArchive(document.RootElement);
             }
             await using var db = new NpgsqlConnection(config.ConnectionString);
             await db.OpenAsync();
