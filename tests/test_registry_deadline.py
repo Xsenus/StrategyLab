@@ -31,4 +31,7 @@ class RegistryDeadline(unittest.TestCase):
                         ["dotnet", "bin/Release/net10.0/StrategyLab.Web.dll", "probe"]):
                 result = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.strip().splitlines(), ["history cancelled", "result cancelled"])
+            self.assertEqual(result.stdout.strip().splitlines(), [
+                "history handshake cancelled", "result handshake cancelled",
+                "history pool cancelled", "result pool cancelled",
+            ])
