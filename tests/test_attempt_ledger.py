@@ -85,6 +85,30 @@ class AttemptLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(vision.DataError, code):
             ledger.published(self.root, dict(digest=digest, fingerprint=report["fingerprint"]))
 
+    def test_conflicting_critic_blocks_ledger_even_if_the_hash_is_updated(self):
+        result = self.results[1]
+        source = self.root / "search" / result["digest"]
+        report = json.loads((source / "summary.json").read_bytes())
+        row = report["rows"][0]
+        row["critic"]["verdict"] = "REJECT" if row["status"] == "INVESTIGATE" else "INVESTIGATE"
+        body = vision.encode(report)
+        key = vision.sha(body)
+        folder = source.parent / key
+        folder.mkdir()
+        (folder / "summary.json").write_bytes(body)
+        for r in report["rows"]:
+            name = r["id"] + ".json"
+            (folder / name).write_bytes((source / name).read_bytes())
+        archive = json.loads(self.archive)
+        archive["results"][1]["digest"] = key
+        data = vision.encode(archive)
+        path = self.root / "inconsistent.registry.local.json"
+        path.write_bytes(data)
+        with patch.object(ledger, "publish") as publish, self.assertRaisesRegex(
+                vision.DataError, "REGISTRY_CRITIC"):
+            ledger.export(self.root, path, vision.sha(data))
+        publish.assert_not_called()
+
     def test_rehashed_night_counts_and_exclusions_are_checked(self):
         path = self.root / "search" / self.results[1]["digest"] / "summary.json"
         report = json.loads(path.read_bytes())
