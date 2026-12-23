@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import unittest
 
+from loopback_probe import queue_loopback
 from test_queued_model import NIGHT, QueueFixture, vision
 from search import compact, search
 
@@ -122,6 +123,10 @@ def _workspace(channel="STRATEGYLAB_MODEL_PIPE"):
         self.assertEqual(len(summary["rows"]), 6 if enabled else 3)
         self.assertEqual(summary["research"]["previous"], self.job["previous"])
         return digest, summary
+
+    def test_research_loopback(self):
+        with queue_loopback(self, research=True):
+            self.execute(enabled=False)
 
     def test_isolated_roles_with_fresh_model_calls_match_direct_result(self):
         canary = self.home / "operator"
