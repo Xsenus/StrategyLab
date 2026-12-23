@@ -175,15 +175,17 @@ def windows_control(wheels, destination):
     with tempfile.TemporaryDirectory(prefix=".control-env-", dir=parent) as tmp:
         work = Path(tmp).resolve()
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
-        # venv starts ensurepip in a separate interpreter without our -B.
-        # Keep its bytecode out of the base installation, including portable kits.
+        # CPython 3.11.0's automatic venv bootstrap uses -I and drops the
+        # bytecode preference. Run ensurepip explicitly with a clean environment.
+        # Its nested pip process also needs safe paths and no user site.
         env.update(TEMP=str(work), TMP=str(work), PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1",
-                   PYTHONDONTWRITEBYTECODE="1")
+                   PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1")
         (work / "lock.txt").write_bytes(lock)
         python = work / "venv/Scripts/python.exe"
         pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
         for code, command in (
-            ("CONTROL_VENV", [sys.executable, "-I", "-B", "-m", "venv", "venv"]),
+            ("CONTROL_VENV", [sys.executable, "-I", "-B", "-m", "venv", "--without-pip", "venv"]),
+            ("CONTROL_VENV", [python, "-B", "-P", "-s", "-m", "ensurepip", "--upgrade", "--default-pip"]),
             ("CONTROL_WHEELS", [*pip, "install", "--no-cache-dir", "--no-index", "--only-binary=:all:",
                                 "--require-hashes", "--find-links", wheels.resolve().as_uri(), "-r", "lock.txt"]),
             ("CONTROL_PACKAGES", [*pip, "check"]),

@@ -141,7 +141,10 @@ class Control(unittest.TestCase):
             self.assertEqual(env["PIP_CONFIG_FILE"], control.os.devnull)
             self.assertEqual(env["PIP_NO_INDEX"], "1")
             self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
-            self.assertNotIn("PIP_EXTRA_INDEX_URL", env)
+            self.assertEqual(env["PYTHONSAFEPATH"], "1")
+            self.assertEqual(env["PYTHONNOUSERSITE"], "1")
+            for key in ("PIP_EXTRA_INDEX_URL", "PYTHONPATH", "PYTHONHOME"):
+                self.assertNotIn(key, env)
             self.assertEqual((cwd / "lock.txt").read_bytes(),
                              (control.ROOT / "checks/requirements-control-win311.txt").read_bytes())
             self.assertTrue(cwd.is_relative_to(self.home.resolve()))
@@ -153,12 +156,15 @@ class Control(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1 if command[-1] == "check" else 0)
 
         with patch.object(control, "supports_wheels", return_value=True), \
-                patch.dict(control.os.environ, PIP_EXTRA_INDEX_URL="unused"), \
+                patch.dict(control.os.environ, PIP_EXTRA_INDEX_URL="unused", PYTHONPATH="unused", PYTHONHOME="unused"), \
                 patch.object(subprocess, "run", side_effect=observe):
             with self.assertRaisesRegex(control.Rejected, "CONTROL_PACKAGES"):
                 control.windows_control(wheels, self.dest)
-        self.assertEqual(len(calls), 3)
-        self.assertIn("install", calls[1])
+        self.assertEqual(len(calls), 4)
+        self.assertIn("--without-pip", calls[0])
+        self.assertEqual(calls[1][0].parts[-3:], ("venv", "Scripts", "python.exe"))
+        self.assertEqual(calls[1][1:], ["-B", "-P", "-s", "-m", "ensurepip", "--upgrade", "--default-pip"])
+        self.assertIn("install", calls[2])
         self.assertFalse(self.dest.exists())
         self.assertFalse(list(self.home.glob(".control-env-*")))
 
@@ -168,6 +174,23 @@ class Control(unittest.TestCase):
                 patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
             code = control.main()
         return code, stdout.getvalue(), json.loads(stderr.getvalue())
+
+    def test_ensurepip_failure_stops_before_wheel_installation(self):
+        for failure, expected in ((1, {"error": "CONTROL_VENV"}),
+                                  ("timeout", {"error": "CONTROL_TIMEOUT", "member": "CONTROL_VENV"})):
+            def run(command, **kwargs):
+                if "ensurepip" in command:
+                    if failure == "timeout":
+                        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                    return subprocess.CompletedProcess(command, failure)
+                return subprocess.CompletedProcess(command, 0)
+
+            with self.subTest(failure=failure), patch.object(control, "supports_wheels", return_value=True), \
+                    patch.object(subprocess, "run", side_effect=run) as child:
+                self.assertEqual(self.invoke("--wheels", self.home, "--destination", self.dest), (2, "", expected))
+                self.assertEqual(child.call_count, 2)
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(list(self.home.glob(".control-*")))
 
     def test_inaccessible_file_is_not_missing(self):
         for method in ("lstat", "read_bytes"):
@@ -206,7 +229,7 @@ class Control(unittest.TestCase):
             with self.subTest(case=case), patch.object(control, "supports_wheels", return_value=True), \
                     patch.object(subprocess, "run", side_effect=run) as child:
                 self.assertEqual(self.invoke("--wheels", wheels, "--destination", self.dest), (2, "", expected))
-                self.assertEqual(child.call_count, 3 if case == "missing" else 4)
+                self.assertEqual(child.call_count, 4 if case == "missing" else 5)
                 if case != "missing":
                     command = child.call_args.args[0]
                     self.assertEqual(command[0].parts[-3:], ("venv", "Scripts", "python.exe"))
