@@ -85,6 +85,9 @@ class RegistryRollback(unittest.TestCase):
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
+        runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
+        runner = runner.replace("await StopWorker(worker);",
+                                "try { await StopWorker(worker); } catch (Exception e) { Probe.Primary = e; throw; }")
         runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
         (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
         contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
@@ -143,6 +146,11 @@ class RegistryRollback(unittest.TestCase):
 
     def test_shutdown_keeps_files_until_exit_or_independent_timeout(self):
         for cause in ("delayed", "timeout"):
+            with self.subTest(cause=cause):
+                self.check_attempt("exit", cause, "running True False")
+
+    def test_failed_kill_waits_for_parent_and_preserves_original_error(self):
+        for cause in ("kill-error", "kill-error-and-wait"):
             with self.subTest(cause=cause):
                 self.check_attempt("exit", cause, "running True False")
 

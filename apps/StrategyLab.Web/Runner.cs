@@ -62,16 +62,31 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
     async Task StopWorker(Process worker)
     {
         if (worker.HasExited) return;
+        bool killFailed = false;
         try { worker.Kill(entireProcessTree: true); }
         catch (Exception e) when ((e is InvalidOperationException or System.ComponentModel.Win32Exception) && worker.HasExited)
         { return; }
-        // Kill can return before the process exits. Give the parent its own
-        // shutdown window while the snapshot is still held, even on host stop.
-        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        try { await worker.WaitForExitAsync(grace.Token); }
-        catch (OperationCanceledException) when (grace.IsCancellationRequested)
+        catch (Exception e)
         {
-            log.LogWarning("Worker exit unconfirmed after kill ({Pid})", worker.Id);
+            killFailed = true;
+            log.LogWarning("Worker tree termination failed ({Pid}, {Kind})", worker.Id, e.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            // Kill can fail partway through the tree. Still hold the snapshot
+            // while checking the parent, even after the host token was cancelled.
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await worker.WaitForExitAsync(grace.Token); }
+            catch (OperationCanceledException) when (grace.IsCancellationRequested)
+            {
+                log.LogWarning("Worker exit unconfirmed after kill ({Pid})", worker.Id);
+            }
+            catch (Exception e) when (killFailed)
+            {
+                // Preserve the original termination error through the finally.
+                log.LogWarning("Worker exit check failed ({Pid}, {Kind})", worker.Id, e.GetType().Name);
+            }
         }
     }
 
