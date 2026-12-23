@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from contracts import unique_object
 from dataset import require_id, verified
@@ -28,8 +30,18 @@ def fixed_fields(plan):
                 next_steps=["NEW_PREREGISTRATION", "INDEPENDENT_REVIEW", "OWNER_BEFORE_DISCLOSURE"])
 
 
+def local_file(path):
+    """Require a regular file below the resolved input root, without redirection."""
+    try:
+        if path.resolve() == path and path.is_file():
+            return path
+    except RuntimeError as error:  # cyclic link on Python 3.11
+        raise DataError("DECISION_COPY_FILE") from error
+    raise DataError("DECISION_COPY_FILE")
+
+
 def metadata(path, digest):
-    raw = verified(path, digest)
+    raw = verified(local_file(path), digest)
     try:
         return json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as error:
@@ -40,6 +52,7 @@ def refusal(root, packet_id, scope):
     """Use only the three pinned metadata files. No price loader or latest pointer."""
     if scope not in ("demo", "research"):
         raise DataError("DECISION_SCOPE")
+    root = root.resolve()
     plan = protocol()
     path = root / "reports" / "review" / PLAN_SHA / "packet.json"
     packet = metadata(path, require_id(packet_id))
@@ -121,20 +134,24 @@ def unpack(row):
     return dict(entry, receipt=digest)
 
 
-def record(root, packet_id, scope):
-    entry = refusal(root, packet_id, scope)
-    body = encode(dict(entry, recorded_utc=utc_now()))
+def _insert(root, body):
+    proposed = unpack((PLAN_SHA, body, sha(body)))
     with closing(sqlite3.connect(path_for(root), timeout=10)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS refusal (
             protocol TEXT PRIMARY KEY NOT NULL, body BLOB NOT NULL, digest TEXT NOT NULL)""")
         db.execute("""INSERT INTO refusal VALUES (?, ?, ?)
-                      ON CONFLICT(protocol) DO NOTHING""", (PLAN_SHA, body, sha(body)))
+                      ON CONFLICT(protocol) DO NOTHING""", (PLAN_SHA, body, proposed["receipt"]))
         row = db.execute("SELECT protocol,body,digest FROM refusal WHERE protocol=?",
                          (PLAN_SHA,)).fetchone()
         saved = unpack(row)
-        if saved != dict(entry, recorded_utc=saved["recorded_utc"], receipt=saved["receipt"]):
+        if saved != dict(proposed, recorded_utc=saved["recorded_utc"], receipt=saved["receipt"]):
             raise DataError("DECISION_CONFLICT")
         return saved
+
+
+def record(root, packet_id, scope):
+    entry = refusal(root, packet_id, scope)
+    return _insert(root, encode(dict(entry, recorded_utc=utc_now())))
 
 
 def history(root):
@@ -154,7 +171,10 @@ def verify(root, packet_id, scope, receipt):
         raise DataError("DECISION_MISSING")
     if len(entries) != 1:
         raise DataError("DECISION_CORRUPT")
-    saved = entries[0]
+    return replay(root, entries[0], packet_id, scope, receipt)
+
+
+def replay(root, saved, packet_id, scope, receipt):
     if saved["receipt"] != receipt:
         raise DataError("DECISION_RECEIPT")
     if saved["packet"] != packet_id or saved["scope"] != scope:
@@ -168,20 +188,93 @@ def verify(root, packet_id, scope, receipt):
     return dict(status="VERIFIED", checked_rules=len(expected["rejected"]), **saved)
 
 
+def report_paths(saved):
+    """Only these three digest-pinned documents accompany a decision."""
+    return {
+        Path("reports/review") / PLAN_SHA / "packet.json": saved["packet"],
+        Path("search") / saved["search"] / "summary.json": saved["search"],
+        Path("reports/comparison") / saved["comparison"] / "comparison.json": saved["comparison"],
+    }
+
+
+def verify_backup(root, packet_id, scope, receipt):
+    """A portable copy contains JSON only. No SQL or input database is needed."""
+    root = root.resolve()
+    require_id(packet_id)
+    require_id(receipt)
+    body = local_file(root / "decision.json").read_bytes()
+    if sha(body) != receipt:
+        raise DataError("DECISION_RECEIPT")
+    saved = unpack((PLAN_SHA, body, receipt))
+    checked = replay(root, saved, packet_id, scope, receipt)
+    return dict(checked, status="BACKUP_VERIFIED")
+
+
+def transfer(root, target, packet_id, scope, receipt, *, restore):
+    """Stage a complete copy on the target volume. Never edit a live journal."""
+    root = root.resolve()
+    if os.path.lexists(target):
+        raise DataError("DECISION_DESTINATION")
+    target = target.resolve()
+    if (not target.parent.is_dir() or target.is_relative_to(root)
+            or root.is_relative_to(target)):
+        raise DataError("DECISION_DESTINATION")
+    if restore:
+        checked = verify_backup(root, packet_id, scope, receipt)
+    else:
+        if os.path.lexists(path_for(root)):
+            local_file(path_for(root))
+        checked = verify(root, packet_id, scope, receipt)
+    # Strip only the verification response envelope. Keep the original time.
+    entry = {k: v for k, v in checked.items() if k not in ("status", "checked_rules", "receipt")}
+    body = encode(entry)
+    if sha(body) != receipt:
+        raise DataError("DECISION_RECEIPT")
+
+    with TemporaryDirectory(dir=target.parent, prefix=".pending-") as tmp:
+        stage = Path(tmp)
+        for name, digest in report_paths(checked).items():
+            data = verified(local_file(root / name), digest)
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
+            (stage / name).write_bytes(data)
+        if restore:
+            _insert(stage, body)
+            result = verify(stage, packet_id, scope, receipt)
+        else:
+            (stage / "decision.json").write_bytes(body)
+            result = verify_backup(stage, packet_id, scope, receipt)
+        try:
+            if os.path.lexists(target):
+                raise DataError("DECISION_DESTINATION")
+            stage.rename(target)
+        except OSError as error:
+            if os.path.lexists(target):
+                raise DataError("DECISION_DESTINATION") from error
+            raise
+    return dict(result, status="RESTORED" if restore else "BACKED_UP")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("record", "verify"):
+    for action in ("record", "verify", "backup", "verify-backup", "restore"):
         command = actions.add_parser(action)
         command.add_argument("--packet", required=True)
         command.add_argument("--scope", choices=("demo", "research"), required=True)
-        if action == "verify":
+        if action != "record":
             command.add_argument("--receipt", required=True, help="Independently retained receipt SHA-256")
+        if action in ("backup", "restore"):
+            command.add_argument("--to", type=Path, required=True, help="New directory outside the source")
     actions.add_parser("history")
     args = parser.parse_args(argv)
     try:
-        if args.action == "verify":
+        if args.action in ("backup", "restore"):
+            result = transfer(args.root, args.to, args.packet, args.scope, args.receipt,
+                              restore=args.action == "restore")
+        elif args.action == "verify-backup":
+            result = verify_backup(args.root, args.packet, args.scope, args.receipt)
+        elif args.action == "verify":
             result = verify(args.root, args.packet, args.scope, args.receipt)
         elif args.action == "record":
             result = record(args.root, args.packet, args.scope)
