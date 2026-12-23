@@ -212,6 +212,63 @@ footer {
 .title {
   margin: 30px 0 23px;
 }
+#queue {
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+#queue > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.queueTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+#queueHint,
+#queueResume,
+#queueError,
+#test {
+  font-size: 13px;
+}
+#queueHint {
+  margin: 3px 0 0;
+}
+#queueResume {
+  display: block;
+  margin: 5px 0 0;
+  white-space: normal;
+  user-select: all;
+}
+#queue[data-state="stopped"] #queueStatus,
+#test {
+  color: #884114;
+}
+#test {
+  background: #fff3e6;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+#queueError {
+  color: var(--red);
+  margin: 0;
+}
+#queueError:not(:empty) {
+  margin-top: 6px;
+}
+#testFlag {
+  white-space: nowrap;
+}
+#queueStop {
+  flex: none;
+  touch-action: manipulation;
+}
+#queueStop[aria-disabled="true"] {
+  cursor: progress;
+}
 #period {
   display: flex;
   align-items: center;
@@ -829,6 +886,13 @@ code {
   .title .actions {
     width: 100%;
     flex-direction: row-reverse;
+  }
+  #queue {
+    padding: 14px;
+  }
+  #queueStop {
+    width: 100%;
+    height: 44px;
   }
   #start {
     flex: 1;

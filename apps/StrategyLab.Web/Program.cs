@@ -118,10 +118,14 @@ app.MapGet("/api/state", async () =>
     {
         jobs = await registry.List(),
         test,
+        queueStopped = await gate.IsStopped(),
         night = new { day, id = Nightly.ForDay(day).Id, scheduled = !test && File.Exists("nightly.local.json") },
         datasets = new[] { paths.Profile("explore"), paths.Profile("validation") }
     };
 });
+// A browser can stop admissions even if the registry is offline. Only the operator
+// command can reopen them. Repeating an unconfirmed POST is safe.
+app.MapPost("/api/queue/stop", async () => new { queueStopped = await gate.SetStopped(true), test });
 app.MapPost("/api/research", async () =>
 {
     var request = Nightly.ForDay(Nightly.Today());
