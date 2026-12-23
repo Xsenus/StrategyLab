@@ -165,9 +165,22 @@ def reconcile_results(root, jobs, results):
     return checked
 
 
-def build(root, raw, extra=None):
+def check_previous(root, archive, previous):
+    # Both exports are from a drained queue. Terminal jobs and published
+    # results are immutable, but the array order and new entries can differ.
+    verify(root, previous)
+    earlier = json.loads(previous, object_pairs_hook=unique_fields)
+    for collection, key in (("jobs", "id"), ("results", "fingerprint")):
+        current = {row[key]: row for row in archive[collection]}
+        for row in earlier[collection]:
+            require(encode(current.get(row[key])) == encode(row), "TRIAL_REGISTRY_CHANGED")
+
+
+def build(root, raw, extra=None, *, previous=None):
     info = verify(root, raw)
     archive = json.loads(raw, object_pairs_hook=unique_fields)
+    if previous is not None and previous != raw:
+        check_previous(root, archive, previous)
     jobs = sorted(archive["jobs"], key=lambda j: (timestamp(j["created_at"]), j["id"]))
     origins, outside, pauses = declarations(extra, {j["id"] for j in jobs})
     results = reconcile_results(root, jobs, archive["results"])
@@ -206,16 +219,21 @@ def build(root, raw, extra=None):
                 counts=counts, requests=requests, results=results, manual=outside, pauses=pauses)
 
 
-def export(root, archive, digest, events=None, event_digest=None):
+def export(root, archive, digest, events=None, event_digest=None, *, previous=None, previous_digest=None):
     require((events is None) == (event_digest is None), "TRIAL_EVENTS_HASH")
+    require((previous is None) == (previous_digest is None), "TRIAL_PREVIOUS_HASH")
     raw = verified(archive, require_id(digest))
     extra = verified(events, require_id(event_digest)) if events is not None else None
-    record = build(root, raw, extra)
+    earlier = verified(previous, require_id(previous_digest)) if previous is not None else None
+    record = build(root, raw, extra, previous=earlier)
     body = encode(record)
     path = root.resolve() / "attempts" / sha(body)
     require(path.resolve() == path, "TRIAL_PATH")
     publish(path, {"ledger.json": body})
-    return dict(ledger=str(path / "ledger.json"), sha256=path.name, counts=record["counts"])
+    receipt = dict(ledger=str(path / "ledger.json"), sha256=path.name, counts=record["counts"])
+    if previous is not None:
+        receipt["checkedPreviousRegistry"] = previous_digest
+    return receipt
 
 
 def main():
@@ -225,9 +243,12 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--events", type=Path)
     parser.add_argument("--events-sha256")
+    parser.add_argument("--previous-registry", type=Path, help="Previous full registry export to preserve")
+    parser.add_argument("--previous-sha256", help="Independently retained SHA-256 of that export")
     args = parser.parse_args()
     try:
-        result = export(args.root, args.registry, args.sha256, args.events, args.events_sha256)
+        result = export(args.root, args.registry, args.sha256, args.events, args.events_sha256,
+                        previous=args.previous_registry, previous_digest=args.previous_sha256)
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
         print(str(error) if isinstance(error, DataError) else "TRIAL_INPUT", file=sys.stderr)
         return 2
