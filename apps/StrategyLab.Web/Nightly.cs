@@ -44,7 +44,8 @@ static class Nightly
             {
                 var dataset = storage.Latest("explore");
                 if (dataset == null) { Console.Error.WriteLine("Missing development snapshot."); return 4; }
-                await db.Enqueue(request, dataset);
+                await db.Enqueue(request, dataset, created =>
+                    NightOrigin.Record(request.Id, dataset, created));
             }
             var job = await db.Claim();
             if (job != null) await worker.Execute(job, token);

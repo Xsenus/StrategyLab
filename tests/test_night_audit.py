@@ -29,6 +29,12 @@ class AuditTests(unittest.TestCase):
             updated="2026-12-22T19:00:55Z", attempts=1,
         )
         self.state = dict(jobs=[self.job], test=False)
+        for n, event in zip((10, 12, 13), self.task["events"]):
+            event["record"] = n
+        self.process = dict(record=11, time=start, pid=812, launcher=True, activity="a")
+        self.task["processes"] = [self.process]
+        self.receipt = dict(id=self.job["id"], dataset=self.job["dataset"],
+                            created=self.job["created"], pid=812, started=start)
         self.files = {}
         self.path = "jobs/" + self.job["id"]
         self.rows = []
@@ -48,7 +54,7 @@ class AuditTests(unittest.TestCase):
 
     def check(self, expected):
         self.files["state"] = json.dumps(self.state).encode()
-        result = night.audit(self.task, self.files.__getitem__)
+        result = night.audit(self.task, self.files.__getitem__, lambda key: self.receipt)
         self.assertEqual(result["status"], expected, result)
         self.assertNotIn("private", json.dumps(result))
         return result
@@ -75,6 +81,34 @@ class AuditTests(unittest.TestCase):
         self.task["events"] = []
         self.check("TIMER_UNCONFIRMED")
 
+    def test_in_window_manual_submission_and_console_replay_are_not_timer_work(self):
+        # Identical ID, spec, digest and timestamps. Only a fresh console INSERT
+        # can supply the receipt for the process created by Windows.
+        original = self.receipt
+        self.receipt = None
+        self.check("ORIGIN_UNCONFIRMED")
+        for change in (dict(pid=813), dict(pid=True), dict(pid=812.0), dict(id="other"),
+                       dict(dataset="b" * 64), dict(created=self.task["start"]),
+                       dict(started="2026-12-22T18:59:57Z"), dict(started=self.job["updated"]),
+                       dict(started="bad"), dict(created=None)):
+            self.receipt = dict(original, **change)
+            self.check("ORIGIN_UNCONFIRMED")
+        self.receipt = original
+        self.assertEqual(self.check("MATCH")["launcherPid"], 812)
+
+    def test_launcher_must_belong_to_only_this_instance(self):
+        for change in (dict(pid=813), dict(pid=812.0), dict(launcher=False),
+                       dict(activity="b"), dict(record=9), dict(record=13),
+                       dict(time="2026-12-22T19:00:04Z")):
+            self.task["processes"] = [dict(self.process, **change)]
+            self.check("ORIGIN_UNCONFIRMED")
+        for entries in ([], [self.process, self.process]):
+            self.task["processes"] = entries
+            self.check("ORIGIN_UNCONFIRMED")
+        self.task["processes"] = [self.process]
+        self.task["events"].append(dict(id=110, record=11, instance="b", time=self.task["start"]))
+        self.check("ORIGIN_UNCONFIRMED")
+
     def test_completion_cannot_precede_trigger_or_launch(self):
         events = self.task["events"]
         events[0]["time"] = "2026-12-22T19:00:02Z"
@@ -93,11 +127,9 @@ class AuditTests(unittest.TestCase):
             events.append(dict(event))
             self.check("TIMER_UNCONFIRMED")
             events.pop()
-        for order, event in enumerate(events, 42):
-            event["record"] = order
         events.reverse()  # Get-WinEvent normally returns newest first.
         self.check("MATCH")
-        events[0]["record"] = 41
+        events[0]["record"] = 9
         self.check("TIMER_UNCONFIRMED")
 
     def test_attempts_required_for_completed_jobs(self):

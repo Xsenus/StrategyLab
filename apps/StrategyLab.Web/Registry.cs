@@ -46,16 +46,20 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
                 reader.IsDBNull(11) ? null : reader.GetString(11)));
         return rows;
     }
-    public async Task<bool> Enqueue(Request request, string dataset)
+    public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null)
     {
         using var admission = await gate.Enter();
         if (admission.Length != 0) return false;
         var json = JsonSerializer.Serialize(request.Spec, JsonSerializerOptions.Web);
         await using var add = Query("""
             insert into search_job(id,spec,dataset) values ($1,$2::jsonb,$3)
-            on conflict do nothing
+            on conflict do nothing returning created_at
             """, request.Id, json, dataset);
-        if (await add.ExecuteNonQueryAsync() == 1) return true;
+        if (await add.ExecuteScalarAsync() is DateTime created)
+        {
+            onCreated?.Invoke(created);
+            return true;
+        }
         await using var check = Query("select spec=$2::jsonb from search_job where id=$1", request.Id, json);
         return await check.ExecuteScalarAsync() is true;
     }

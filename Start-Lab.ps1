@@ -38,7 +38,7 @@ try {
         $secure = ConvertTo-SecureString (Get-Content -Raw -LiteralPath $secretFile).Trim()
         $env:STRATEGYLAB_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
     }
-    $mode = @(if ($Nightly) { '--nightly' })
+    $mode = @(if ($Nightly) { '--nightly'; '--launcher'; [string]$PID })
     # Keep the scheduler's exit status even when the caller uses strict native errors.
     if ($Nightly) { $PSNativeCommandUseErrorActionPreference = $false }
     dotnet apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll @mode
