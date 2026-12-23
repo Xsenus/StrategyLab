@@ -1,8 +1,8 @@
 """Assemble daily hypotheses using development data only. No model receives prices."""
 
 from datetime import date
-import math
 import random
+import sys
 
 from indicators import COMBOS, FAMILIES, strategy
 from verify_research import verify
@@ -84,26 +84,36 @@ def select_candidates(pool, training, seed):
             )
             for p in picks
         ], False
-    picks = propose(pool, training, seed, BUDGET)
+    # Both schemas contain only scalar fields. Never share mutable rows with
+    # the planner's execution catalog or the stored calibration evidence.
     available = {x["id"] for x in pool}
-    if not isinstance(picks, list) or len(picks) != 2 * BUDGET:
+    options = [dict(row) for row in pool]
+    calibration_rows = [dict(row) for row in training]
+    picks = propose(options, calibration_rows, seed, BUDGET)
+    if options != pool or calibration_rows != training:
+        raise DataError("PROPOSAL_INPUT_CHANGED")
+    if type(picks) is not list or len(picks) != 2 * BUDGET:
         raise DataError("PROPOSAL_BUDGET")
     used = set()
     for item in picks:
         if (
-            not isinstance(item, dict)
+            type(item) is not dict
             or set(item) != {"id", "arm", "prediction", "rationale"}
+            or type(item["id"]) is not str
             or item["id"] not in available
             or item["id"] in used
+            or type(item["arm"]) is not str
             or item["arm"] not in ("baseline", "researcher")
-            or not isinstance(item["rationale"], str)
+            or type(item["rationale"]) is not str
             or len(item["rationale"]) > 1024
+            or not item["rationale"].strip()
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in item["rationale"])
             or (item["arm"] == "baseline" and item["prediction"] is not None)
             or (
                 item["arm"] == "researcher"
                 and (
                     type(item["prediction"]) not in (int, float)
-                    or not math.isfinite(item["prediction"])
+                    or not abs(item["prediction"]) <= sys.float_info.max
                 )
             )
         ):
@@ -111,7 +121,7 @@ def select_candidates(pool, training, seed):
         used.add(item["id"])
     if sum(p["arm"] == "baseline" for p in picks) != BUDGET:
         raise DataError("UNBALANCED")
-    return picks, True
+    return [dict(item) for item in picks], True
 
 
 def plan_night(series, spec, previous, replay, progress):
