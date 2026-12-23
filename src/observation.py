@@ -331,9 +331,20 @@ def observe(root):
         return event
 
 
-def report(root, detail=None, anchor=None):
+def add_cost(a, b):
+    # Account rows carry up to 34 significant digits. Allow for different
+    # decimal scales and one carry when adding non-negative costs.
+    with localcontext() as ctx:
+        scale = min(a.as_tuple().exponent, b.as_tuple().exponent)
+        ctx.prec = max(a.adjusted(), b.adjusted()) - scale + 2
+        return a + b
+
+
+def report(root, detail=None, anchor=None, *, first_30=False):
+    ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
+        # Verify the full chain, even for a report limited to the first month.
         spec, events, balances, head = restore(db, now, anchor)
     proof = {} if anchor is None else dict(verified_anchor=anchor)
     first = date.fromisoformat(spec["first_report"])
@@ -345,6 +356,8 @@ def report(root, detail=None, anchor=None):
         return dict(spec=spec, head=head, day=str(detail), attempts=by_date.get(str(detail), []), **proof)
     elapsed = (now.date() - first).days
     due = max(0, elapsed + int(now.time() >= OPEN))
+    if first_30:
+        due = min(due, 30)
     for index in range(due):
         day = str(first + index * DAY)
         attempts = by_date.get(day, [])
@@ -373,13 +386,21 @@ def report(root, detail=None, anchor=None):
             total["fills"] += int(entry["action"] in ("BUY", "SELL"))
             total["blocked"] += int(entry["action"] == "BLOCKED")
             total["changes"] += int(entry["target"] is not None and entry["next_target"] != entry["target"])
-            total["costs"] += Decimal(entry["cost"])
+            cost = Decimal(entry["cost"])
+            total["costs"] = add_cost(total["costs"], cost)
             if index < 30:
-                total["costs_days_1_15" if index < 15 else "costs_days_16_30"] += Decimal(entry["cost"])
+                half = "costs_days_1_15" if index < 15 else "costs_days_16_30"
+                total[half] = add_cost(total[half], cost)
+            if first_30:
+                total["last"] = entry
+                total["long_signals"] = total.get("long_signals", 0) + entry["next_target"]
+                total["max_drawdown_pct"] = max(total.get("max_drawdown_pct", "0"),
+                                                entry["drawdown_pct"], key=Decimal)
     for key, total in totals.items():
         for field in ("costs", "costs_days_1_15", "costs_days_16_30"):
             total[field] = str(total[field])
-        total["last"] = balances[key]
+        if not first_30:
+            total["last"] = balances[key]
     pilot = days[:30]
     timely = sum(day["timely"] for day in pilot)
     gaps = [day["day"] for day in pilot if day["status"] not in ("READY", "PENDING")]
@@ -393,9 +414,18 @@ def report(root, detail=None, anchor=None):
         status = "DEMO_ONLY"
     else:
         status = "REVIEW_REQUIRED"
-    return dict(spec=spec, head=head, status=status, accepted=False, due_days=len(pilot),
-                timely_first_30=timely, missing_first_30=gaps, late_first_30=late,
-                controls_to_date=totals, calendar=days, **proof)
+    stats = dict(status=status, accepted=False, due_days=len(pilot),
+                 timely_first_30=timely, missing_first_30=gaps, late_first_30=late)
+    if not first_30:
+        return dict(spec=spec, head=head, **stats, controls_to_date=totals, calendar=days, **proof)
+    window = dict(
+        spec=spec, **stats, last_report_date=str(first + 29 * DAY), calendar=pilot,
+        controls_first_30=totals, ready_first_30=timely + len(late),
+        error_attempts_first_30=sum(len(day["errors"]) for day in pilot),
+        recovered_first_30=[day["day"] for day in pilot if day["errors"] and day["status"] == "READY"],
+    )
+    # The full journal head can advance independently of this report.
+    return dict(window, window_sha256=sha(encode(window)), head=head, **proof)
 
 
 def main():
@@ -406,7 +436,9 @@ def main():
     setup.add_argument("--source", choices=("synthetic", "local"), required=True)
     actions.add_parser("observe")
     review = actions.add_parser("report")
-    review.add_argument("--day", type=date.fromisoformat)
+    scope = review.add_mutually_exclusive_group()
+    scope.add_argument("--day", type=date.fromisoformat)
+    scope.add_argument("--first-30", action="store_true", help="Limit metrics to the original 30 report dates")
     review.add_argument("--anchor", help="Require a separately retained previous head in the verified chain")
     args = parser.parse_args()
     try:
@@ -415,7 +447,7 @@ def main():
         elif args.action == "observe":
             result = observe(args.root)
         else:
-            result = report(args.root, args.day, args.anchor)
+            result = report(args.root, args.day, args.anchor, first_30=args.first_30)
         print(json.dumps(result, allow_nan=False))
         if args.action == "observe" and result["status"] != "READY":
             return 4

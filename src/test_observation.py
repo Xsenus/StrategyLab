@@ -7,6 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -126,6 +127,89 @@ class ObservationTests(unittest.TestCase):
         for label in ("SIM-A", "SIM-B"):
             self.assertEqual(result["controls_to_date"][label + ":hold"]["fills"], 1)
             self.assertEqual(result["controls_to_date"][label + ":cash"]["fills"], 0)
+
+    def test_first_30_stays_fixed_on_extension_but_checks_the_whole_journal(self):
+        events = []
+        for i in range(30):
+            self.move(i, 161 if i == 28 else 160)
+            if i == 3:
+                with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+                    obs.observe(self.root)
+            events.append(obs.observe(self.root))
+        original = obs.report(self.root, first_30=True)
+        self.assertEqual((original["status"], original["timely_first_30"]), ("DEMO_ONLY", 29))
+        self.assertFalse(original["accepted"])
+        self.assertEqual(original["recovered_first_30"], ["2026-12-23"])
+        self.assertEqual(original["error_attempts_first_30"], 1)
+        self.assertEqual(original["ready_first_30"], 30)
+        self.assertEqual(original["last_report_date"], "2027-01-18")
+        payload = {k: v for k, v in original.items() if k not in ("window_sha256", "head")}
+        self.assertEqual(obs.sha(obs.encode(payload)), original["window_sha256"])
+        self.assertEqual(len(original["controls_first_30"]), 6)
+        for key, info in original["controls_first_30"].items():
+            rows = [e["rows"][key] for e in events]
+            self.assertEqual(info["last"], rows[-1])
+            self.assertEqual(info["long_signals"], sum(r["next_target"] for r in rows))
+            self.assertEqual(info["fills"], sum(r["action"] in ("BUY", "SELL") for r in rows))
+            self.assertEqual(Fraction(info["max_drawdown_pct"]),
+                             max(Fraction(r["drawdown_pct"]) for r in rows))
+            self.assertEqual(Fraction(info["costs"]), sum(Fraction(r["cost"]) for r in rows))
+            for name, part in (("costs_days_1_15", rows[:15]), ("costs_days_16_30", rows[15:])):
+                self.assertEqual(Fraction(info[name]), sum(Fraction(r["cost"]) for r in part))
+        self.move(30)
+        obs.observe(self.root)
+        before = (self.root / "calendar.sqlite3").read_bytes()
+        current = obs.report(self.root, anchor=original["head"], first_30=True)
+        self.assertEqual(before, (self.root / "calendar.sqlite3").read_bytes())
+        self.assertNotEqual(current["head"], original["head"])
+        self.assertEqual(current["verified_anchor"], original["head"])
+        self.assertEqual(current["window_sha256"], original["window_sha256"])
+        self.assertEqual(current["controls_first_30"], original["controls_first_30"])
+        self.assertEqual(current["calendar"], original["calendar"])
+        self.assertEqual(len(obs.report(self.root)["calendar"]), 31)
+        with obs.connection(self.root) as db:
+            db.execute("UPDATE event SET digest='bad' WHERE seq=(SELECT max(seq) FROM event)")
+        with self.assertRaisesRegex(DataError, "OBS_CHAIN"):
+            obs.report(self.root, first_30=True)
+
+    def test_first_30_preserves_gaps_no_data_and_blocked_actions(self):
+        self.move(1)
+        empty = obs.report(self.root, first_30=True)
+        self.assertEqual(empty["missing_first_30"], ["2026-12-20"])
+        self.assertEqual(empty["controls_first_30"], {})
+        self.assertEqual(empty["calendar"][1]["status"], "PENDING")
+        obs.observe(self.root)
+        self.move(2)
+        batch = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        batch["SIM-A"]["tradable"] = False
+        with patch.object(obs, "inputs", return_value=batch):
+            obs.observe(self.root)
+        self.move(4)
+        obs.observe(self.root)
+        info = obs.report(self.root, first_30=True)
+        hold = info["controls_first_30"]["SIM-A:hold"]
+        self.assertEqual((hold["blocked"], hold["fills"], hold["long_signals"]), (1, 0, 3))
+        self.assertIsNone(hold["last"]["target"])
+        self.assertEqual(info["missing_first_30"], ["2026-12-20", "2026-12-23"])
+        self.assertEqual(info["status"], "IN_PROGRESS")
+        self.assertNotIn("controls_to_date", info)
+        self.assertNotIn("window_sha256", obs.report(self.root))
+        with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
+            obs.report(self.root, anchor="f" * 64, first_30=True)
+
+    def test_first_30_does_not_borrow_a_balance_from_day_31(self):
+        self.move(29)
+        with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+            obs.observe(self.root)
+        self.move(30)
+        obs.observe(self.root)
+        window = obs.report(self.root, first_30=True)
+        self.assertEqual(window["status"], "TIMING_FAILED")
+        self.assertEqual(window["controls_first_30"], {})
+        self.assertEqual((window["ready_first_30"], window["error_attempts_first_30"]), (0, 1))
+        self.assertEqual(len(window["missing_first_30"]), 30)
+        self.assertEqual(window["calendar"][-1]["status"], "OBS_MISSING")
+        self.assertEqual(len(obs.report(self.root)["controls_to_date"]), 6)
 
     def test_missing_deadlines_and_deleted_tail(self):
         self.move(29, 160)
