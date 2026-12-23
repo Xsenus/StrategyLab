@@ -103,7 +103,8 @@ def read_idea(folder, row, seen):
     seen.add(key)
     detail = artifact(folder, key + ".json", row["hash"])
     metrics = detail["metrics"]
-    require(detail["id"] == key and number(row["net"]) and row["net"] == metrics["net_pct"]
+    require(detail["id"] == key and number(metrics["net_pct"]) and number(metrics["max_dd_pct"])
+            and type(metrics["cycles"]) is int and number(row["net"]) and row["net"] == metrics["net_pct"]
             and number(row["edge"]) and number(row["dd"]) and row["dd"] == metrics["max_dd_pct"]
             and type(row["cycles"]) is int and row["cycles"] == metrics["cycles"], "MORNING_METRICS")
     require(row["status"] in VERDICTS and row["status"] == row["critic"]["verdict"]
@@ -134,11 +135,12 @@ def read_results(root, job):
     folder = root / "search" / job["digest"]
     summary = artifact(folder, "summary.json", job["digest"])
     require(summary["dataset"] == job["dataset"] and summary["protocol"] == PLAN_SHA
+            and type(summary["days"]) is int
             and compact(summary["spec"]) == compact(job["spec"])
             and (summary["first"], summary["last"], summary["days"]) ==
             (str(TEST), str(STOP - DAY), (STOP - TEST).days), "MORNING_SERIES")
     study = summary["research"]
-    require(type(study["model"]) is bool and type(study["paidCalls"]) is int
+    require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")
     seen = set()
     ideas = [read_idea(folder, row, seen) for row in summary["rows"]]
@@ -147,7 +149,8 @@ def read_results(root, job):
         group = [i for i in ideas if i["arm"] == arm]
         count = BUDGET if arm == "baseline" or study["model"] else 0
         totals = study["arms"][arm]
-        require(len(group) == totals["count"] == count and
+        require(all(type(totals[k]) is int for k in ("count", "investigate", "positive"))
+                and len(group) == totals["count"] == count and
                 totals["investigate"] == sum(i["verdict"] == "INVESTIGATE" for i in group)
                 and totals["positive"] == sum(i["edgeBps"] > 0 for i in group), "MORNING_ARM")
         if count:
@@ -233,8 +236,8 @@ def markdown(note):
     return ("\n".join(lines) + "\n").encode()
 
 
-def generate(root, state_file, digest, day, demo):
-    root = root.resolve()
+def prepare(root, state_file, digest, day, demo):
+    """Rebuild the exact expected bytes without publishing or reading the clock."""
     state = json.loads(verified(state_file, digest), object_pairs_hook=unique)
     job = select(state, day)
     status = job["state"] if job else "absent"
@@ -250,39 +253,54 @@ def generate(root, state_file, digest, day, demo):
         for key in ("created", "updated"):
             selected[key] = datetime.fromisoformat(job[key]).isoformat()
     note = dict(
-        schema="morning-v1", day=str(day), demo=demo or state["test"], stateSha256=digest,
+        schema="morning-v1", day=str(day), stateSha256=digest,
+        demo=demo or state["test"] or (root / "SYNTHETIC-DEMO.txt").exists(),
         job=selected, status=status, plannedPerArm=BUDGET, paidCalls=0 if ideas else None, ideas=ideas,
     )
     body = markdown(note)
     receipt = compact(dict(note, reportSha256=sha(body)))
     folder = root / "morning" / sha(receipt)
     require(folder.resolve() == folder, "MORNING_PATH")
+    return folder, note, body, receipt
+
+
+def generate(root, state_file, digest, day, demo):
+    folder, note, body, receipt = prepare(root.resolve(), state_file, digest, day, demo)
     publish(folder, {"report.md": body, "receipt.json": receipt})
-    return dict(status=status, report=str(folder / "report.md"), receipt=folder.name)
+    return dict(status=note["status"], report=str(folder / "report.md"), receipt=folder.name)
 
 
 def utc_clock():
     return datetime.now(timezone.utc)
 
 
-def observe_receipt(root, receipt):
-    """Record when these bytes were verified locally, including repeat observations."""
-    root = root.resolve()
+def stored_receipt(root, receipt):
     folder = root / "morning" / require_id(receipt)
     note = artifact(folder, "receipt.json", receipt)
     require(note["schema"] == "morning-v1")
     report = folder / "report.md"
     require(report.resolve() == report, "MORNING_PATH")
     verified(report, note["reportSha256"])
-    observed = utc_clock()
+    return note
+
+
+def observation(note, receipt, observed):
+    require(observed.utcoffset() == timedelta(0), "MORNING_CLOCK")
     deadline = datetime.fromisoformat(note["day"] + "T03:00:00+00:00")
     if note["job"]:
         require(datetime.fromisoformat(note["job"]["updated"]) <= observed, "MORNING_CLOCK")
-    evidence = dict(
+    return dict(
         schema="morning-observed-v1", day=note["day"], receipt=receipt,
         status=note["status"], demo=note["demo"], observedUtc=observed.isoformat(),
         deadlineUtc=deadline.isoformat(), observedByDeadline=observed <= deadline,
     )
+
+
+def observe_receipt(root, receipt):
+    """Record when these bytes were verified locally, including repeat observations."""
+    root = root.resolve()
+    note = stored_receipt(root, receipt)
+    evidence = observation(note, receipt, utc_clock())
     raw = compact(evidence)
     path = root / "morning-observations" / sha(raw) / "observed.json"
     require(path.resolve() == path, "MORNING_PATH")
@@ -290,24 +308,78 @@ def observe_receipt(root, receipt):
     return dict(evidence, path=str(path), sha256=path.parent.name)
 
 
-def main():
+def check_night_link(root, note, key):
+    """Compare the job stored by L28. The separate L28 audit verifies Windows events."""
+    path = root / "reports" / "night-evidence" / require_id(key) / "night.json"
+    require(path.resolve() == path, "MORNING_PATH")
+    record = json.loads(verified(path, key), object_pairs_hook=unique)
+    require(type(record["schema"]) is int and record["schema"] == 1
+            and record["test"] is False
+            and record["scope"] == ("demo" if note["demo"] else "observation"),
+            "MORNING_NIGHT_SCOPE")
+    job = note["job"]
+    require(job is not None and job["state"] == "completed"
+            and isinstance(record["job"], dict), "MORNING_NIGHT_JOB")
+    fields = ("id", "dataset", "state", "attempts", "variants", "digest")
+    expected = {name: job[name] for name in fields}
+    expected["spec"] = dict(NIGHT, day=note["day"])
+    actual = dict(record["job"])
+    for field in ("created", "updated"):
+        require(datetime.fromisoformat(actual.pop(field)) == datetime.fromisoformat(job[field]),
+                "MORNING_NIGHT_JOB")
+    require(compact(actual) == compact(expected), "MORNING_NIGHT_JOB")
+
+
+def verify_observation(root, state_file, digest, day, demo, key, night_evidence=None):
+    """Verify an earlier observation against the original state without repairing any files."""
+    root = root.resolve()
+    path = root / "morning-observations" / require_id(key)
+    evidence = artifact(path, "observed.json", key)
+    folder, note, body, receipt = prepare(root, state_file, digest, day, demo)
+    require(evidence["receipt"] == sha(receipt), "MORNING_RECEIPT")
+    stored_receipt(root, folder.name)
+    observed = datetime.fromisoformat(evidence["observedUtc"])
+    expected = observation(note, folder.name, observed)
+    require(compact(evidence) == compact(expected), "MORNING_OBSERVATION")
+    result = dict(status=note["status"], receipt=folder.name, reportSha256=sha(body),
+                  observation=dict(expected, sha256=key), verified=True)
+    if night_evidence is not None:
+        check_night_link(root, note, night_evidence)
+        result["matchingNightJob"] = night_evidence
+    return result
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--day", required=True, type=date.fromisoformat)
     parser.add_argument("--demo", action="store_true")
-    parser.add_argument("--record-time", action="store_true",
-                        help="Record a separate local UTC observation of the published files")
-    args = parser.parse_args()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record-time", action="store_true",
+                      help="Record a separate local UTC observation of the published files")
+    mode.add_argument("--verify-observation", metavar="SHA256",
+                      help="Read and verify a saved UTC observation without publishing any files")
+    parser.add_argument("--night-evidence", metavar="SHA256",
+                        help="Also match the original job captured for L28 (verification only)")
+    args = parser.parse_args(argv)
+    if args.night_evidence is not None and args.verify_observation is None:
+        parser.error("--night-evidence requires --verify-observation")
     try:
-        result = generate(args.root, args.state, args.sha256, args.day, args.demo)
-        if args.record_time:
-            result["observation"] = observe_receipt(args.root, result["receipt"])
+        inputs = args.root, args.state, args.sha256, args.day, args.demo
+        if args.verify_observation is not None:
+            result = verify_observation(*inputs, args.verify_observation, args.night_evidence)
+        else:
+            result = generate(*inputs)
+            if args.record_time:
+                result["observation"] = observe_receipt(args.root, result["receipt"])
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
         print(str(error) if isinstance(error, DataError) else "MORNING_INPUT", file=sys.stderr)
         return 2
     print(json.dumps(result))
+    if args.verify_observation is not None and not result["observation"]["observedByDeadline"]:
+        return 1
     return 0 if result["status"] == "COMPLETE" else 1
 
 

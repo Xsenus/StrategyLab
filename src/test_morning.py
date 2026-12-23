@@ -1,6 +1,8 @@
 """Only synthetic inputs. The operator export and job times below are fixtures."""
 
 from datetime import date
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -84,6 +86,104 @@ class MorningTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "MORNING_CLOCK"):
                 m.observe_receipt(self.root, run["receipt"])
 
+    def recorded(self, jobs, delta=0):
+        self.note(jobs)
+        digest = sha(self.state.read_bytes())
+        run = m.generate(self.root, self.state, digest, self.day, False)
+        when = m.datetime.fromisoformat("2026-12-22T03:00:00+00:00") + m.timedelta(microseconds=delta)
+        with patch("morning.utc_clock", return_value=when):
+            proof = m.observe_receipt(self.root, run["receipt"])
+        return digest, run, proof
+
+    def test_verify_cli_is_read_only_and_preserves_deadlines(self):
+        def inventory():
+            return {p: (p.stat().st_mtime_ns, sha(p.read_bytes())) for p in self.root.rglob("*") if p.is_file()}
+
+        for jobs, delta, expected in (([self.job], -1, 0), ([self.job], 0, 0), ([self.job], 1, 1),
+                                      ([], 0, 1)):
+            digest, run, proof = self.recorded(jobs, delta)
+            before = inventory()
+            out = StringIO()
+            with patch("morning.publish", side_effect=AssertionError), \
+                    patch("morning.utc_clock", side_effect=AssertionError), redirect_stdout(out):
+                code = m.main(["--day", str(self.day), "--root", str(self.root),
+                               "--state", str(self.state), "--sha256", digest,
+                               "--verify-observation", proof["sha256"]])
+            self.assertEqual(code, expected)
+            result = json.loads(out.getvalue())
+            self.assertIs(result["verified"], True)
+            self.assertEqual(result["status"], run["status"])
+            self.assertEqual(result["observation"]["observedByDeadline"], delta <= 0)
+            self.assertEqual(result["observation"]["sha256"], proof["sha256"])
+            self.assertEqual(inventory(), before)
+
+    def test_changed_observation_with_new_hash_cannot_relabel_or_hide_delay(self):
+        digest, run, proof = self.recorded([self.job], 1)
+        original = json.loads(Path(proof["path"]).read_bytes())
+        for changes in (dict(observedByDeadline=True), dict(observedByDeadline=0),
+                        dict(deadlineUtc="2026-12-22T04:00:00+00:00"), dict(demo=False),
+                        dict(receipt="0" * 64), dict(day="2026-12-23"), dict(status="absent"),
+                        dict(observedUtc=self.job["created"]), dict(observedUtc="2026-12-22T03:00:01")):
+            data = compact(dict(original, **changes))
+            directory = Path(proof["path"]).parents[1] / sha(data)
+            directory.mkdir()
+            (directory / "observed.json").write_bytes(data)
+            with self.subTest(changes=changes), self.assertRaises(DataError):
+                m.verify_observation(self.root, self.state, digest, self.day, False, sha(data))
+        # A new state file with the same job still needs its own pinned receipt.
+        new = compact(dict(test=True, jobs=[self.job]))
+        self.state.write_bytes(new)
+        with self.assertRaisesRegex(DataError, "MORNING_RECEIPT"):
+            m.verify_observation(self.root, self.state, sha(new), self.day, False, proof["sha256"])
+
+    def test_night_link_requires_same_mode_and_exact_job(self):
+        state = compact(dict(test=False, jobs=[self.job]))
+        self.state.write_bytes(state)
+        inputs = self.root, self.state, sha(state), self.day, True
+        run = m.generate(*inputs)
+        with patch("morning.utc_clock", return_value=m.datetime.fromisoformat(self.job["updated"])):
+            proof = m.observe_receipt(self.root, run["receipt"])
+        job = {k: v for k, v in self.job.items() if k not in ("progress", "error")}
+
+        def verify(scope="demo", **changes):
+            raw = compact(dict(schema=1, scope=scope, test=False, job=dict(job, **changes)))
+            folder = self.root / "reports" / "night-evidence" / sha(raw)
+            folder.mkdir(parents=True)
+            (folder / "night.json").write_bytes(raw)
+            return m.verify_observation(*inputs, proof["sha256"], sha(raw))
+
+        self.assertIn("matchingNightJob", verify(created="2026-12-22T02:00:00+07:00"))
+        with self.assertRaisesRegex(DataError, "MORNING_NIGHT_SCOPE"):
+            verify(scope="observation")
+        for change in (dict(attempts=True), dict(attempts=2), dict(variants=6.0), dict(id="other"),
+                       dict(dataset="b" * 64), dict(digest="0" * 64), dict(state="cancelled"),
+                       dict(spec=dict(job["spec"], step=True)), dict(updated=job["created"])):
+            with self.subTest(change=change), self.assertRaisesRegex(DataError, "MORNING_NIGHT_JOB"):
+                verify(**change)
+
+    def test_verify_does_not_restore_missing_or_damaged_inputs(self):
+        digest, run, proof = self.recorded([self.job])
+        report = Path(run["report"])
+        for path in (self.state, report, report.with_name("receipt.json"), Path(proof["path"]),
+                     self.folder / "summary.json", next(self.folder.glob("*-and-*.json"))):
+            data = path.read_bytes()
+            try:
+                for damaged in (True, False):
+                    if damaged:
+                        path.write_bytes(data + b"!")
+                    else:
+                        path.unlink()
+                    with redirect_stderr(StringIO()), self.subTest(path=path, damaged=damaged):
+                        code = m.main(["--day", str(self.day), "--root", str(self.root),
+                                       "--state", str(self.state), "--sha256", digest,
+                                       "--verify-observation", proof["sha256"]])
+                        self.assertEqual(code, 2)
+                        self.assertEqual(path.exists(), damaged)
+                        if damaged:
+                            self.assertEqual(path.read_bytes(), data + b"!")
+            finally:
+                path.write_bytes(data)
+
     def test_exact_fees_links_and_stable_repeat(self):
         note, body = self.note([self.job])
         self.assertEqual((note, body), self.note([self.job]))
@@ -111,6 +211,34 @@ class MorningTests(unittest.TestCase):
             self.assertNotIn("summary.json", body)
             if status == "failed":
                 self.assertIn("DISK_BUSY", body)
+
+    def test_synthetic_root_cannot_be_reported_as_live(self):
+        state = compact(dict(test=False, jobs=[self.job]))
+        self.state.write_bytes(state)
+        marker = self.root / "SYNTHETIC-DEMO.txt"
+        marker.write_text("Test data", encoding="ascii")
+        try:
+            result = m.generate(self.root, self.state, sha(state), self.day, False)
+            path = Path(result["report"]).with_name("receipt.json")
+            self.assertIs(json.loads(path.read_bytes())["demo"], True)
+        finally:
+            marker.unlink()
+
+    def test_rehashed_numeric_types_do_not_count_as_integer_totals(self):
+        summary = json.loads((self.folder / "summary.json").read_bytes())
+        group = summary["research"]["arms"]["baseline"]
+        for obj, field in ((summary, "days"), (summary["research"], "budget"),
+                           (group, "count"), (group, "positive"), (group, "investigate")):
+            with self.subTest(field=field), patch.dict(obj, {field: float(obj[field])}):
+                raw = compact(summary)
+                folder = self.folder.parent / sha(raw)
+                folder.mkdir()
+                (folder / "summary.json").write_bytes(raw)
+                for row in summary["rows"]:
+                    name = row["id"] + ".json"
+                    (folder / name).write_bytes((self.folder / name).read_bytes())
+                with self.assertRaises(DataError):
+                    self.note([dict(self.job, digest=sha(raw))])
 
     def test_fail_closed_job_and_state_binding(self):
         for change in (
