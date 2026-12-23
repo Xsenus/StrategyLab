@@ -41,7 +41,7 @@ def publication_lock(path):
     """
     with path.open("a+b") as lock:
         deadline = time.monotonic() + LOCK_TIMEOUT
-        while True:
+        while time.monotonic() < deadline:
             try:
                 try_lock(lock)
                 break
@@ -52,6 +52,10 @@ def publication_lock(path):
                 if left <= 0:
                     raise DataError("DISK_BUSY") from error
                 time.sleep(min(left, 0.1))
+        else:
+            raise DataError("DISK_BUSY")
+        if time.monotonic() >= deadline:
+            raise DataError("DISK_BUSY")
         yield
 
 
