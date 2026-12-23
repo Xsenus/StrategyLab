@@ -2,8 +2,8 @@
 
 import argparse
 import json
-import math
 import sys
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 from dataset import ROOT, publish, read_dataset, require_id, verified
@@ -13,21 +13,37 @@ from portfolio import simulate
 from search import decisions
 from vision import SCORE, START, STOP, SYMBOLS, DataError, encode, sha
 
-TOLERANCE = 0.01  # USDT, including the marked value of a quantity discrepancy
+TOLERANCE = Decimal("0.01")  # USDT, including the marked value of a quantity discrepancy
+
+
+def amount(value):
+    if type(value) not in (int, float, Decimal):
+        raise DataError("LEAN_NUMERIC")
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise DataError("LEAN_NUMERIC")
+    return number
 
 
 def differences(expected, actual, price):
     changed = [key for key in ("day", "signalDay", "signal", "action")
                if actual[key] != expected[key]]
-    for key in ("cost", "cash", "quantity", "equity"):
-        value = actual[key]
-        if type(value) not in (int, float) or not math.isfinite(value):
+    precision_loss = actual.get("smaPrecisionLoss", False)
+    if type(precision_loss) is not bool:
+        raise DataError("LEAN_NUMERIC")
+    if precision_loss:
+        changed.append("smaPrecisionLoss")
+    with localcontext() as ctx:
+        ctx.prec = 96
+        close = amount(Decimal(str(price)))
+        if close <= 0:
             raise DataError("LEAN_NUMERIC")
-        delta = abs(expected[key] - value)
-        if key == "quantity":
-            delta *= price
-        if delta > TOLERANCE:
-            changed.append(key)
+        for key in ("cost", "cash", "quantity", "equity"):
+            delta = abs(amount(expected[key]) - amount(actual[key]))
+            if key == "quantity":
+                delta *= close
+            if delta > TOLERANCE:
+                changed.append(key)
     return changed
 
 
@@ -52,9 +68,10 @@ def reconcile(symbol, bars, validation, scenarios):
             expected = dict(day=bars[i]["day_utc"], signalDay=bars[i - 1]["day_utc"],
                             **{k: row[k] for k in ("signal", "action", "cost", "cash",
                                                   "quantity", "equity")})
-            changed = differences(expected, observed, prices[i])
+            changed = differences(expected, observed, bars[i]["close"])
             if changed:
-                issues.append(dict(index=i, fields=changed, python=expected, lean=observed,
+                detail = {k: str(v) if isinstance(v, Decimal) else v for k, v in observed.items()}
+                issues.append(dict(index=i, fields=changed, python=expected, lean=detail,
                                    close=bars[i]["close"], tradable=tradable[i]))
         cases.append(dict(symbol=symbol, rule=rule, bars=len(ledger), issues=issues))
     return cases
@@ -72,7 +89,7 @@ def compare(root, replay):
     cases = []
     for symbol in SYMBOLS:
         name = symbol[:3] + ".json"
-        doc = json.loads(verified(folder / name, manifest["files"][name]))
+        doc = json.loads(verified(folder / name, manifest["files"][name]), parse_float=Decimal)
         if (doc["engine"], doc["dataset"], doc["symbol"], doc["mode"]) != (
                 "QuantConnect", version, symbol, mode):
             raise DataError("LEAN_IDENTITY")
@@ -81,7 +98,7 @@ def compare(root, replay):
     result = dict(status="BLOCKED" if errors else "MATCH", mode=mode, dataset=version,
                   replay=replay, scenarios=len(cases), bars=sum(c["bars"] for c in cases),
                   differences=len(errors), first_error=min(errors, default=None),
-                  tolerance_usdt=TOLERANCE)
+                  tolerance_usdt=float(TOLERANCE))
     modules = ["compare_lean", "lean_replay", "search", "portfolio", "lab", "lean_sma",
                "qt_reference", "dataset", "vision"]
     code = {m: sha((ROOT / "src" / (m + ".py")).read_bytes()) for m in modules}
