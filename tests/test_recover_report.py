@@ -15,6 +15,7 @@ from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 from recover_report import restore, verify_restored  # noqa: E402
+from atomic_directory import publish_new  # noqa: E402
 from research import NIGHT  # noqa: E402
 from search import FIXED, search  # noqa: E402
 
@@ -130,6 +131,23 @@ class RestoreReport(unittest.TestCase):
             tasks = [pool.submit(publish) for _ in range(2)]
             self.assertCountEqual([task.result() for task in tasks], ["RESTORED", "DESTINATION"])
         self.assertEqual(verify_restored(out, key)["variants"], 1)
+        self.assertFalse(list(self.root.glob(".restore-*")))
+
+    def test_reservation_at_the_last_publication_step_is_preserved(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "reserved-at-publication"
+        reserved = []
+
+        def reserve(stage, path, conflict):
+            path.mkdir()
+            reserved.append(path.stat())
+            publish_new(stage, path, conflict)
+
+        with patch("recover_report.publish_new", reserve), self.assertRaisesRegex(
+                vision.DataError, "DESTINATION"):
+            restore(self.backup, key, out)
+        self.assertEqual(reserved[0].st_ino, out.stat().st_ino)
+        self.assertEqual(list(out.iterdir()), [])
         self.assertFalse(list(self.root.glob(".restore-*")))
 
     def test_existing_destination_created_during_replay_is_never_replaced(self):
