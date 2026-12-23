@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from dataset import ROOT, latest, read_dataset, sync
+from search_checkpoint import Checkpoints
 from search_storage import publish_report
 from history import default_root
 from lab import signals
@@ -208,7 +209,7 @@ def compact(value):
     ).encode()
 
 
-def search(root, spec, version, progress=lambda n: None, previous=()):
+def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=False):
     night = spec.get("mode") == "research"
     choices = [] if night else grid(spec)
     validation = spec["mode"] == "validation"
@@ -217,6 +218,7 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
     begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
     sources = [
         "search",
+        "search_checkpoint",
         "portfolio",
         "dataset",
         "vision",
@@ -268,7 +270,18 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
         return checked_replay(replay, *args) if night else replay(*args)
 
     details, deltas, benchmarks = {}, [], {}
+    # Independent reruns must calculate every variant. Night research also
+    # replays the critic and both arms from the beginning on every attempt.
+    cache = Checkpoints(root / "search", spec_hash, choices, output["days"]) if resume and not night else None
+    saved = cache.load() if cache else {}
     for index, (symbol, family, n, core) in enumerate(choices):
+        if index in saved:
+            row, body, delta = saved.pop(index)
+            details[row["id"] + ".json"] = body.encode()
+            deltas.append(np.asarray(delta, dtype=float))
+            output["rows"].append(row)
+            progress(3 + int(85 * (index + 1) / len(choices)))
+            continue
         bars = series[symbol]
         prices = [float(r["close"]) for r in bars]
         tradable = [r["tradable"] == "true" for r in bars]
@@ -359,6 +372,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
             )
             progress(68 + int(25 * (index + 1) / len(choices)))
         else:
+            if cache:
+                cache.add(index, output["rows"][-1], body, delta)
             progress(3 + int(85 * (index + 1) / len(choices)))
     if night:
         study["arms"] = compare_arms(output["rows"])
@@ -386,7 +401,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
     progress(95)
     summary = compact(output)
     digest = sha(summary)
-    publish_report(root / "search" / digest, {**details, "summary.json": summary})
+    publish_report(root / "search" / digest, {**details, "summary.json": summary},
+                   blocks=cache.blocks if cache else None)
     return digest
 
 
@@ -411,6 +427,7 @@ def main():
             job["dataset"],
             lambda n: print(n, flush=True),
             job.get("previous", []),
+            resume=True,
         )
         print(digest)
         return 0

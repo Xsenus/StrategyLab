@@ -114,20 +114,20 @@ sealed class Registry(NpgsqlDataSource pool)
         await using var r = await cmd.ExecuteReaderAsync();
         return await r.ReadAsync() ? new Work(r.GetGuid(0), lease, r.GetString(1), r.GetString(2)) : null;
     }
-    public async Task<bool> Pulse(Work job, int progress)
+    public async Task<bool> Pulse(Work job, int progress, CancellationToken cancellation)
     {
         await using var cmd = Query("""
             update search_job set progress=$3,updated_at=now() where id=$1 and lease=$2 and state='running'
             """, job.Id, job.Lease, progress);
-        return await cmd.ExecuteNonQueryAsync() == 1;
+        return await cmd.ExecuteNonQueryAsync(cancellation) == 1;
     }
-    public async Task Fail(Work job, string code)
+    public async Task Fail(Work job, string code, CancellationToken cancellation)
     {
         await using var cmd = Query("""
             update search_job set state='failed',updated_at=now(),error=$3,lease=null
             where id=$1 and lease=$2 and state='running'
             """, job.Id, job.Lease, code);
-        await cmd.ExecuteNonQueryAsync();
+        await cmd.ExecuteNonQueryAsync(cancellation);
     }
     public async Task Complete(Work job, string fingerprint, string digest, int count)
     {
