@@ -74,6 +74,31 @@ class CalendarInputTests(unittest.TestCase):
         self.assertEqual(obs.observe(self.root)["status"], "DIGEST_MISMATCH")
         self.assertEqual(obs.report(self.root)["controls_to_date"], {})
 
+    def test_reject_ambiguous_inbox_and_inexact_publication_before_prices(self):
+        day = self.first.date()
+        items, path = self.prepare(day)
+        raw = path.read_text(encoding="ascii")
+        with patch.object(obs, "verified", side_effect=AssertionError("prices")):
+            path.write_text(raw.replace('"snapshot":', '"snapshot": null, "snapshot":', 1), encoding="ascii")
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_PROFILE")
+            items["BTC"]["available_utc"] = str(day) + "T00:20:00.0000001Z"
+            path.write_text(json.dumps(items), encoding="ascii")
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_AVAILABILITY")
+        items["BTC"]["available_utc"] = str(day) + "T00:20:00.0000000Z"
+        path.write_text(json.dumps(items), encoding="ascii")
+        self.assertEqual(obs.observe(self.root)["status"], "READY")
+        self.assertEqual(obs.report(self.root)["calendar"][0]["attempts"], 3)
+
+    def test_manifest_counts_must_be_integers_before_import(self):
+        items, _ = self.prepare(self.first.date())
+        path = self.root / "snapshots" / items["BTC"]["snapshot"] / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        with patch.object(obs, "verified", side_effect=AssertionError("prices")):
+            for change in (dict(duplicates=False), dict(duplicates=0.0), dict(rows=20.0)):
+                path.write_text(json.dumps(dict(manifest, **change)), encoding="ascii")
+                self.assertEqual(obs.observe(self.root)["status"], "OBS_PROFILE")
+        self.assertEqual(obs.report(self.root)["calendar"][0]["errors"], ["OBS_PROFILE"] * 3)
+
     def test_wrong_period_denied_before_reading_prices(self):
         day = self.first.date()
         items, _ = self.prepare(day)
