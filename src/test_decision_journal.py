@@ -1,8 +1,10 @@
+import json
 import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,7 +23,7 @@ class DecisionJournal(unittest.TestCase):
                            dataset="a" * 64, eligible=[], selected=None, lean="b" * 64,
                            independent_review=None, disclosure_authorized=False,
                            criteria=plan["criteria"], metric=plan["primary"], order=plan["sort"])
-        self.summary = dict(spec=FIXED, protocol=PLAN_SHA, dataset="a" * 64,
+        self.summary = dict(spec=FIXED.copy(), protocol=PLAN_SHA, dataset="a" * 64,
                             rows=fixed_rows(False), first="2021-01-01", last="2023-12-31")
         self.check = dict(dataset="a" * 64, mode="validation", differences=0, status="MATCH",
                           replay="b" * 64, scenarios=36, bars=39420,
@@ -136,6 +138,116 @@ class DecisionJournal(unittest.TestCase):
                 journal.history(self.root)
         with self.assertRaisesRegex(DataError, "DECISION_CORRUPT"):
             journal.record(self.root, packet, "demo")
+
+    def test_exact_grid_and_case_tokens_required_even_after_rehash(self):
+        for target, key, value, code in (
+            (self.summary["spec"], "min", 20.0, "DECISION_SELECTION"),
+            (self.summary["spec"], "max", 120.0, "DECISION_SELECTION"),
+            (self.summary["spec"], "step", 10.0, "DECISION_SELECTION"),
+            (self.summary["rows"][0], "core", 0, "REVIEW_GRID"),
+            (self.summary["rows"][1], "core", 1, "REVIEW_GRID"),
+            (self.check["cases"][-1], "bars", 1095.0, "DECISION_COMPARISON"),
+            (self.check["cases"][0]["rule"], "bps", 10.0, "DECISION_COMPARISON"),
+            (self.check["cases"][0]["rule"], "period", 15.0, "DECISION_COMPARISON"),
+        ):
+            self.assertEqual(target[key], value)
+            self.assertIsNot(type(target[key]), type(value))
+            with self.subTest(key=key, value=value), patch.dict(target, {key: value}):
+                with self.assertRaisesRegex(DataError, code):
+                    journal.record(self.root, self.publish(), "demo")
+                self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_numeric_fields_cannot_substitute_bools_or_fractional_counts(self):
+        for update in (dict(wins=5.0), dict(cycles=40.0), dict(edge=False), dict(stress=True),
+                       dict(turnover=False), dict(dd=False), dict(holdDD=True), dict(p={"14": True}),
+                       dict(windows=[1, 1, 1, 1, 1, False]), dict(windows=[1.0] * 6),
+                       dict(turnover=-1), dict(edge=float("inf")), dict(p={"14": 0})):
+            for row in self.summary["rows"][:2]:
+                with self.subTest(core=row["core"], **update), patch.dict(row, update):
+                    with self.assertRaisesRegex(DataError, "REVIEW_METRICS"):
+                        journal.record(self.root, self.publish(), "demo")
+                    self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_verify_cli_reads_only_pinned_metadata_and_journal(self):
+        packet = self.publish()
+        saved = journal.record(self.root, packet, "demo")
+        args = ["--root", str(self.root), "verify", "--scope", "demo",
+                "--packet", packet, "--receipt", saved["receipt"]]
+
+        def inventory():
+            return {p.relative_to(self.root): (p.stat().st_mtime_ns, sha(p.read_bytes()))
+                    for p in self.root.rglob("*") if p.is_file()}
+
+        before = inventory()
+        with patch("dataset.read_dataset", side_effect=AssertionError("prices")), \
+                patch.object(journal, "record", side_effect=AssertionError("write")), \
+                patch.object(journal.sqlite3, "connect", wraps=sqlite3.connect) as opening, \
+                redirect_stdout(StringIO()) as out:
+            self.assertEqual(journal.main(args), 0)
+        opening.assert_called_once()
+        self.assertTrue(opening.call_args.args[0].endswith("?mode=ro"))
+        self.assertEqual(json.loads(out.getvalue()), dict(saved, status="VERIFIED", checked_rules=12))
+        self.assertEqual(inventory(), before)
+
+    def test_verify_never_creates_or_repopulates_a_journal(self):
+        packet = self.publish()
+        path = journal.path_for(self.root)
+        with self.assertRaisesRegex(DataError, "DECISION_MISSING"):
+            journal.verify(self.root, packet, "demo", "0" * 64)
+        self.assertFalse(path.exists())
+        saved = journal.record(self.root, packet, "demo")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM refusal")
+        with self.assertRaisesRegex(DataError, "DECISION_MISSING"):
+            journal.verify(self.root, packet, "demo", saved["receipt"])
+        self.assertEqual(journal.history(self.root), [])
+
+    def test_verify_rejects_rewritten_reasons_even_with_new_local_receipt(self):
+        packet = self.publish()
+        entry = journal.record(self.root, packet, "demo")
+        pinned = entry.pop("receipt")
+        entry["rejected"][0]["reasons"] = ["changed locally"]
+        body = encode(entry)
+        path = journal.path_for(self.root)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE refusal SET body=?, digest=?", (body, sha(body)))
+        before = path.read_bytes()
+        for receipt, code in ((pinned, "DECISION_RECEIPT"), (sha(body), "DECISION_REPLAY")):
+            with self.subTest(code=code), self.assertRaisesRegex(DataError, code):
+                journal.verify(self.root, packet, "demo", receipt)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_verify_rejects_wrong_scope_packet_and_timestamp(self):
+        packet = self.publish()
+        entry = journal.record(self.root, packet, "demo")
+        receipt = entry.pop("receipt")
+        for key, scope in ((packet, "research"), ("0" * 64, "demo")):
+            with self.assertRaisesRegex(DataError, "DECISION_CONFLICT"):
+                journal.verify(self.root, key, scope, receipt)
+        body = encode(dict(entry, recorded_utc="2020-01-01T00:00:00+00:00"))
+        with closing(sqlite3.connect(journal.path_for(self.root))) as db, db:
+            db.execute("UPDATE refusal SET body=?, digest=?", (body, sha(body)))
+        with self.assertRaisesRegex(DataError, "DECISION_RECEIPT"):
+            journal.verify(self.root, packet, "demo", receipt)
+
+    def test_verify_cli_refuses_each_changed_input_without_repair(self):
+        packet = self.publish()
+        saved = journal.record(self.root, packet, "demo")
+        args = ["--root", str(self.root), "verify", "--scope", "demo",
+                "--packet", packet, "--receipt", saved["receipt"]]
+        files = list(self.root.rglob("*.json"))
+        self.assertEqual(len(files), 3)
+        for path in files:
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.subTest(file=path.name), redirect_stderr(StringIO()) as err, \
+                    redirect_stdout(StringIO()) as out:
+                self.assertEqual(journal.main(args), 3)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("DIGEST_MISMATCH", json.loads(err.getvalue())["error"])
+                self.assertEqual(path.read_bytes(), original + b" ")
+            path.write_bytes(original)
+        self.assertEqual(journal.history(self.root), [saved])
 
     def test_damaged_journal_is_not_overwritten(self):
         packet = self.publish()

@@ -14,7 +14,33 @@ from search import FIXED, PLAN_SHA, classify, grid, protocol, search
 from vision import DataError, encode, sha
 
 
+def check_metrics(row, plan):
+    # Check the numeric contract even for neighbours, which do not participate
+    # in ranking. In particular Python considers True == 1 and False == 0.
+    def number(x):
+        return type(x) in (float, int) and abs(x) <= sys.float_info.max
+
+    if (type(row.get("cycles")) is not int or row["cycles"] < 0
+            or type(row.get("wins")) is not int or not 0 <= row["wins"] <= plan["folds"]
+            or not all(number(row.get(k)) for k in ("edge", "stress", "dd", "holdDD", "turnover"))
+            or row["turnover"] < 0 or not 0 <= row["dd"] <= 100 or not 0 <= row["holdDD"] <= 100):
+        raise DataError("REVIEW_METRICS")
+    bootstrap = plan["bootstrap"]
+    probabilities = row.get("p")
+    if (not isinstance(probabilities, dict) or "14" not in probabilities
+            or not probabilities.keys() <= {str(k) for k in bootstrap["block_days"]}
+            or not all(number(p) and 1 / (1 + bootstrap["resamples"]) <= p <= 1
+                       for p in probabilities.values())):
+        raise DataError("REVIEW_METRICS")
+    if "windows" in row:
+        windows = row["windows"]
+        if (not isinstance(windows, list) or len(windows) > plan["folds"]
+                or not all(number(w) for w in windows) or row["wins"] != sum(w > 0 for w in windows)):
+            raise DataError("REVIEW_METRICS")
+
+
 def candidates(summary):
+    plan = protocol()
     expected = {(symbol, family, period, core) for symbol, family, period, core in grid(FIXED)}
     rows = summary["rows"]
     if len(rows) != len(expected):
@@ -22,11 +48,13 @@ def candidates(summary):
     passing = []
     for row in rows:
         key = (row["symbol"], row["family"], row["period"], row["core"])
-        if key not in expected or row["id"] != f"{key[0][:3]}-{key[1]}-{key[2]}":
+        if (type(row["period"]) is not int or type(row["core"]) is not bool
+                or key not in expected or row["id"] != f"{key[0][:3]}-{key[1]}-{key[2]}"):
             raise DataError("REVIEW_GRID")
         expected.remove(key)
+        check_metrics(row, plan)
         status, reasons = classify(row)
-        if status != row["status"] or reasons != row["reasons"]:
+        if status == "INVALID" or status != row["status"] or reasons != row["reasons"]:
             raise DataError("REVIEW_CLASSIFICATION")
         if status == "REVIEW":
             passing.append(row)
@@ -39,13 +67,14 @@ def prepare(root, search_id, comparison_id):
     summary = json.loads(verified(folder / "summary.json", search_id))
     compared = root / "reports" / "comparison" / require_id(comparison_id)
     engines = json.loads(verified(compared / "comparison.json", comparison_id))
-    if (summary["spec"] != FIXED or summary["protocol"] != PLAN_SHA
+    if (encode(summary["spec"]) != encode(FIXED) or summary["protocol"] != PLAN_SHA
             or plan["holdout_enabled"] is not False):
         raise DataError("REVIEW_PROTOCOL")
     version = require_id(summary["dataset"])
     if engines["mode"] != "validation" or engines["dataset"] != version:
         raise DataError("REVIEW_DATASET")
-    if engines["status"] != "MATCH" or engines["differences"] != 0:
+    if (engines["status"] != "MATCH" or type(engines["differences"]) is not int
+            or engines["differences"] != 0):
         raise DataError("REVIEW_BLOCKED")
 
     # Bind both calculations to this exact series, build and set of on-disk files.

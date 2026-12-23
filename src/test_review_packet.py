@@ -80,6 +80,19 @@ class PacketTests(unittest.TestCase):
         self.lean.assert_not_called()
         self.assertFalse((self.root / "reports" / "review").exists())
 
+    def test_wrong_numeric_types_fail_before_any_replay(self):
+        for field in ("min", "max", "step"):
+            altered = dict(FIXED, **{field: float(FIXED[field])})
+            with self.subTest(field=field), patch.dict(self.summary, spec=altered), \
+                    self.assertRaisesRegex(DataError, "REVIEW_PROTOCOL"):
+                self.run_packet()
+        for value in (False, 0.0):
+            with self.subTest(value=value), patch.dict(self.engines, differences=value), \
+                    self.assertRaisesRegex(DataError, "REVIEW_BLOCKED"):
+                self.run_packet()
+        self.search.assert_not_called()
+        self.lean.assert_not_called()
+
     def test_incomplete_or_relabelled_grid_rejected(self):
         self.summary["rows"][0]["status"] = "REVIEW"
         with self.assertRaisesRegex(DataError, "REVIEW_CLASSIFICATION"):

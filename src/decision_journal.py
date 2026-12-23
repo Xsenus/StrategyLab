@@ -57,7 +57,8 @@ def refusal(root, packet_id, scope):
     comparison = require_id(packet["comparison"])
     replay = require_id(packet["lean"])
     summary = metadata(root / "search" / search_id / "summary.json", search_id)
-    if (summary["protocol"] != PLAN_SHA or summary["spec"] != FIXED
+    # Numeric equality alone would allow 20.0 in place of a fixed integer.
+    if (summary["protocol"] != PLAN_SHA or encode(summary["spec"]) != encode(FIXED)
             or summary["dataset"] != version or summary["first"] != plan["first_test"]
             or summary["last"] != str(VALIDATION_END - DAY) or candidates(summary)):
         raise DataError("DECISION_SELECTION")
@@ -70,7 +71,7 @@ def refusal(root, packet_id, scope):
             or check["dataset"] != version or check["replay"] != replay
             or any(type(check[k]) is not int for k in ("differences", "scenarios", "bars"))
             or check["differences"] != 0 or check["scenarios"] != len(expected)
-            or check["bars"] != days * len(expected) or check["cases"] != expected):
+            or check["bars"] != days * len(expected) or encode(check["cases"]) != encode(expected)):
         raise DataError("DECISION_COMPARISON")
     rejected = [dict(id=r["id"], status=r["status"], reasons=r["reasons"])
                 for r in summary["rows"] if r["core"]]
@@ -144,21 +145,52 @@ def history(root):
         return [unpack(r) for r in db.execute("SELECT protocol,body,digest FROM refusal ORDER BY rowid")]
 
 
-def main():
+def verify(root, packet_id, scope, receipt):
+    """Reconstruct the refusal without opening the journal for writing."""
+    require_id(receipt)
+    require_id(packet_id)
+    entries = history(root)
+    if not entries:
+        raise DataError("DECISION_MISSING")
+    if len(entries) != 1:
+        raise DataError("DECISION_CORRUPT")
+    saved = entries[0]
+    if saved["receipt"] != receipt:
+        raise DataError("DECISION_RECEIPT")
+    if saved["packet"] != packet_id or saved["scope"] != scope:
+        raise DataError("DECISION_CONFLICT")
+    # Only the original timestamp is not derivable from the three reports.
+    # It is covered by the independently retained receipt.
+    expected = refusal(root, packet_id, scope)
+    body = encode(dict(expected, recorded_utc=saved["recorded_utc"]))
+    if sha(body) != receipt:
+        raise DataError("DECISION_REPLAY")
+    return dict(status="VERIFIED", checked_rules=len(expected["rejected"]), **saved)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
-    save = actions.add_parser("record")
-    save.add_argument("--packet", required=True)
-    save.add_argument("--scope", choices=("demo", "research"), required=True)
+    for action in ("record", "verify"):
+        command = actions.add_parser(action)
+        command.add_argument("--packet", required=True)
+        command.add_argument("--scope", choices=("demo", "research"), required=True)
+        if action == "verify":
+            command.add_argument("--receipt", required=True, help="Independently retained receipt SHA-256")
     actions.add_parser("history")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        result = (record(args.root, args.packet, args.scope)
-                  if args.action == "record" else history(args.root))
+        if args.action == "verify":
+            result = verify(args.root, args.packet, args.scope, args.receipt)
+        elif args.action == "record":
+            result = record(args.root, args.packet, args.scope)
+        else:
+            result = history(args.root)
     except DataError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
-    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError,
+            RecursionError):
         print('{"error":"DECISION_INVALID"}', file=sys.stderr)
     else:
         print(json.dumps(result))
