@@ -12,23 +12,26 @@ ORIGIN = "http://127.0.0.1:5189"
 JOB = dict(mode="explore", symbol="BTC", family="sma", min=10, max=60, step=5)
 
 
-def call(path="state", data=None, expected=200, origin=ORIGIN):
+def call(path="state", data=None, expected=200, origin=ORIGIN, *, key=None, error=None):
     conn = HTTPConnection("127.0.0.1", 5189, timeout=5)
     try:
         conn.request(
             "GET" if data is None else "POST",
-            "/api/" + path,
-            body=json.dumps(data) if data is not None else None,
+            path if path.startswith("/") else "/api/" + path,
+            body=data if isinstance(data, bytes) else json.dumps(data) if data is not None else None,
             headers={
                 "Origin": origin,
                 "X-StrategyLab": "1",
                 "Content-Type": "application/json",
+                **({"Idempotency-Key": key} if key is not None else {}),
             },
         )
         response = conn.getresponse()
         payload = response.read()
         if response.status != expected:
             raise AssertionError((path, response.status, expected))
+        if error is not None and json.loads(payload).get("error") != error:
+            raise AssertionError((path, "unexpected error response"))
         return json.loads(payload) if payload and response.status == 200 else None
     finally:
         conn.close()

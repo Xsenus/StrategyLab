@@ -74,6 +74,10 @@ record Study(Spec Passport, string Dataset, int Budget)
 
 static class StudyApi
 {
+    // Same pin as src/search.py. The route probe checks both against the exact
+    // bytes of protocol/search-v1.json, independently of any report metadata.
+    const string ProtocolSha256 = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49";
+
     static IResult Error(int status, string error) => Results.Json(new { error }, statusCode: status);
 
     static async Task<IResult> Create(HttpRequest request, Storage storage)
@@ -147,7 +151,7 @@ static class StudyApi
         if (summary.GetProperty("dataset").GetString() != run.Dataset ||
             spec == null || summary.GetProperty("spec").Deserialize<Spec>(Study.Format) != spec ||
             !Storage.IsDigest(run.Fingerprint) || summary.GetProperty("fingerprint").GetString() != run.Fingerprint ||
-            !Storage.IsDigest(summary.GetProperty("protocol").GetString()) ||
+            summary.GetProperty("protocol").GetString() != ProtocolSha256 ||
             (spec.Mode == "validation") != hasBootstrap ||
             (spec.Mode == "research" ? run.Variants is not (3 or 6) : !spec.Valid() || spec.VariantCount() != run.Variants) ||
             summary.GetProperty("rows").GetArrayLength() != run.Variants)
