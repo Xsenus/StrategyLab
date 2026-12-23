@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import uuid
@@ -55,12 +56,19 @@ def queue(action):
 
 
 def finish(key):
+    # Idempotency can return a run older than the console's last 100 jobs.
+    path = f"/runs/{uuid.UUID(key)}"
     for _ in range(100):
-        rows = [row for row in call()["jobs"] if row["id"] == key]
-        assert len(rows) == 1
-        if rows[0]["state"] not in ("queued", "running"):
-            assert rows[0]["state"] == "completed", rows[0]["error"]
-            return rows[0]["digest"]
+        row = call(path)
+        if row.get("id") != key:
+            raise AssertionError("Unexpected run ID")
+        if row["state"] not in ("queued", "running"):
+            if row["state"] != "completed":
+                raise AssertionError((row["state"], row.get("error")))
+            digest = row.get("digest")
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                raise AssertionError("Invalid run digest")
+            return digest
         time.sleep(0.2)
     raise AssertionError("timeout")
 
