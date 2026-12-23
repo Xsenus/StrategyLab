@@ -139,8 +139,72 @@ def propose(options, training, seed, budget):
                     self.assertEqual(str(raised.exception.__cause__), "AUDIT_MODEL_PIPE")
             self.check_clean(0)
 
+    def test_timeout_keeps_operation_and_buffer_until_terminal_status(self):
+        import threading
+        import time
+        import _winapi as win
+
+        class Pending:
+            event = 42
+
+            def cancel(self):
+                log.append("cancel")
+                if outcome == "race":
+                    raise OSError("Cancellation raced with completion")
+
+            def GetOverlappedResult(self, wait):
+                log.append(("collect", wait))
+                collecting.set()
+                if not complete.wait(3):
+                    log.append("caller blocked")
+                if outcome == "disconnect":
+                    raise BrokenPipeError()
+                if outcome == "incomplete" and len(log) == 2:
+                    return 0, 996
+                return (0, win.ERROR_OPERATION_ABORTED) if outcome == "abort" else (1, 0)
+
+        class Fake:
+            def __getattr__(self, key):
+                return getattr(win, key)
+
+            def CreateFile(self, *args):
+                return 99
+
+            def ReadFile(self, handle, data, overlapped):
+                return op, win.ERROR_IO_PENDING
+
+            WriteFile = ReadFile
+
+            def WaitForSingleObject(self, event, millis):
+                return win.WAIT_TIMEOUT
+
+            def CloseHandle(self, handle):
+                log.append(("close", handle))
+                closed.set()
+
+        for data in (1, b"\x02"):
+            for outcome in ("abort", "race", "late", "disconnect", "incomplete"):
+                with self.subTest(data=data, outcome=outcome), patch.object(model, "win", Fake()):
+                    collecting, complete, closed = (threading.Event() for _ in range(3))
+                    log, op = [], Pending()
+                    deadline = time.monotonic() + 1
+                    try:
+                        with self.assertRaisesRegex(TimeoutError, "phase"):
+                            with model._connect("StrategyLab.Model." + "a" * 32, deadline) as pipe:
+                                model._transfer(pipe, data, deadline, "phase")
+                        self.assertTrue(collecting.wait(1))
+                        self.assertFalse(closed.is_set())
+                        self.assertEqual(pipe.pending, (op, data))
+                    finally:
+                        complete.set()
+                        self.assertTrue(closed.wait(2))
+                    count = 2 if outcome == "incomplete" else 1
+                    self.assertEqual(log, ["cancel"] + [("collect", True)] * count + [("close", 99)])
+                    self.assertIsNone(pipe.pending)
+
     def test_silent_offer_partial_offer_and_missing_cleanup_ack(self):
         import _winapi as win
+        import threading
         from concurrent.futures import ThreadPoolExecutor
         import uuid
 
@@ -148,6 +212,36 @@ def propose(options, training, seed, budget):
         root.mkdir()
         profile = "StrategyLab." + uuid.uuid4().hex
         line = json.dumps([profile, str(root)]).encode() + b"\n"
+
+        class Client:
+            def __getattr__(self, key):
+                return getattr(win, key)
+
+            def ReadFile(self, *args, **kwargs):
+                operation, error = win.ReadFile(*args, **kwargs)
+
+                class Observed:
+                    def __getattr__(self, key):
+                        return getattr(operation, key)
+
+                    def cancel(self):
+                        log.append("cancel")
+                        operation.cancel()
+
+                    def GetOverlappedResult(self, wait):
+                        result = operation.GetOverlappedResult(wait)
+                        if wait:
+                            log.append(result[1])
+                        return result
+
+                return Observed(), error
+
+            def CloseHandle(self, handle):
+                win.CloseHandle(handle)
+                log.append("closed")
+                closed.set()
+
+        self.enterContext(patch.object(model, "win", Client()))
 
         def attempt():
             with model._workspace() as pair:
@@ -166,6 +260,7 @@ def propose(options, training, seed, budget):
             self.assertEqual(op.GetOverlappedResult(False), (len(data), 0))
 
         for mode in ("silent", "partial", "ack", "ok"):
+            log, closed = [], threading.Event()
             name = "StrategyLab.Model." + uuid.uuid4().hex
             with self.subTest(mode=mode), patch.dict(os.environ, {"STRATEGYLAB_MODEL_PIPE": name}), \
                     patch.object(model, "OFFER_SECONDS", .5), patch.object(model, "ACK_SECONDS", .5), \
@@ -192,6 +287,9 @@ def propose(options, training, seed, budget):
                         with self.assertRaisesRegex(TimeoutError, phase):
                             future.result(timeout=2)
                         self.assertTrue(future.done())
+                    self.assertTrue(closed.wait(2))
+                    expected = [] if mode == "ok" else ["cancel", win.ERROR_OPERATION_ABORTED]
+                    self.assertEqual(log, expected + ["closed"])
                 finally:
                     win.CloseHandle(pipe)
         # A missing ACK rejects the result. It says nothing about host cleanup.

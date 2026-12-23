@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -302,6 +303,41 @@ def _remaining(deadline, phase):
     return seconds
 
 
+# CPython 3.11 exposes ERROR_IO_PENDING but not ERROR_IO_INCOMPLETE.
+IO_INCOMPLETE = 996
+
+
+class _ControlPipe:
+    """Keep the Windows handle, operation and buffer alive through cancellation."""
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.pending = None
+        self.retired = threading.Event()
+
+    def release(self):
+        self.retired.wait()
+        if self.pending is not None:
+            op, data = self.pending
+            try:
+                op.cancel()
+            except OSError:
+                # The operation may have finished during cancellation. Still
+                # collect its terminal status before releasing either object.
+                pass
+            while True:
+                try:
+                    _, status = op.GetOverlappedResult(True)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != IO_INCOMPLETE:
+                        break
+                else:
+                    if status != IO_INCOMPLETE:
+                        break
+            self.pending = None
+        win.CloseHandle(self.handle)
+
+
 @contextmanager
 def _connect(name, deadline):
     if not re.fullmatch(r"StrategyLab\.Model\.[a-f0-9]{32}", name):
@@ -316,27 +352,35 @@ def _connect(name, deadline):
             if exc.winerror != win.ERROR_PIPE_BUSY:
                 raise
             time.sleep(min(.025, _remaining(deadline, "AUDIT_MODEL_OFFER")))
+    # Start the owner before issuing any I/O. It cannot be abandoned by
+    # interpreter shutdown and never passes a late result back to the caller.
     try:
-        yield handle
-    finally:
+        pipe = _ControlPipe(handle)
+        owner = threading.Thread(target=pipe.release, daemon=False)
+        owner.start()
+    except BaseException:
         win.CloseHandle(handle)
+        raise
+    try:
+        yield pipe
+    finally:
+        pipe.retired.set()
 
 
-def _transfer(handle, data, deadline, phase):
+def _transfer(pipe, data, deadline, phase):
     # One monotonic deadline covers the signal and every fragment of its reply.
     _remaining(deadline, phase)
     reading = isinstance(data, int)
     call = win.ReadFile if reading else win.WriteFile
-    op, error = call(handle, data, overlapped=True)
+    op, error = call(pipe.handle, data, overlapped=True)
     if error == win.ERROR_IO_PENDING:
-        try:
-            millis = max(1, int(1000 * _remaining(deadline, phase)))
-            if win.WaitForSingleObject(op.event, millis) != win.WAIT_OBJECT_0:
-                raise TimeoutError(phase)
-        except BaseException:
-            op.cancel()
-            raise
+        pipe.pending = (op, data)
+        millis = max(1, int(1000 * _remaining(deadline, phase)))
+        if win.WaitForSingleObject(op.event, millis) != win.WAIT_OBJECT_0:
+            raise TimeoutError(phase)
     size, error = op.GetOverlappedResult(False)
+    if error != IO_INCOMPLETE:
+        pipe.pending = None
     _remaining(deadline, phase)
     if error or not size or (not reading and size != len(data)):
         raise OSError(phase)
@@ -344,12 +388,12 @@ def _transfer(handle, data, deadline, phase):
         return op.getbuffer()
 
 
-def _offer(handle, deadline):
+def _offer(pipe, deadline):
     phase = "AUDIT_MODEL_OFFER"
-    _transfer(handle, b"\x01", deadline, phase)
+    _transfer(pipe, b"\x01", deadline, phase)
     line = bytearray()
     while len(line) < 4096:
-        line.extend(_transfer(handle, 4096 - len(line), deadline, phase))
+        line.extend(_transfer(pipe, 4096 - len(line), deadline, phase))
         if b"\n" in line:
             if line.find(b"\n") != len(line) - 1:
                 raise ValueError(phase)
