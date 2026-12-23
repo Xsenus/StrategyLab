@@ -210,6 +210,46 @@ class AttemptLedgerTests(unittest.TestCase):
             with self.subTest(items=items), self.assertRaises(vision.DataError):
                 ledger.declarations(vision.encode(items), {j["id"] for j in self.jobs})
 
+    def test_previous_registry_allows_growth_and_reordering_without_changing_ledger(self):
+        previous = vision.encode(dict(schema=1, jobs=self.jobs[:2][::-1], results=self.results[::-1]))
+        archive = self.root / "current.registry.local.json"
+        baseline = self.root / "earlier.registry.local.json"
+        archive.write_bytes(self.archive)
+        baseline.write_bytes(previous)
+        args = self.root, archive, vision.sha(self.archive)
+        plain = ledger.export(*args)
+        receipt = ledger.export(*args, previous=baseline, previous_digest=vision.sha(previous))
+        self.assertEqual(receipt.pop("checkedPreviousRegistry"), vision.sha(previous))
+        self.assertEqual(plain, receipt)
+        with patch.object(ledger, "publish", side_effect=AssertionError):
+            for options in (dict(previous=baseline), dict(previous_digest=vision.sha(previous))):
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_PREVIOUS_HASH"):
+                    ledger.export(*args, **options)
+            baseline.write_bytes(self.archive)
+            with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+                ledger.export(*args, previous=baseline, previous_digest=vision.sha(previous))
+
+    def test_previous_registry_detects_truncation_and_replacement_before_publication(self):
+        baseline = self.root / "pinned.registry.local.json"
+        baseline.write_bytes(self.archive)
+        current = self.root / "edited.registry.local.json"
+        cases = [
+            (self.jobs[:1], self.results[:1]),  # last night and its report disappeared
+            (self.jobs[:-1], self.results),  # failed without any result
+            (self.jobs[:2] + self.jobs[3:], self.results),  # reused result still present
+            ([*self.jobs[:-1], dict(self.jobs[-1], error="OTHER")], self.results),
+            ([dict(self.jobs[0], attempts=2), *self.jobs[1:]], self.results),
+            (self.jobs, [self.results[0], dict(self.results[1], created_at="2026-12-22T02:03:00+07:00")]),
+        ]
+        for i, (jobs, results) in enumerate(cases):
+            data = vision.encode(dict(schema=1, jobs=jobs, results=results))
+            current.write_bytes(data)
+            with self.subTest(case=i), patch.object(ledger, "publish", side_effect=AssertionError):
+                ledger.build(self.root, data)  # internally consistent in isolation
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_REGISTRY_CHANGED"):
+                    ledger.export(self.root, current, vision.sha(data),
+                                  previous=baseline, previous_digest=vision.sha(self.archive))
+
     def test_pinned_input_files_and_repeat(self):
         archive = self.root / "test.registry.local.json"
         archive.write_bytes(self.archive)
