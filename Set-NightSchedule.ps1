@@ -4,10 +4,10 @@ $ErrorActionPreference = 'Stop'
 $name = 'StrategyLab-Nightly'
 $script = Join-Path $PSScriptRoot 'Start-Lab.ps1'
 $path = Join-Path $PSScriptRoot 'nightly.local.json'
+$exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 if ($Action -in 'Enable','CheckLauncher') {
     # Test the interpreter used by the task, even when called from PowerShell 7.
     # The probe returns before loading credentials, launching dotnet or touching the registry.
-    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Get-Command -Name $script -CommandType ExternalScript).Parameters.ContainsKey('CheckLauncher')) {
         throw 'Launcher probe missing. Check the installed version.'
     }
@@ -24,10 +24,21 @@ if ($Action -in 'Enable','CheckLauncher') {
         return
     }
 }
-$task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
-if ($task -and ($task.Actions.Count -ne 1 -or -not $task.Actions[0].Arguments.Contains('"' + $script + '" -Nightly'))) {
-    throw 'The task name belongs to another command. No changes made.'
+. (Join-Path $PSScriptRoot 'checks/night_contract.ps1')
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+function Get-LabNightTask {
+    # A scheduler query error is not evidence that the task is absent.
+    $current = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -EQ $name
+    if (!$current) { return }
+    if (!(Test-LabNightTask $current $PSScriptRoot $exe $identity.Name $identity.User.Value -AllowDisabled -ForDisable:($Action -eq 'Disable'))) {
+        throw 'TASK_MISMATCH. Check the command, account, daily trigger and task settings in Task Scheduler.'
+    }
+    if ($Action -ne 'Disable' -and (Get-TimeZone).Id -ne 'N. Central Asia Standard Time') {
+        throw 'Expected Asia/Novosibirsk.'
+    }
+    return $current
 }
+$task = Get-LabNightTask
 if ($Action -eq 'Enable') {
     if ((Get-TimeZone).Id -ne 'N. Central Asia Standard Time') {throw 'Expected Asia/Novosibirsk.'}
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'strategylab_dev.dpapi'))) {throw 'Missing DPAPI credentials.'}
@@ -36,12 +47,9 @@ if ($Action -eq 'Enable') {
         $argsList = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $script + '" -Nightly'
         $run = New-ScheduledTaskAction -Execute $exe -Argument $argsList -WorkingDirectory $PSScriptRoot
         $trigger = New-ScheduledTaskTrigger -Daily -At '02:00'
-        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 40) -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 15)
         Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $run -Trigger $trigger -Settings $settings -Principal $principal -Description 'StrategyLab local development research and daily report' | Out-Null
-    } elseif ($task.Actions[0].Execute -ne $exe) {
-        throw 'Unexpected task interpreter. No changes made.'
     } elseif ($task.State -eq 'Disabled') {
         Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null
     }
@@ -49,10 +57,11 @@ if ($Action -eq 'Enable') {
 if ($Action -eq 'Disable' -and $task) {
     Disable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null
 }
-$task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+$task = Get-LabNightTask
 if ($task -and $task.State -ne 'Disabled') {
+    if ($Action -eq 'Disable') {throw 'Schedule still enabled.'}
     $info = Get-ScheduledTaskInfo -TaskName $name -TaskPath '\'
-    if ($Action -ne 'Status') {
+    if ($Action -eq 'Enable') {
         [IO.File]::WriteAllText($path,'{"time":"02:00","zone":"Asia/Novosibirsk"}')
     }
     $info | Select-Object TaskName, LastRunTime, LastTaskResult, NextRunTime
