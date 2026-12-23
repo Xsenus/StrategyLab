@@ -22,31 +22,28 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             """, database, database + "_app");
         if (await cmd.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Unexpected registry");
     }
-    public async Task<List<object>> List()
+    public Task<List<RunInfo>> List() => ReadJobs(null);
+    public async Task<RunInfo?> Find(Guid id) => (await ReadJobs(id)).SingleOrDefault();
+
+    async Task<List<RunInfo>> ReadJobs(Guid? id)
     {
-        await using var cmd = Query("""
+        const string fields = """
             select j.id,j.state,j.spec::text,j.created_at,j.updated_at,j.progress,j.attempts,
-                   j.error,j.dataset,r.variants,r.digest
+                   j.error,j.dataset,r.variants,r.digest,r.fingerprint
             from search_job j left join search_result r using (fingerprint)
-            order by j.created_at desc limit 100
-            """);
+            """;
+        await using var cmd = id.HasValue
+            ? Query(fields + " where j.id=$1", id.Value)
+            : Query(fields + " order by j.created_at desc limit 100");
         await using var reader = await cmd.ExecuteReaderAsync();
-        var rows = new List<object>();
+        var rows = new List<RunInfo>();
         while (await reader.ReadAsync())
-            rows.Add(new
-            {
-                id = reader.GetGuid(0),
-                state = reader.GetString(1),
-                spec = JsonSerializer.Deserialize<JsonElement>(reader.GetString(2)),
-                created = reader.GetDateTime(3),
-                updated = reader.GetDateTime(4),
-                progress = reader.GetInt32(5),
-                attempts = reader.GetInt32(6),
-                error = reader.IsDBNull(7) ? null : reader.GetString(7),
-                dataset = reader.GetString(8),
-                variants = reader.IsDBNull(9) ? 0 : reader.GetInt32(9),
-                digest = reader.IsDBNull(10) ? null : reader.GetString(10)
-            });
+            rows.Add(new RunInfo(reader.GetGuid(0), reader.GetString(1),
+                JsonSerializer.Deserialize<JsonElement>(reader.GetString(2)),
+                reader.GetDateTime(3), reader.GetDateTime(4), reader.GetInt32(5), reader.GetInt32(6),
+                reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8),
+                reader.IsDBNull(9) ? 0 : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         return rows;
     }
     public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null)

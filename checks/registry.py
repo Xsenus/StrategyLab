@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import uuid
@@ -12,23 +13,26 @@ ORIGIN = "http://127.0.0.1:5189"
 JOB = dict(mode="explore", symbol="BTC", family="sma", min=10, max=60, step=5)
 
 
-def call(path="state", data=None, expected=200, origin=ORIGIN):
+def call(path="state", data=None, expected=200, origin=ORIGIN, *, key=None, error=None):
     conn = HTTPConnection("127.0.0.1", 5189, timeout=5)
     try:
         conn.request(
             "GET" if data is None else "POST",
-            "/api/" + path,
-            body=json.dumps(data) if data is not None else None,
+            path if path.startswith("/") else "/api/" + path,
+            body=data if isinstance(data, bytes) else json.dumps(data) if data is not None else None,
             headers={
                 "Origin": origin,
                 "X-StrategyLab": "1",
                 "Content-Type": "application/json",
+                **({"Idempotency-Key": key} if key is not None else {}),
             },
         )
         response = conn.getresponse()
         payload = response.read()
         if response.status != expected:
             raise AssertionError((path, response.status, expected))
+        if error is not None and json.loads(payload).get("error") != error:
+            raise AssertionError((path, "unexpected error response"))
         return json.loads(payload) if payload and response.status == 200 else None
     finally:
         conn.close()
@@ -52,12 +56,19 @@ def queue(action):
 
 
 def finish(key):
+    # Idempotency can return a run older than the console's last 100 jobs.
+    path = f"/runs/{uuid.UUID(key)}"
     for _ in range(100):
-        rows = [row for row in call()["jobs"] if row["id"] == key]
-        assert len(rows) == 1
-        if rows[0]["state"] not in ("queued", "running"):
-            assert rows[0]["state"] == "completed", rows[0]["error"]
-            return rows[0]["digest"]
+        row = call(path)
+        if row.get("id") != key:
+            raise AssertionError("Unexpected run ID")
+        if row["state"] not in ("queued", "running"):
+            if row["state"] != "completed":
+                raise AssertionError((row["state"], row.get("error")))
+            digest = row.get("digest")
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                raise AssertionError("Invalid run digest")
+            return digest
         time.sleep(0.2)
     raise AssertionError("timeout")
 
