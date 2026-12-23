@@ -34,12 +34,15 @@ function overview() {
   text("change", (pct > 0 ? "+" : "") + money.format(pct) + " % за период");
   byId("change").className = pct < 0 ? "negative" : "positive";
   const ok = report.status === "MATCH";
-  text("verdict", ok ? "Расчёты совпали" : "Есть расхождения");
-  byId("verdict").className = ok ? "positive" : "negative";
-  text("comparison", ok ? "Журнал и теневой расчёт сверены по дням." :
-    "Первое отличие за " + day(report.first_error) + ". Выберите фильтр «Расхождения».");
+  const scope = "Сверены дни по " + day(report.last_day) + ". Конец периода — " + day(spec.last) + ".";
+  text("verdict", !ok ? "Есть расхождения" : report.complete ? "Расчёты совпали" : "Частичная сверка");
+  byId("verdict").className = !ok ? "negative" : report.complete ? "positive" : "";
+  const result = ok ? (report.complete ? "Сверены все дни по " + day(report.last_day) + "." :
+    "На этом участке различий нет.") : "Первое отличие за " + day(report.first_error) +
+    ". Выберите фильтр «Расхождения».";
+  text("comparison", (report.complete ? "" : scope + " ") + result);
   fields("metrics", [
-    ["Дней проверено", report.days], ["Расхождения", report.differences],
+    ["Дней проверено", report.days + " из " + report.planned_days], ["Расхождения", report.differences],
     ["Условные сделки", report.fills], ["Пропуски исполнения", report.blocked],
     ["Затраты, USDT", money.format(report.costs)], ["Макс. просадка", money.format(report.max_drawdown_pct) + " %"],
   ]);
@@ -75,9 +78,10 @@ byId("close").onclick = () => dialog.close();
 dialog.onclose = () => opener?.focus();
 byId("passport").onclick = e => openDetails("Паспорт расчёта", [
   ["Режим", "DEMO · Ускоренный повтор"],
-  ["Состояние", report.paused ? "Пауза" : last.day === spec.last ? "Завершён" : "Частичный повтор"],
+  ["Состояние", report.paused ? "Пауза" : report.complete ? "Завершён" : "Частичный повтор"],
   ["Инструмент", spec.symbol], ["Правило", rule], ["Данные", source],
-  ["Окно UTC", day(first.day) + " – " + day(last.day)],
+  ["Окно UTC", day(spec.first) + " – " + day(spec.last)],
+  ["Последний день сверки", day(report.last_day)],
   ["Старт, USDT", money.format(spec.initial)], ["Затраты на сторону", spec.bps + " б.п."],
   ["Снимок", spec.dataset], ["Портфель", report.stream], ["Журнал", report.head],
 ], e.currentTarget);

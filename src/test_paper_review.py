@@ -26,6 +26,9 @@ class ReviewTests(unittest.TestCase):
         part.apply("replay", SCORE + 364 * DAY)
         prefix = review(part)
         self.assertEqual(prefix["status"], "MATCH")
+        self.assertFalse(prefix["complete"])
+        self.assertEqual((prefix["last_day"], prefix["days"], prefix["planned_days"]),
+                         ("2019-12-31", 365, 731))
         part.db.close()
         resumed = self.journal("partial")
         resumed.apply("replay")
@@ -38,6 +41,8 @@ class ReviewTests(unittest.TestCase):
         rows = json.loads(raw)["rows"]
         self.assertEqual(rows[:365], prefix["rows"])
         self.assertEqual(summary["days"], 731)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["last_day"], summary["spec"]["last"])
         self.assertEqual(summary["differences"], 0)
         self.assertTrue(all(r["lag_days"] == 1 for r in rows))
         self.assertEqual(summary["spec"]["playback"], "accelerated")
@@ -51,6 +56,8 @@ class ReviewTests(unittest.TestCase):
         journal.rows[1].update(equity="500", signal_day=str(SCORE - DAY))
         report = review(journal)
         self.assertEqual(report["status"], "DIVERGED")
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["last_day"], "2019-01-02")
         self.assertEqual(report["first_error"], str(SCORE))
         self.assertEqual(report["differences"], 2)
         self.assertEqual(report["rows"][0]["mismatches"], ["cost"])
