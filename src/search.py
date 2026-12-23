@@ -228,7 +228,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
     ]
     if night:
         from research import (
-            TEST, TRAIN_END, checked_replay, plan_night, review, compare_arms, leakage_note,
+            TEST, TRAIN_END, checked_replay, plan_night, review, compare_arms, leakage_note, queued_model,
         )
         from night_verifier import check_before_publish, freeze
 
@@ -241,6 +241,8 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
         sources.extend(["research", "verify_research", "idea_catalog", "night_verifier"])
         if study["model"]:
             sources.append("agents_lab")
+            if queued_model():
+                sources.extend(["model_windows", "worker_windows"])
     first = (begin - START).days
     windows = folds() if validation else []
     spec_hash = sha(
