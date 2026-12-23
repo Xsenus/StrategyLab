@@ -78,10 +78,20 @@ class RegistryRollback(unittest.TestCase):
         for name in ("Contracts", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
-        # Capture the actual linked source. Trigger it only once the selected SQL call is pending.
+        # Instrument the temporary copy only. Keep the actual process, pipes,
+        # file sharing, cancellation tokens and SQL calls in the path under test.
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
-        (cls.work / "Runner.cs").write_text(
-            "using CancellationTokenSource = CaptureDeadline;\n" + runner, encoding="utf-8")
+        runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
+                                "CaptureDeadline.CreateLinkedTokenSource(stop)")
+        runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
+        runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
+        runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
+        (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
+        contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
+        contracts = contracts.replace("ready = true;", "await Probe.Snapshot(cancellation); ready = true;")
+        contracts = contracts.replace("foreach (var file in inputs) file.Dispose();",
+                                      "foreach (var file in inputs) file.Dispose(); Probe.Closed.TrySetResult();")
+        (cls.work / "Contracts.cs").write_text(contracts, encoding="utf-8")
         shutil.copyfile(Path(__file__).with_name("registry_rollback.cs"), cls.work / "Program.cs")
         (cls.work / "src").mkdir()
         shutil.copyfile(ROOT / "src/worker_windows.py", cls.work / "src/worker_windows.py")
@@ -116,7 +126,25 @@ class RegistryRollback(unittest.TestCase):
                              cwd=self.work, capture_output=True, text=True, timeout=25)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
-        self.assertEqual(started.exists(), not expected.startswith("failed "))
+        if stage not in ("lease", "exit"):
+            self.assertEqual(started.exists(), not expected.startswith("failed "))
+
+    def test_long_snapshot_renews_until_ready(self):
+        self.check_attempt("lease", "renew", "completed True True")
+
+    def test_lease_loss_cancels_read_and_releases_late_success(self):
+        for cause in ("lost", "late"):
+            with self.subTest(cause=cause):
+                self.check_attempt("lease", cause, "running False False")
+
+    def test_lease_checked_before_launch_and_before_send(self):
+        self.check_attempt("lease", "start", "running False False")
+        self.check_attempt("lease", "send", "running True False")
+
+    def test_shutdown_keeps_files_until_exit_or_independent_timeout(self):
+        for cause in ("delayed", "timeout"):
+            with self.subTest(cause=cause):
+                self.check_attempt("exit", cause, "running True False")
 
     def test_worker_reads_both_pinned_profiles_and_releases_all_files(self):
         for mode in ("explore", "validation"):

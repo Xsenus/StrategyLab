@@ -1,5 +1,6 @@
 // Only compiled by test_registry_rollback.py. No driver, sockets or database.
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
@@ -26,7 +27,36 @@ void CheckReleased()
 using var writer = cause == "busy"
     ? File.Open(File.ReadAllLines("inputs.txt").Last(), FileMode.Open, FileAccess.Write, FileShare.ReadWrite)
     : null;
+Probe.Stage = stage;
+Probe.Cause = cause;
+Probe.Stop = host.Cancel;
 var execution = runner.Execute(job, host.Token);
+if (stage == "lease" || stage == "exit")
+{
+    bool stopped = false;
+    try { await execution.WaitAsync(TimeSpan.FromSeconds(12)); }
+    catch (OperationCanceledException) when (host.IsCancellationRequested) { stopped = true; }
+    if (cause == "late") Probe.Resume.SetResult();
+    await Probe.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    CheckReleased();
+    if (stage == "exit")
+    {
+        if (!stopped || !Probe.Waited || Probe.Sent || Probe.TimedOut != (cause == "timeout") ||
+            pool.Lease != job.Lease || pool.Failures != 0 || pool.Inserts != 0)
+            throw new Exception("Invalid worker shutdown");
+    }
+    else if (cause == "renew")
+    {
+        if (Probe.Renewals < 2 || pool.State != "completed" || pool.Results != 1)
+            throw new Exception("Missing renewal or publication");
+    }
+    else if (pool.Lease != Probe.Successor || pool.Failures != 0 || pool.Inserts != 0 ||
+             Probe.Started != (cause == "send") || Probe.Sent ||
+             (cause is "lost" or "late" && !Probe.Reading.IsCancellationRequested))
+        throw new Exception("Old attempt retained ownership");
+    Console.WriteLine($"{pool.State} {Probe.Started} {Probe.Sent}");
+    return;
+}
 if (stage == "snapshot")
 {
     await execution.WaitAsync(TimeSpan.FromSeconds(15));
@@ -66,6 +96,68 @@ if (shutdown != (!commit && cause == "shutdown") || pool.Commits != (commit ? 1 
     throw new Exception($"Unexpected terminal state for {stage} / {cause}");
 CheckReleased();
 Console.WriteLine($"{(pool.Commits == 1 ? "commit" : "rollback")} {pool.State} {pool.Error ?? "-"} {pool.Results}");
+
+// Hooks in the disposable test copy. Gate the last read, observe actual
+// launch and dispatch separately, and delay confirmation of the parent exit.
+static class Probe
+{
+    internal static string Stage = "", Cause = "";
+    internal static Action Stop = null!;
+    internal static readonly Guid Successor = Guid.NewGuid();
+    internal static readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static CancellationToken Reading;
+    internal static int Renewals;
+    internal static volatile bool Waiting, Ready, Started, Sent, Waited, TimedOut;
+
+    internal static async Task Snapshot(CancellationToken token)
+    {
+        if (Stage == "lease" && Cause is "renew" or "lost" or "late")
+        {
+            Reading = token;
+            Waiting = true;
+            // "late" emulates a successful open racing cancellation.
+            await Resume.Task.WaitAsync(Cause == "late" ? CancellationToken.None : token);
+            Waiting = false;
+        }
+        Ready = true;
+    }
+
+    internal static bool Renew()
+    {
+        if (Stage == "exit" && Started) Stop();
+        if (Stage != "lease") return true;
+        if (Waiting && ++Renewals == 2)
+        {
+            if (Cause != "renew") return false;
+            Resume.SetResult();
+        }
+        if (Cause == "start" && Ready || Cause == "send" && Started) return false;
+        return true;
+    }
+
+    internal static Process? Start(ProcessStartInfo start)
+    {
+        Started = true;
+        return Process.Start(start);
+    }
+
+    internal static Task<bool> Send(Process worker, string request)
+    {
+        Sent = true;
+        return WorkerPipe.Send(worker, request);
+    }
+
+    internal static async Task Exit(Process worker, CancellationToken token)
+    {
+        await worker.WaitForExitAsync(token);
+        if (Stage != "exit") return;
+        if (!token.CanBeCanceled || token.IsCancellationRequested) throw new Exception("Invalid grace period");
+        try { await Task.Delay(Cause == "timeout" ? Timeout.Infinite : 100, token); }
+        catch (OperationCanceledException) { TimedOut = true; throw; }
+        finally { Waited = !Closed.Task.IsCompleted; }
+    }
+}
 
 static class CaptureDeadline
 {
@@ -167,7 +259,12 @@ namespace Npgsql
             if (transaction == null)
             {
                 pool.CheckLease(Parameters);
-                if (sql.StartsWith("update search_job set progress=")) return 1;
+                if (sql.StartsWith("update search_job set progress="))
+                {
+                    if (Probe.Renew()) return 1;
+                    pool.Lease = Probe.Successor;
+                    return 0;
+                }
                 if (!sql.Contains("state='failed'") || pool.Active) throw new Exception("Unexpected write");
                 pool.Failures++;
                 pool.State = "failed";
