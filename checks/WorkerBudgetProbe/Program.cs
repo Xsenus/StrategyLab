@@ -7,8 +7,8 @@ var argsIn = await Console.In.ReadToEndAsync();
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var start = WorkerProcess.Create(args[1]);
 long bytes = args.Length > 2 ? long.Parse(args[2]) << 20 : WorkerBudget.DefaultBytes;
-await using var profiles = args.Length == 4 && args[3] is "model" or "stop-model" or "check-model" or "check-controls"
-    ? ModelProfiles.Prepare(start) : null;
+await using var profiles = args.Length == 4 && args[3] is "model" or "stop-model" or "check-model" or "check-controls" or "check-grid"
+    ? ModelProfiles.Prepare(start, grid: args[3] == "check-grid") : null;
 using var budget = WorkerBudget.Prepare(start, bytes);
 using var worker = Process.Start(start) ?? throw new IOException();
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(profiles == null ? 60 : 300));
@@ -68,8 +68,8 @@ try
         return 3;
     }
     Console.Error.Write(await stderr);
-    if (worker.ExitCode == 0 && args.Length == 4 && args[3] is "check-model" or "check-controls" &&
-        (profiles == null || !await profiles.ConfirmAsync(args[3] == "check-model", timeout.Token)))
+    if (worker.ExitCode == 0 && args.Length == 4 && args[3] is "check-model" or "check-controls" or "check-grid" &&
+        (profiles == null || !await profiles.ConfirmAsync(args[3] != "check-controls", timeout.Token)))
     {
         Console.Error.WriteLine("AUDIT_FAILED");
         return 4;

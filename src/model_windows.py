@@ -134,22 +134,28 @@ peek = api(kernel, "PeekNamedPipe", w.BOOL, P, P, D, P, P, P)
 WALL_SECONDS = 30
 
 
-def _receive(process, reader):
+def _receive(process, reader, feed=None):
     # Keep one local writer until the parent process exits. Peek before reading
     # so that stalled or excessive output cannot block the timeout or fill a file.
     handle = msvcrt.get_osfhandle(reader.fileno())
-    deadline = time.monotonic() + WALL_SECONDS
+    deadline = time.monotonic() + (WALL_SECONDS if feed is None else 15 * 60)
     reply = bytearray()
+    delay = 10
     while True:
-        state = wait(process, 10)
+        state = wait(process, delay)
         if state not in (0, 258):  # WAIT_OBJECT_0 or WAIT_TIMEOUT
             raise c.WinError(c.get_last_error())
         available = D()
         check(peek(handle, None, 0, None, ref(available), None))
         if available.value:
-            if len(reply) + available.value > MAX_REPLY:
-                raise ValueError("AUDIT_MODEL_REPLY")
-            reply.extend(os.read(reader.fileno(), available.value))
+            if feed is None:
+                if len(reply) + available.value > MAX_REPLY:
+                    raise ValueError("AUDIT_MODEL_REPLY")
+                reply.extend(os.read(reader.fileno(), available.value))
+            else:
+                feed(os.read(reader.fileno(), available.value))
+        # Drain queued blocks promptly. Return to a bounded wait when idle.
+        delay = 0 if available.value else 10
         if state == 0:
             code = D()
             check(exit_code(process, ref(code)))
@@ -160,16 +166,16 @@ def _receive(process, reader):
             raise TimeoutError()
 
 
-def launch(folder, sid, source):
+def launch(folder, sid, source, *, feed=None):
     with ExitStack() as stack:
         r, wfd = os.pipe()
         reader = stack.enter_context(os.fdopen(r, "rb", buffering=0))
         answer = stack.enter_context(os.fdopen(wfd, "wb", buffering=0))
         error = stack.enter_context(open(os.devnull, "wb"))
-        return _launch(folder, sid, source, answer, error, reader)
+        return _launch(folder, sid, source, answer, error, reader, feed)
 
 
-def _launch(folder, sid, source, answer, error, reader):
+def _launch(folder, sid, source, answer, error, reader, feed=None):
     handles = (P * 3)(*(msvcrt.get_osfhandle(f.fileno()) for f in (source, answer, error)))
     capabilities = Capabilities(sid, None, 0, 0)
     size = Size()
@@ -202,7 +208,9 @@ def _launch(folder, sid, source, answer, error, reader):
         close(process.thread)
         stack.callback(close, process.process)
         try:
-            return _receive(process.process, reader)
+            if feed is None:
+                return _receive(process.process, reader)
+            return _receive(process.process, reader, feed)
         finally:
             if wait(process.process, 0) == 258:
                 check(stop(process.process, 2))
@@ -234,7 +242,7 @@ def _modules(root, suffixes):
                 yield _direct(path)
 
 
-def runtime(folder):
+def runtime(folder, *, include_model=True):
     import numpy
     base = Path(sys.base_prefix)
     if sys.version_info[:2] != (3, 11) or c.sizeof(P) != 8:
@@ -255,6 +263,8 @@ def runtime(folder):
             dest = folder / path.relative_to(packages)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, dest)
+    if not include_model:
+        return
     model = Path(__file__).with_name("agents_lab.py")
     if not _direct(model).is_file():
         raise ValueError("AUDIT_MODEL_SOURCE")
