@@ -9,7 +9,7 @@ from unittest.mock import patch
 from indicators import COMBOS
 from research import NIGHT, TRAIN_END, select_candidates
 from search import FIXED, grid, search
-from vision import DAY, START, STOP, SYMBOLS, DataError, sha
+from vision import DAY, START, STOP, SYMBOLS, DataError, encode, sha
 
 
 def candles(shock=False):
@@ -77,8 +77,9 @@ class NightTests(unittest.TestCase):
             patch("search.read_dataset", return_value=candles(shock)) as read,
         ):
             root = Path(folder)
-            digest = search(root, dict(NIGHT, day=day), "test", previous=seen)
-            read.assert_called_once_with(root, "test", validation=False)
+            version = sha(b"synthetic-night")
+            digest = search(root, dict(NIGHT, day=day), version, previous=seen)
+            read.assert_called_once_with(root, version, validation=False)
             dest = root / "search" / digest
             raw = (dest / "summary.json").read_bytes()
             self.assertEqual(sha(raw), digest)
@@ -94,6 +95,8 @@ class NightTests(unittest.TestCase):
         for day in ("2026-12-22", "2026-12-23", "2026-12-24"):
             report = self.simulate(day, seen)
             study = report["research"]
+            catalog = study["catalog"]
+            self.assertEqual(catalog["dataset"], report["dataset"])
             self.assertEqual(report["first"], "2020-01-01")
             self.assertEqual(report["last"], "2020-12-31")
             self.assertEqual(len(study["training"]), 56)
@@ -106,6 +109,12 @@ class NightTests(unittest.TestCase):
             self.assertTrue(ids.isdisjoint(seen))
             self.assertTrue(ids.isdisjoint(r["id"] for r in study["training"]))
             for r in report["rows"]:
+                passport = r["proposal"]["passport"]
+                self.assertEqual(passport["proposedOn"], day)
+                self.assertEqual(passport["catalogSha256"], sha(encode(catalog)))
+                self.assertEqual(passport["components"], sorted(r["family"].split("-and-")))
+                self.assertEqual(passport["period"], r["period"])
+                self.assertEqual(passport["symbol"], r["symbol"])
                 self.assertEqual(r["status"], r["critic"]["verdict"])
                 self.assertIn(r["status"], {"REJECT", "INVESTIGATE", "INSUFFICIENT"})
             if not seen:
