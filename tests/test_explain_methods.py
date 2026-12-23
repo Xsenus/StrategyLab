@@ -167,6 +167,35 @@ class ExplainMethodsTests(unittest.TestCase):
                 with self.assertRaisesRegex(DataError, error):
                     explain.verify_month(root, self.symbol, month, dict(page, sha256=digest), lines)
 
+    def test_only_physical_newlines_can_identify_monthly_rows(self):
+        month = next(vision.months())
+        url = f"https://{vision.HOST}{vision.endpoint(self.symbol, month)}"
+        name = url.rsplit("/", 1)[1]
+        info = explain.source(self.root, self.version, self.symbol, self.bars)
+        lines = (self.root / info["file"]).read_bytes().decode("ascii").splitlines()
+        for separator in ("\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e"):
+            with self.subTest(separator=repr(separator)), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                body = fake_zip(name, transform=lambda rows: [separator.join(rows)])
+                page = dict(sha256=sha(body), url=url)
+                dataset.publish(root / "archives" / sha(body), {
+                    name: body, name + ".CHECKSUM": f"{sha(body)}  {name}\n".encode()})
+                if separator in ("\n", "\r\n", "\r"):
+                    entry = explain.verify_month(root, self.symbol, month, page, lines)
+                    self.assertEqual((entry["firstArchiveLine"], entry["firstSourceLine"]), (24, 2))
+                else:
+                    with self.assertRaisesRegex(DataError, "EXPLAIN_ARCHIVE_LINES"):
+                        explain.verify_month(root, self.symbol, month, page, lines)
+
+    def test_merged_csv_must_have_physical_lines_too(self):
+        info = explain.source(self.root, self.version, self.symbol, self.bars)
+        original = (self.root / info["file"]).read_bytes()
+        with patch.object(explain, "verified", side_effect=lambda path, digest:
+                          original.replace(b"\n", b"\v") if path.name == "source.csv"
+                          else dataset.verified(path, digest)):
+            with self.assertRaisesRegex(DataError, "EXPLAIN_SOURCE_LINES"):
+                explain.source(self.root, self.version, self.symbol, self.bars, verify_archives=True)
+
     def test_rehashed_month_cannot_explain_unchanged_source_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "copy"

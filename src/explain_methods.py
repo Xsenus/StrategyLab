@@ -4,10 +4,12 @@ import argparse
 import calendar
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import numpy as np
 
@@ -22,6 +24,11 @@ from vision import (DAY, HEADER, HOST, LIMIT, NUMBER, START, STOP, DataError,
 
 METRICS = ("edge", "stress", "late")
 BEGIN = date(2020, 1, 1)
+
+
+def physical_lines(data, code):
+    # str.splitlines() also treats VT, FF, FS, GS and RS as newlines in ASCII.
+    require(not any(c in data for c in (11, 12, 28, 29, 30)), code)
 
 
 def archive_bytes(path):
@@ -47,11 +54,16 @@ def verify_month(root, symbol, month, page, lines):
     data = archive_bytes(path)
     require(sha(data) == digest, "EXPLAIN_ARCHIVE_DIGEST")
     rows = decode_page(data, filename, month)
+    # The importer has checked the single member, its size and ASCII contents.
+    # Inspect the same bounded bytes, including days trimmed before the warmup.
+    member = filename[:-4] + ".csv"
+    with ZipFile(BytesIO(data)) as archive:
+        physical_lines(archive.read(member), "EXPLAIN_ARCHIVE_LINES")
     start = max(month, START)
     offset = (start - START).days + 1  # CSV header, then the trimmed first month
     expected = [",".join(("BINANCE", symbol, *row)) for row in rows]
     require(lines[offset:offset + len(rows)] == expected, "EXPLAIN_ARCHIVE_ROWS")
-    return dict(file=relative.as_posix(), member=filename[:-4] + ".csv", url=page["url"],
+    return dict(file=relative.as_posix(), member=member, url=page["url"],
                 firstArchiveLine=start.day, firstSourceLine=offset + 1, rows=len(rows))
 
 
@@ -66,7 +78,9 @@ def source(root, version, symbol, bars, *, verify_archives=False):
     item = manifest["series"][symbol]
     folder = Path("snapshots") / require_id(item["id"])
     snapshot = json.loads(verified(root / folder / "manifest.json", item["manifest_sha256"]))
-    lines = verified(root / folder / "source.csv", snapshot["source_sha256"]).decode("ascii").splitlines()
+    raw_csv = verified(root / folder / "source.csv", snapshot["source_sha256"])
+    physical_lines(raw_csv, "EXPLAIN_SOURCE_LINES")
+    lines = raw_csv.decode("ascii").splitlines()
     require(len(lines) == len(bars) + 1 and lines[0] == HEADER, "EXPLAIN_SOURCE")
     fields = HEADER.split(",")
     for line, bar in zip(lines[1:], bars, strict=True):
