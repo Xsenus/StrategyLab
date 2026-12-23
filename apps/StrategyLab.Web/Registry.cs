@@ -11,16 +11,17 @@ sealed class Registry(NpgsqlDataSource pool)
         foreach (var arg in values) cmd.Parameters.AddWithValue(arg);
         return cmd;
     }
-    public async Task Verify(string database)
+    public async Task<string> Verify(string database, bool requireTemp)
     {
-        await using var cmd = Query("""
-            select current_database()=$1 and current_user=$2
-            and inet_server_port()=5433 and host(inet_server_addr())='127.0.0.1'
-            and current_setting('server_version_num')::integer between 170000 and 179999
-            and to_regclass('public.search_job') is not null
-            and to_regclass('public.search_result') is not null
-            """, database, database + "_app");
-        if (await cmd.ExecuteScalarAsync() is not true) throw new InvalidOperationException("Unexpected registry");
+        try
+        {
+            await using var db = await pool.OpenConnectionAsync();
+            return await RegistryAccess.Check(db, database, requireWrites: true, requireTemp: requireTemp);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or IOException or TimeoutException or InvalidOperationException)
+        {
+            return "REGISTRY_UNAVAILABLE";
+        }
     }
     public async Task<List<object>> List()
     {

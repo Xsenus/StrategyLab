@@ -9,5 +9,6 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="10.0.3" />
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="registry-access.sql" LogicalName="registry-access.sql" />
   </ItemGroup>
 </Project>

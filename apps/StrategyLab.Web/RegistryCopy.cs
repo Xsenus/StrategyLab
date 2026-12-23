@@ -59,17 +59,13 @@ static class RegistryCopy
             }
             if (!drill) await Execute("SET TRANSACTION READ ONLY");
             await Execute("SET LOCAL TIME ZONE 'UTC'");
-            await using var guard = new NpgsqlCommand("""
-                SELECT current_database()=$1 AND current_user=$2
-                   AND host(inet_server_addr())='127.0.0.1' AND inet_server_port()=5433
-                   AND current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
-                   AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
-                FROM pg_catalog.pg_roles WHERE rolname=current_user
-                """, db, tx);
-            guard.Parameters.AddWithValue(database);
-            guard.Parameters.AddWithValue(database + "_app");
-            if (await guard.ExecuteScalarAsync() is not true)
-                throw new InvalidDataException();
+            var access = await RegistryAccess.Check(db, database,
+                requireWrites: false, requireTemp: drill, transaction: tx);
+            if (access != RegistryAccess.Success)
+            {
+                Console.Error.WriteLine(access);
+                return 3;
+            }
 
             if (!drill)
             {

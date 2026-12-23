@@ -8,6 +8,15 @@ var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strate
 var database = test ? "strategylab_test" : "strategylab_dev";
 var port = test ? 5189 : 5188;
 var origin = $"http://127.0.0.1:{port}";
+var check = args.Contains("--check-registry");
+if (check && (args.Length != 1 ||
+              Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != database ||
+              string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRATEGYLAB_PASSWORD"))))
+{
+    Console.Error.WriteLine("REGISTRY_CHECK_CONFIGURATION");
+    Environment.ExitCode = 2;
+    return;
+}
 var copy = args.Contains("--registry-copy");
 if (copy && (args.Length != 2 || args[0] != "--registry-copy" ||
              args[1] != (test ? "drill" : "export") ||
@@ -28,6 +37,7 @@ var config = new NpgsqlConnectionStringBuilder
         ?? throw new InvalidOperationException("Set the local project password."),
     Timeout = 5,
     CommandTimeout = 10,
+    SearchPath = "pg_catalog,public",
     MaxPoolSize = 10
 };
 Environment.SetEnvironmentVariable("STRATEGYLAB_PASSWORD", null);
@@ -51,7 +61,18 @@ builder.Services.AddSingleton<Registry>();
 builder.Services.AddHostedService<Runner>();
 var app = builder.Build();
 var registry = app.Services.GetRequiredService<Registry>();
-await registry.Verify(database);
+var access = await registry.Verify(database, requireTemp: check && test);
+if (check || access != RegistryAccess.Success)
+{
+    if (access == RegistryAccess.Success) Console.WriteLine(access);
+    else
+    {
+        Console.Error.WriteLine(access);
+        Environment.ExitCode = 3;
+    }
+    await app.DisposeAsync();
+    return;
+}
 if (args.Contains("--nightly"))
 {
     var worker = ActivatorUtilities.CreateInstance<Runner>(app.Services);
