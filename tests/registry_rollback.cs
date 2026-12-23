@@ -18,6 +18,7 @@ var spec = args[4] == "validation" ? new Spec("validation", "ALL", "all", 20, 12
 var payload = JsonSerializer.Serialize(spec, JsonSerializerOptions.Web);
 payload = cause switch
 {
+    "null-day" => payload[..^1] + ",\"day\":null}",
     "extra-field" => payload[..^1] + ",\"extra\":true}",
     "numeric-string" => payload.Replace("\"step\":1", "\"step\":\"1\""),
     "invalid-grid" => JsonSerializer.Serialize(spec with { Step = 0 }, JsonSerializerOptions.Web),
@@ -82,6 +83,11 @@ if (stage is "snapshot" or "collision")
         if (cause == "lost" && (pool.Lease != Probe.Successor || pool.Failures != 0))
             throw new Exception("Stale failure affected the new attempt");
     }
+    if (cause is "null-day" or "extra-field" or "numeric-string" or "invalid-grid")
+    {
+        if (Probe.InputsRequested || Probe.Started || Probe.Sent)
+            throw new Exception($"Invalid job reached inputs={Probe.InputsRequested}, start={Probe.Started}, send={Probe.Sent}");
+    }
     if (cause == "count-conflict" &&
         (pool.Rollbacks != 1 || pool.Updates != 1 || pool.Commits != 0 || pool.Active))
         throw new Exception("Conflicting variant count did not roll back");
@@ -133,7 +139,7 @@ static class Probe
     internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static CancellationToken Reading;
     internal static int Renewals;
-    internal static volatile bool Waiting, Ready, Started, Sent, Waited, TimedOut;
+    internal static volatile bool InputsRequested, Waiting, Ready, Started, Sent, Waited, TimedOut;
 
     internal static bool Invalid;
 
