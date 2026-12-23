@@ -4,9 +4,10 @@ from datetime import date
 import random
 import sys
 
+from idea_catalog import catalog, passport
 from indicators import COMBOS, FAMILIES, strategy
 from verify_research import verify
-from vision import SCORE, START, SYMBOLS, DataError
+from vision import SCORE, START, SYMBOLS, DataError, encode, sha
 
 BUDGET = 3
 TEST = date(2020, 1, 1)
@@ -124,13 +125,15 @@ def select_candidates(pool, training, seed):
     return [dict(item) for item in picks], True
 
 
-def plan_night(series, spec, previous, replay, progress):
+def plan_night(series, spec, previous, replay, progress, *, dataset):
     if set(spec) != set(NIGHT) | {"day"} or spec != {**NIGHT, "day": spec["day"]}:
         raise DataError("RESEARCH_SPEC")
     day = date.fromisoformat(spec["day"])
     if day.isoformat() != spec["day"]:
         raise DataError("RESEARCH_DATE")
     seed = day.toordinal()
+    sources = catalog(dataset, TEST)
+    catalog_id = sha(encode(sources))
     training = calibration(series, replay, seed, progress)
     used = set(previous) | {x["id"] for x in training}
     pool = [candidate(s, f, n) for s in SYMBOLS for f in COMBOS for n in range(5, 121)]
@@ -149,12 +152,14 @@ def plan_night(series, spec, previous, replay, progress):
             falsifier="Сравнить с удержанием при двойных расходах и дополнительной задержке.",
             source="StrategyLab · indicators.py · Binance Vision (2019)",
             day=spec["day"],
+            passport=passport(c, spec["day"], catalog_id),
         )
     return (
         jobs,
         book,
         dict(
             seed=seed,
+            catalog=sources,
             training=training,
             trainingYear=2019,
             critiqueYear=2020,
