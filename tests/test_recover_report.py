@@ -2,12 +2,14 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 from threading import Barrier
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -201,6 +203,92 @@ class RestoreReport(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             verify_restored(missing, key)
         self.assertFalse(missing.exists())
+
+    def test_digest_errors_identify_the_exact_snapshot_in_both_cli_modes(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "private-directory"
+        restore(self.backup, key, out)
+        destination = self.root / "no-publication"
+        tool = Path(__file__).resolve().parents[1] / "checks/recover_report.py"
+        bars = sorted(out.glob("snapshots/*/bars.csv"))
+        self.assertEqual(len(bars), 2)
+        for file in bars:
+            original = file.read_bytes()
+            try:
+                file.write_bytes(original + b"PRIVATE")
+                for args in (["--verify-restored", out], ["--backup", out, "--destination", destination]):
+                    run = subprocess.run([sys.executable, "-B", tool, "--digest", key, *args],
+                                         capture_output=True, timeout=30)
+                    self.assertEqual((run.returncode, run.stdout), (3, b""))
+                    self.assertEqual(json.loads(run.stderr), {
+                        "error": "DIGEST_MISMATCH bars.csv", "member": file.relative_to(out).as_posix()})
+                    self.assertEqual(file.read_bytes(), original + b"PRIVATE")
+                    self.assertFalse(destination.exists())
+                    self.assertFalse(list(self.root.glob(".restore-*")))
+            finally:
+                file.write_bytes(original)
+        self.assertEqual(verify_restored(out, key)["status"], "VERIFIED")
+
+    def test_missing_extra_and_wrong_kind_never_echo_unknown_names(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "layout"
+        restore(self.backup, key, out)
+        folder = Path("search") / key
+        extra = out / folder / "private-name"
+        extra.write_bytes(b"private contents")
+        with self.assertRaisesRegex(vision.DataError, "RESTORE_CONTENTS") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, folder.as_posix())
+        missing = folder / "BTC-sma-20.json"
+        (out / missing).unlink()
+        with self.assertRaisesRegex(vision.DataError, "RESTORE_CONTENTS") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, missing.as_posix())
+        extra.unlink()
+        (out / missing).mkdir()
+        with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, missing.as_posix())
+
+    def test_reparse_point_is_rejected_before_descending_into_the_backup(self):
+        key = search(self.backup, SMALL, self.dev)
+        suspect = self.backup / "search" / key
+        lstat = Path.lstat
+
+        def inspect(path):
+            if path == suspect:
+                return SimpleNamespace(st_mode=lstat(path).st_mode, st_file_attributes=0x400)
+            if suspect in path.parents:
+                self.fail("descended into a reparse point")
+            return lstat(path)
+
+        with patch.object(Path, "lstat", inspect), patch("recover_report.verified", side_effect=AssertionError):
+            with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                verify_restored(self.backup, key)
+        self.assertEqual(error.exception.member, "search/" + key)
+
+    @unittest.skipIf(sys.platform == "win32", "Unix symlink and FIFO")
+    def test_link_inside_backup_and_fifo_are_rejected_before_reading(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "special"
+        restore(self.backup, key, out)
+        real = out / "search"
+        saved = real.rename(out / "still-inside")
+        real.symlink_to(saved, target_is_directory=True)
+        destination = self.root / "linked"
+        with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+            restore(out, key, destination)
+        self.assertEqual(error.exception.member, "search")
+        self.assertFalse(destination.exists())
+        real.unlink()
+        saved.rename(real)
+        summary = real / key / "summary.json"
+        summary.unlink()
+        os.mkfifo(summary)
+        with patch("recover_report.verified", side_effect=AssertionError):
+            with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                verify_restored(out, key)
+        self.assertEqual(error.exception.member, summary.relative_to(out).as_posix())
 
     def test_bad_id_or_path_cannot_publish(self):
         with self.assertRaisesRegex(vision.DataError, "INVALID_ID"):
