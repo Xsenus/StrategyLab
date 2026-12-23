@@ -120,6 +120,14 @@ class AttemptLedgerTests(unittest.TestCase):
         raw = vision.encode(dict(schema=1, jobs=self.jobs + [job], results=self.results + [result]))
         record = ledger.build(self.root, raw)
         self.assertEqual(record["counts"]["rows"], 43)
+        for field in ("min", "max", "step"):
+            altered = dict(FIXED, **{field: float(FIXED[field])})
+            with self.subTest(field=field, source="report"):
+                self.check_republished(dict(report, spec=altered), "REGISTRY_SPEC")
+            with self.subTest(field=field, source="job"):
+                archive = dict(schema=1, jobs=[dict(job, spec=altered)], results=[result])
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_SPEC"):
+                    ledger.build(self.root, vision.encode(archive))
         rows = record["results"][key]["rows"]
         self.assertEqual({row["id"] for row in rows if row["period"] > 120},
                          {f"{s}-{name}" for s in ("BTC", "ETH") for name in ("sma-125", "momentum-150")})
