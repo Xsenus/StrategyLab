@@ -74,6 +74,12 @@ class WorkerBudgetTests(unittest.TestCase):
     def test_deadline_while_worker_ignores_full_pipe(self):
         self.assertEqual(self.stalled("stall-input", "timeout"), b"timeout")
 
+    def test_deadline_reaches_slow_lease_renewal_with_full_pipe(self):
+        self.assertEqual(self.stalled("stall-input", "slow-pulse"), b"interrupted 1")
+
+    def test_late_lease_acknowledgement_does_not_hold_worker_open(self):
+        self.assertEqual(self.stalled("stall-exit", "late-ack"), b"interrupted 1")
+
     def test_lost_lease_while_worker_ignores_full_pipe(self):
         self.assertEqual(self.stalled("stall-input", "revoke"), b"revoked 2")
 
