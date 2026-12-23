@@ -17,7 +17,7 @@ from pathlib import Path
 from dataset import DLL, require_id, verified
 from lab import series
 from paper import INITIAL, RULES, account
-from vision import DAY, DataError, encode, sha
+from vision import DAY, NUMBER, DataError, encode, sha
 
 FIRST_ALLOWED = date(2026, 1, 1)
 OPEN = time(0, 20)
@@ -116,6 +116,37 @@ def check_fill(previous, bar, target, row):
                "OBS_BALANCE")
 
 
+def validate_batch(source, when, batch):
+    labels = {"SIM-A", "SIM-B"} if source == "synthetic" else {s + "/USDT" for s in PAIRS}
+    ensure(source in ("local", "synthetic") and isinstance(batch, dict)
+           and set(batch) == labels, "OBS_BATCH")
+    fields = {"closes", "tradable", "snapshot"}
+    if source == "local":
+        fields.add("available_utc")
+    snapshots = set()
+    for item in batch.values():
+        ensure(isinstance(item, dict) and set(item) == fields
+               and type(item["tradable"]) is bool, "OBS_BATCH")
+        closes = item["closes"]
+        ensure(isinstance(closes, list) and len(closes) == WINDOW
+               and all(isinstance(p, str) and NUMBER.fullmatch(p) and Decimal(p) > 0
+                       for p in closes), "OBS_PRICES")
+        if source == "synthetic":
+            ensure(item["snapshot"] is None, "OBS_SNAPSHOT")
+        else:
+            snapshot = require_id(item["snapshot"])
+            ensure(snapshot not in snapshots, "OBS_SNAPSHOT")
+            snapshots.add(snapshot)
+            ensure(isinstance(item["available_utc"], str), "OBS_AVAILABILITY")
+            try:
+                available = datetime.fromisoformat(item["available_utc"])
+            except ValueError as exc:
+                raise DataError("OBS_AVAILABILITY") from exc
+            ensure(available.utcoffset() == UTC.utcoffset(when) and available <= when
+                   and available.date() == when.date(), "OBS_AVAILABILITY")
+    return {f"{label}:{rule}" for label in labels for rule in ("sma20", "cash", "hold")}
+
+
 def positions(previous, day, batch):
     result = {}
     for label, item in batch.items():
@@ -172,6 +203,10 @@ def start(root, source):
 def restore(db, now):
     raw, head = db.execute("SELECT spec,head FROM pilot WHERE id=1").fetchone()
     spec = json.loads(raw)
+    ensure(spec.get("source") in ("local", "synthetic") and spec.get("mode") == "DEMO"
+           and spec.get("rules") == sorted(RULES) and spec.get("bps") == 10
+           and spec.get("deadline_utc") == "03:00" and spec.get("initial") == INITIAL
+           and type(spec.get("schema")) is int and spec["schema"] == 1, "OBS_SPEC")
     first = date.fromisoformat(spec["first_report"])
     last = datetime.fromisoformat(spec["started"])
     ensure(now >= last and first == last.date() + DAY, "OBS_CLOCK")
@@ -191,9 +226,11 @@ def restore(db, now):
                and event["candle"] == str(when.date() - DAY)
                and event["timely"] is (when.time() <= DEADLINE), "OBS_EVENT")
         if event["status"] == "READY":
+            keys = validate_batch(spec["source"], when, event.get("batch"))
             validate_overlap(events, when.date(), event["batch"])
             balances = positions(balances, when.date(), event["batch"])
-            ensure(event["rows"] == balances, "OBS_REPLAY")
+            ensure(set(balances) == keys and encode(event.get("rows")) == encode(balances),
+                   "OBS_REPLAY")
             completed.add(when.date())
         last = when
         events.append(event)
@@ -224,8 +261,10 @@ def observe(root):
             return today[-1]
         try:
             batch = inputs(root, spec["source"], first, now)
+            keys = validate_batch(spec["source"], now, batch)
             validate_overlap(events, day, batch)
             rows = positions(balances, day, batch)
+            ensure(set(rows) == keys, "OBS_REPLAY")
             event = dict(status="READY", batch=batch, rows=rows)
         except DataError as error:
             event = dict(status=str(error).split()[0])
@@ -288,8 +327,9 @@ def report(root, detail=None):
     timely = sum(day["timely"] for day in pilot)
     gaps = [day["day"] for day in pilot if day["status"] != "READY"]
     late = [day["day"] for day in pilot if day["status"] == "READY" and not day["timely"]]
-    if len(pilot) < 30 or (elapsed == 29 and now.time() < DEADLINE and
-                           pilot[-1]["status"] != "READY" and pilot[-1]["attempts"] < 3):
+    # At exactly 03:00 a timely 29th success is still possible.
+    if len(pilot) < 30 or (elapsed == 29 and now.time() <= DEADLINE and timely >= 28
+                           and pilot[-1]["status"] != "READY" and pilot[-1]["attempts"] < 3):
         status = "IN_PROGRESS"
     elif timely < 29:
         status = "TIMING_FAILED"
