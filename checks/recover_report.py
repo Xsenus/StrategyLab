@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dataset import require_id, verified  # noqa: E402
+from dataset import read_dataset, require_id, verified  # noqa: E402
 from search import PLAN_SHA, protocol, search  # noqa: E402
 from vision import DataError  # noqa: E402
 
@@ -68,6 +68,8 @@ def restore(backup, digest, destination):
         shutil.copytree(stage / prefix / "versions", destination / prefix / "versions")
         shutil.copytree(stage / prefix / "snapshots", destination / prefix / "snapshots")
         shutil.copytree(stage / folder, destination / folder)
+        # A successful replay verified the staging inputs, not the exported copy.
+        read_dataset(destination / prefix, version, validation=mode == "validation")
         verified(destination / folder / "summary.json", digest)
         for row in summary["rows"]:
             verified(destination / folder / (row["id"] + ".json"), row["hash"])
