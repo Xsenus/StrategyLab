@@ -37,46 +37,47 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 previous = await db.Previous(storage, spec.Day);
             }
             var start = WorkerProcess.Create(storage.Root);
+            using var budget = WorkerBudget.Prepare(start);
             using var worker = Process.Start(start) ?? throw new IOException();
             var errors = worker.StandardError.ReadToEndAsync(token);
             try
             {
-                await worker.StandardInput.WriteAsync(JsonSerializer.Serialize(new
+                int progress = 1;
+                async Task<bool> Pulse(CancellationToken cancellation)
+                {
+                    if (!WorkerBudget.Exceeded(budget, worker)) return await db.Pulse(job, progress, cancellation);
+                    await db.Fail(job, "MEMORY_LIMIT", cancellation);
+                    return false;
+                }
+                var input = WorkerPipe.Send(worker, JsonSerializer.Serialize(new
                 {
                     spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
                     previous,
                     dataset = job.Dataset
                 }));
-                worker.StandardInput.Close();
+                if (!await WorkerPipe.Wait(input, Pulse, token)) return;
                 string? digest = null;
-                int progress = 1;
-                var line = worker.StandardOutput.ReadLineAsync(token).AsTask();
                 while (true)
                 {
-                    await Task.WhenAny(line, Task.Delay(500, token));
-                    token.ThrowIfCancellationRequested();
-                    if (!worker.HasExited && worker.WorkingSet64 > 4L * 1024 * 1024 * 1024)
-                    {
-                        await db.Fail(job, "MEMORY_LIMIT");
-                        return;
-                    }
-                    if (line.IsCompleted)
-                    {
-                        var message = await line;
-                        if (message == null) break;
-                        if (Storage.IsDigest(message)) digest = message;
-                        else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
-                        line = worker.StandardOutput.ReadLineAsync(token).AsTask();
-                    }
-                    if (!await db.Pulse(job, progress)) return;
+                    var line = worker.StandardOutput.ReadLineAsync(token).AsTask();
+                    if (!await WorkerPipe.Wait(line, Pulse, token)) return;
+                    var message = await line;
+                    if (message == null) break;
+                    if (Storage.IsDigest(message)) digest = message;
+                    else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
+                    if (!await WorkerPipe.CheckLease(Pulse, token)) return;
                 }
-                await worker.WaitForExitAsync(token);
+                var finished = Task.WhenAll(worker.WaitForExitAsync(token), errors);
+                if (!await WorkerPipe.Wait(finished, Pulse, token)) return;
                 var stderr = await errors;
-                if (worker.ExitCode != 0 || digest == null)
+                if (budget?.Failure(worker.ExitCode) is { } limit)
                 {
-                    await db.Fail(job, stderr.Contains("DIGEST_MISMATCH") ? "DATA_CHANGED" :
-                        stderr.Contains("POOL_EXHAUSTED") ? "POOL_EXHAUSTED" :
-                        stderr.Contains("AUDIT_") ? "AUDIT_FAILED" : "CALCULATION");
+                    await db.Fail(job, limit, stop);
+                    return;
+                }
+                if (worker.ExitCode != 0 || digest == null || !await input)
+                {
+                    await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr), stop);
                     return;
                 }
                 using var doc = JsonDocument.Parse(storage.Summary(digest));
@@ -107,10 +108,16 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            log.LogWarning("Worker unavailable ({Code})", e.NativeErrorCode);
+            await db.Fail(job, "WORKER_UNAVAILABLE", stop);
+        }
         catch (Exception e)
         {
             log.LogWarning("Search stopped ({Kind})", e.GetType().Name);
-            await db.Fail(job, token.IsCancellationRequested ? "TIME_LIMIT" : "ARTIFACT");
+            // The attempt deadline has expired on TIME_LIMIT. Only host shutdown cancels this write.
+            await db.Fail(job, token.IsCancellationRequested ? "TIME_LIMIT" : "ARTIFACT", stop);
         }
     }
 }
