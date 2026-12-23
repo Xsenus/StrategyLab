@@ -58,8 +58,12 @@ def review(journal):
                          delta=float(actual["equity"]) - expected["equity"],
                          mismatches=mismatches))
     errors = [r["day"] for r in rows if r["mismatches"]]
+    planned = (date.fromisoformat(spec["last"]) - date.fromisoformat(spec["first"])).days + 1
+    last = rows[-1]["day"]
     return dict(schema=1, spec=spec, stream=journal.stream, head=journal.head,
                 paused=journal.paused, status="DIVERGED" if errors else "MATCH",
+                complete=len(rows) == planned and last == spec["last"], last_day=last,
+                planned_days=planned,
                 first_error=errors[0] if errors else None, differences=len(errors),
                 days=len(rows), blocked=sum(r["action"] == "BLOCKED" for r in rows),
                 fills=sum(r["action"] in ("BUY", "SELL") for r in rows),
