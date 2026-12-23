@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Npgsql;
 
 static class RegistryCopy
@@ -24,6 +25,14 @@ static class RegistryCopy
                 config.Host != "127.0.0.1" || config.Port != 5433)
                 throw new InvalidDataException();
             var data = drill ? await Console.In.ReadToEndAsync() : "";
+            if (drill)
+            {
+                // jsonb normalizes numeric spellings. Validate the original token first.
+                using var document = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                    !document.RootElement.TryGetProperty("schema", out var schema) || schema.GetRawText() != "1")
+                    throw new JsonException();
+            }
             await using var db = new NpgsqlConnection(config.ConnectionString);
             await db.OpenAsync();
             await using var tx = await db.BeginTransactionAsync();
@@ -78,6 +87,11 @@ static class RegistryCopy
             await tx.RollbackAsync();
             Console.Write("ROLLED_BACK");
             return 0;
+        }
+        catch (JsonException)
+        {
+            Console.Error.WriteLine("REGISTRY_SCHEMA");
+            return 3;
         }
         catch (Exception ex) when (ex is NpgsqlException or IOException or InvalidDataException
                                    or InvalidOperationException or TimeoutException)

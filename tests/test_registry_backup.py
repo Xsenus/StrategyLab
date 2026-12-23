@@ -75,6 +75,31 @@ class RegistryBackup(unittest.TestCase):
         with self.assertRaisesRegex(vision.DataError, "REGISTRY_DUPLICATE"):
             backup.verify(self.root, self.data())
 
+    def test_only_integer_schema_one_can_reach_drill(self):
+        target = self.root / "wrong-version.registry.local.json"
+        for value in (True, 1.0, "1", 999, None):
+            with self.subTest(value=value), patch.dict(self.archive, schema=value):
+                data = self.data()
+                target.write_bytes(data)
+                for action in ("verify", "drill"):
+                    with patch.object(backup, "database") as call, self.assertRaisesRegex(
+                            vision.DataError, "REGISTRY_SCHEMA"):
+                        backup.execute(action, self.root, target, vision.sha(data))
+                    call.assert_not_called()
+
+    def test_compiled_host_and_python_reject_ambiguous_schema_before_connection(self):
+        env = dict(os.environ, STRATEGYLAB_PASSWORD="fake-credential", STRATEGYLAB_DATABASE="strategylab_test")
+        for token in (b"true", b"1.0", b"1e0", b"999", b'0, "schema": 1'):
+            data = self.data().replace(b'"schema": 1', b'"schema": ' + token, 1)
+            with self.subTest(token=token):
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                    backup.verify(self.root, data)
+                run = subprocess.run(["dotnet", str(backup.DLL), "--registry-copy", "drill"],
+                                     input=data, env=env, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 3)
+                self.assertEqual(run.stdout, b"")
+                self.assertEqual(run.stderr.strip(), b"REGISTRY_SCHEMA")
+
     def test_bad_snapshot_or_variant_blocks_before_db(self):
         target = self.root / "damaged.registry.local.json"
         target.write_bytes(self.data())
