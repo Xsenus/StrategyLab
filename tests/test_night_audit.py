@@ -56,6 +56,11 @@ class AuditTests(unittest.TestCase):
     def test_timer_and_control_only(self):
         result = self.check("MATCH")
         self.assertEqual(result["planned"], "2026-12-23T02:00:00+07:00")
+        self.assertEqual(result["instance"], "a")
+        self.assertEqual(result["launched"], "2026-12-23T02:00:01+07:00")
+        self.assertEqual(result["jobCreated"], "2026-12-23T02:00:02+07:00")
+        self.assertEqual(result["jobUpdated"], "2026-12-23T02:00:55+07:00")
+        self.assertEqual(result["finished"], "2026-12-23T02:01:00+07:00")
         self.assertEqual(result["variants"], 6)
         self.rows = self.rows[:3]
         self.job["variants"] = 3
@@ -127,6 +132,14 @@ class AuditTests(unittest.TestCase):
         self.check("JOB_OUTSIDE_RUN")
         self.job.update(created=self.task["start"], updated="2026-12-22T19:01:01Z")
         self.check("JOB_OUTSIDE_RUN")
+
+    def test_successful_exit_and_reused_digest_are_not_new_work(self):
+        self.job.update(created="2026-12-22T18:50:00Z", updated="2026-12-22T18:55:00Z")
+        result = self.check("JOB_OUTSIDE_RUN")
+        self.assertEqual(result["digest"], self.job["digest"])
+        self.assertLess(result["jobUpdated"], result["launched"])
+        self.job.update(state="cancelled")
+        self.check("JOB_INCOMPLETE")
 
     def test_wrong_job_or_state(self):
         self.state["test"] = True
