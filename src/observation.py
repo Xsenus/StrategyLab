@@ -1,0 +1,467 @@
+"""Daily DEMO controls. One UTC clock, no network, backdated input or candidate approval."""
+
+import argparse
+import csv
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing, contextmanager
+from datetime import UTC, date, datetime, time
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from pathlib import Path
+
+from dataset import DLL, require_id, verified
+from lab import series
+from paper import INITIAL, RULES, account
+from vision import DAY, NUMBER, DataError, encode, sha
+
+FIRST_ALLOWED = date(2026, 1, 1)
+OPEN = time(0, 20)
+DEADLINE = time(3)
+PAIRS = ("BTC", "ETH")
+WINDOW = 20
+SPEC_FIELDS = {"schema", "mode", "source", "started", "first_report", "deadline_utc",
+               "bps", "rules", "initial"}
+EVENT_FIELDS = {"status", "recorded", "attempt", "mode", "source", "candle", "timely"}
+INPUT_ERRORS = {
+    "OBS_INPUT", "OBS_MISSING", "OBS_PROFILE", "OBS_AVAILABILITY", "OBS_SNAPSHOT",
+    "OBS_IMPORT", "OBS_BATCH", "OBS_PRICES", "OBS_REVISION", "OBS_SIGNAL", "OBS_EXECUTION",
+    "OBS_BALANCE", "OBS_REPLAY", "OBS_PERIOD", "INVALID_ID", "DIGEST_MISMATCH",
+}
+
+
+def clock():
+    return datetime.now(UTC)
+
+
+def ensure(ok, code):
+    if not ok:
+        raise DataError(code)
+
+
+def parse_object(raw, code):
+    def unique(pairs):
+        fields = dict(pairs)
+        ensure(len(fields) == len(pairs), code)
+        return fields
+
+    data = json.loads(raw, object_pairs_hook=unique)
+    ensure(isinstance(data, dict), code)
+    return data
+
+
+def saved_utc(value):
+    # Only the timestamps written by the journal. Do not truncate a seventh
+    # fractional digit and turn a late observation into an on-time one.
+    ensure(isinstance(value, str), "OBS_CLOCK")
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise DataError("OBS_CLOCK") from exc
+    ensure(when.tzinfo == UTC and when.isoformat() == value, "OBS_CLOCK")
+    return when
+
+
+def publication_time(value):
+    # Accept finer precision only when discarding zeroes leaves the instant unchanged.
+    ensure(isinstance(value, str) and not re.search(r"[.,][0-9]{6}[0-9]*[1-9]", value), "OBS_AVAILABILITY")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise DataError("OBS_AVAILABILITY") from exc
+
+
+def inputs(root, source, first, now):
+    """The report date follows the candle's opening date. Only closed data is admissible."""
+    day = now.date()
+    start = day - WINDOW * DAY
+    ensure(start >= FIRST_ALLOWED, "OBS_PERIOD")
+    batch = {}
+    if source == "local":
+        path = root / "inbox" / (str(day - DAY) + ".json")
+        ensure(path.is_file(), "OBS_MISSING")
+        files = parse_object(path.read_bytes(), "OBS_PROFILE")
+        ensure(set(files) == set(PAIRS), "OBS_PROFILE")
+    for symbol in PAIRS:
+        if source == "synthetic":
+            label, seed = ("SIM-A", 7) if symbol == "BTC" else ("SIM-B", 73)
+            n = WINDOW + (day - first).days
+            values = series(seed, n)[-WINDOW:]
+            batch[label] = dict(closes=list(map(str, values)), tradable=True, snapshot=None)
+            continue
+        entry = files[symbol]
+        available = publication_time(entry["available_utc"])
+        ensure(available.tzinfo is not None and available <= now
+               and available.astimezone(UTC).date() == day, "OBS_AVAILABILITY")
+        folder = root / "snapshots"
+        snapshot = folder / require_id(entry["snapshot"])
+        meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
+        label = symbol + "/USDT"
+        ensure(meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
+               and meta["symbol"] == label and meta["as_of_utc"] == str(day)
+               and meta["first"] == str(start) and meta["last"] == str(day - DAY)
+               and type(meta["rows"]) is int and meta["rows"] == WINDOW
+               and type(meta["duplicates"]) is int and meta["duplicates"] == 0, "OBS_PROFILE")
+        expected = sha(f"StrategyLab/daily-v1/{day}/{meta['source_sha256']}".encode())
+        ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
+        verified(snapshot / "source.csv", meta["source_sha256"])
+        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
+               "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
+        run = subprocess.run(["dotnet", str(DLL), "import", str(snapshot / "source.csv"),
+                              str(day), str(folder)], env=env, timeout=60, capture_output=True)
+        ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
+        data = verified(snapshot / "bars.csv", meta["bars_sha256"])
+        rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
+        batch[label] = dict(closes=[r["close"] for r in rows],
+                            tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
+                            available_utc=available.astimezone(UTC).isoformat())
+    return batch
+
+
+def signal(rule, closes):
+    if rule != "sma20":
+        return int(rule == "hold")
+    with localcontext() as ctx:
+        ctx.prec = 34
+        prices = list(map(Decimal, closes))
+        target = int(prices[-1] * WINDOW > sum(prices))
+    exact = list(map(Fraction, closes))
+    ensure(target == int(exact[-1] > sum(exact) / WINDOW), "OBS_SIGNAL")
+    return target
+
+
+def check_fill(previous, bar, target, row):
+    """Independent cash-flow identity using the snapshot close and rational arithmetic."""
+    price = Fraction(bar["close"])
+    cash = Fraction(previous["cash"]) if previous else Fraction(str(INITIAL))
+    units = Fraction(previous["quantity"]) if previous else Fraction()
+    value = cash + units * price
+    action, cost = "NONE", Fraction()
+    if target is not None and target != int(units > 0):
+        if bar["tradable"] == "false":
+            action = "BLOCKED"
+        elif target:
+            action, cost = "BUY", cash / 1001
+            units, cash = (cash - cost) / price, Fraction()
+        else:
+            action, cost = "SELL", units * price / 1000
+            cash, units = units * price - cost, Fraction()
+    ensure(action == row["action"] and Fraction(row["close"]) == price, "OBS_EXECUTION")
+    for field, expected in (("cost", cost), ("cash", cash), ("quantity", units),
+                            ("equity", value - cost)):
+        ensure(abs(Fraction(row[field]) - expected) <= max(Fraction(1), abs(expected)) / 10**25,
+               "OBS_BALANCE")
+
+
+def validate_batch(source, when, batch):
+    labels = {"SIM-A", "SIM-B"} if source == "synthetic" else {s + "/USDT" for s in PAIRS}
+    ensure(source in ("local", "synthetic") and isinstance(batch, dict)
+           and set(batch) == labels, "OBS_BATCH")
+    fields = {"closes", "tradable", "snapshot"}
+    if source == "local":
+        fields.add("available_utc")
+    snapshots = set()
+    for item in batch.values():
+        ensure(isinstance(item, dict) and set(item) == fields
+               and type(item["tradable"]) is bool, "OBS_BATCH")
+        closes = item["closes"]
+        ensure(isinstance(closes, list) and len(closes) == WINDOW
+               and all(isinstance(p, str) and NUMBER.fullmatch(p) and Decimal(p) > 0
+                       for p in closes), "OBS_PRICES")
+        if source == "synthetic":
+            ensure(item["snapshot"] is None, "OBS_SNAPSHOT")
+        else:
+            snapshot = require_id(item["snapshot"])
+            ensure(snapshot not in snapshots, "OBS_SNAPSHOT")
+            snapshots.add(snapshot)
+            available = publication_time(item["available_utc"])
+            ensure(available.utcoffset() == UTC.utcoffset(when) and available <= when
+                   and available.date() == when.date(), "OBS_AVAILABILITY")
+    return {f"{label}:{rule}" for label in labels for rule in ("sma20", "cash", "hold")}
+
+
+def positions(previous, day, batch):
+    result = {}
+    for label, item in batch.items():
+        bar = dict(day_utc=str(day - DAY), close=item["closes"][-1],
+                   tradable="true" if item["tradable"] else "false")
+        for rule in RULES:
+            key = label + ":" + rule
+            old = previous.get(key)
+            adjacent = old and old["day"] == str(day - 2 * DAY)
+            # Never trade a stale signal or invent a closing price for an absent day.
+            target = old["next_target"] if adjacent else None
+            row = account(old, bar, target, signal(rule, item["closes"]))
+            check_fill(old, bar, target, row)
+            result[key] = row
+    return result
+
+
+@contextmanager
+def connection(root, create=False, *, read_only=False):
+    path = root / "calendar.sqlite3"
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
+    else:
+        ensure(path.is_file(), "OBS_NOT_STARTED")
+    target = path.resolve().as_uri() + "?mode=ro" if read_only else path
+    with closing(sqlite3.connect(target, timeout=150, uri=read_only)) as db, db:
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        yield db
+
+
+def create_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY CHECK(id=1), "
+               "spec BLOB NOT NULL, head TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS event (seq INTEGER PRIMARY KEY, "
+               "payload BLOB NOT NULL, digest TEXT NOT NULL)")
+
+
+def start(root, source):
+    ensure(source in ("local", "synthetic"), "OBS_SOURCE")
+    with connection(root, True) as db:
+        create_tables(db)
+        saved = db.execute("SELECT spec FROM pilot").fetchone()
+        if saved:
+            spec = parse_object(saved[0], "OBS_SPEC")
+            ensure(spec["source"] == source, "OBS_SOURCE_LOCKED")
+            restore(db, clock())
+            return spec
+        now = clock()
+        first = now.date() + DAY
+        ensure(first - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
+        spec = dict(schema=1, mode="DEMO", source=source, started=now.isoformat(),
+                    first_report=str(first), deadline_utc="03:00", bps=10,
+                    rules=sorted(RULES), initial=INITIAL)
+        raw = encode(spec)
+        db.execute("INSERT INTO pilot VALUES(1,?,?)", (raw, sha(raw)))
+        return spec
+
+
+def restore(db, now, anchor=None):
+    records = db.execute("SELECT id,spec,head FROM pilot").fetchmany(2)
+    ensure(len(records) == 1 and records[0][0] == 1, "OBS_SPEC")
+    _, raw, head = records[0]
+    spec = parse_object(raw, "OBS_SPEC")
+    ensure(set(spec) == SPEC_FIELDS and spec["source"] in ("local", "synthetic") and spec["mode"] == "DEMO"
+           and spec["rules"] == sorted(RULES) and type(spec["bps"]) is int and spec["bps"] == 10
+           and spec["deadline_utc"] == "03:00" and spec["initial"] == INITIAL
+           and type(spec["schema"]) is int and spec["schema"] == 1, "OBS_SPEC")
+    first = date.fromisoformat(spec["first_report"])
+    last = saved_utc(spec["started"])
+    ensure(now >= last and first == last.date() + DAY and spec["first_report"] == str(first)
+           and first - WINDOW * DAY >= FIRST_ALLOWED, "OBS_CLOCK")
+    events, balances, digest = [], {}, sha(raw)
+    anchor_seen = anchor is None or require_id(anchor) == digest
+    completed, attempts = set(), {}
+    for seq, payload, expected in db.execute("SELECT seq,payload,digest FROM event ORDER BY seq"):
+        digest = sha(digest.encode() + payload)
+        ensure(seq == len(events) + 1 and digest == expected, "OBS_CHAIN")
+        event = parse_object(payload, "OBS_EVENT")
+        status = event.get("status")
+        ensure(isinstance(status, str) and (status == "READY" or status in INPUT_ERRORS), "OBS_EVENT")
+        fields = EVENT_FIELDS | {"batch", "rows"} if status == "READY" else EVENT_FIELDS
+        ensure(set(event) == fields and type(event["attempt"]) is int, "OBS_EVENT")
+        when = saved_utc(event["recorded"])
+        ensure(last <= when <= now and when.date() >= first, "OBS_CLOCK")
+        ensure(when.date() not in completed, "OBS_DUPLICATE")
+        attempts[when.date()] = attempts.get(when.date(), 0) + 1
+        ensure(when.time() >= OPEN
+               and event["mode"] == spec["mode"] == "DEMO" and event["source"] == spec["source"]
+               and event["attempt"] == attempts[when.date()] <= 3
+               and event["candle"] == str(when.date() - DAY)
+               and event["timely"] is (when.time() <= DEADLINE), "OBS_EVENT")
+        if event["status"] == "READY":
+            keys = validate_batch(spec["source"], when, event.get("batch"))
+            validate_overlap(events, when.date(), event["batch"])
+            balances = positions(balances, when.date(), event["batch"])
+            ensure(set(balances) == keys and encode(event.get("rows")) == encode(balances),
+                   "OBS_REPLAY")
+            completed.add(when.date())
+        last = when
+        events.append(event)
+        anchor_seen = anchor_seen or digest == anchor
+    ensure(head == digest, "OBS_CHAIN")
+    ensure(anchor_seen, "OBS_ANCHOR")
+    return spec, events, balances, head
+
+
+def validate_overlap(events, day, batch):
+    last = next((e for e in reversed(events) if e["status"] == "READY"), None)
+    if last:
+        shift = (day - datetime.fromisoformat(last["recorded"]).date()).days
+        if shift < WINDOW:
+            for label, item in batch.items():
+                old = last["batch"][label]["closes"][shift:]
+                ensure(list(map(Decimal, old)) == list(map(Decimal, item["closes"][:-shift])),
+                       "OBS_REVISION")
+
+
+def observe(root):
+    with connection(root) as db:
+        now = clock()
+        spec, events, balances, head = restore(db, now)
+        day = now.date()
+        first = date.fromisoformat(spec["first_report"])
+        ensure(day >= first and now.time() >= OPEN, "OBS_TOO_EARLY")
+        today = [e for e in events if e["recorded"][:10] == str(day)]
+        if today and (today[-1]["status"] == "READY" or len(today) >= 3):
+            return today[-1]
+        try:
+            batch = inputs(root, spec["source"], first, now)
+            keys = validate_batch(spec["source"], now, batch)
+            validate_overlap(events, day, batch)
+            rows = positions(balances, day, batch)
+            ensure(set(rows) == keys, "OBS_REPLAY")
+            event = dict(status="READY", batch=batch, rows=rows)
+        except DataError as error:
+            code = str(error).partition(" ")[0]
+            event = dict(status=code if code in INPUT_ERRORS else "OBS_INPUT")
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ArithmeticError):
+            event = dict(status="OBS_INPUT")
+        end = clock()
+        ensure(end >= now and end.date() == day, "OBS_CLOCK")
+        event.update(recorded=end.isoformat(), attempt=len(today) + 1, mode="DEMO",
+                     source=spec["source"], candle=str(day - DAY), timely=end.time() <= DEADLINE)
+        raw = encode(event)
+        digest = sha(head.encode() + raw)
+        db.execute("INSERT INTO event VALUES(?,?,?)", (len(events) + 1, raw, digest))
+        db.execute("UPDATE pilot SET head=? WHERE id=1", (digest,))
+        return event
+
+
+def add_cost(a, b):
+    # Account rows carry up to 34 significant digits. Allow for different
+    # decimal scales and one carry when adding non-negative costs.
+    with localcontext() as ctx:
+        scale = min(a.as_tuple().exponent, b.as_tuple().exponent)
+        ctx.prec = max(a.adjusted(), b.adjusted()) - scale + 2
+        return a + b
+
+
+def report(root, detail=None, anchor=None, *, first_30=False):
+    ensure(detail is None or not first_30, "OBS_DATE")
+    with connection(root, read_only=True) as db:
+        now = clock()
+        # Verify the full chain, even for a report limited to the first month.
+        spec, events, balances, head = restore(db, now, anchor)
+    proof = {} if anchor is None else dict(verified_anchor=anchor)
+    first = date.fromisoformat(spec["first_report"])
+    days, totals, by_date = [], {}, {}
+    for event in events:
+        by_date.setdefault(event["recorded"][:10], []).append(event)
+    if detail is not None:
+        ensure(first <= detail <= now.date(), "OBS_DATE")
+        return dict(spec=spec, head=head, day=str(detail), attempts=by_date.get(str(detail), []), **proof)
+    elapsed = (now.date() - first).days
+    due = max(0, elapsed + int(now.time() >= OPEN))
+    if first_30:
+        due = min(due, 30)
+    for index in range(due):
+        day = str(first + index * DAY)
+        attempts = by_date.get(day, [])
+        row = dict(day=day, attempts=len(attempts), timely=False, status="MISSING_RUN",
+                   errors=[e["status"] for e in attempts if e["status"] != "READY"])
+        days.append(row)
+        if (index == elapsed and now.time() <= DEADLINE and len(attempts) < 3
+                and (not attempts or attempts[-1]["status"] != "READY")):
+            row["status"] = "PENDING"
+            if attempts:
+                row["recorded"] = attempts[-1]["recorded"]
+            continue
+        if not attempts:
+            continue
+        last = attempts[-1]
+        row.update(status=last["status"], recorded=last["recorded"])
+        if last["status"] != "READY":
+            continue
+        row.update(timely=last["timely"], candle=last["candle"],
+                   snapshots={k: v["snapshot"] for k, v in last["batch"].items()})
+        row["delay_seconds"] = max(0, (datetime.fromisoformat(last["recorded"]) -
+                                       datetime.combine(first + index * DAY, DEADLINE, UTC)).total_seconds())
+        for key, entry in last["rows"].items():
+            total = totals.setdefault(key, dict(fills=0, blocked=0, changes=0, costs=Decimal(0),
+                                                 costs_days_1_15=Decimal(0), costs_days_16_30=Decimal(0)))
+            total["fills"] += int(entry["action"] in ("BUY", "SELL"))
+            total["blocked"] += int(entry["action"] == "BLOCKED")
+            total["changes"] += int(entry["target"] is not None and entry["next_target"] != entry["target"])
+            cost = Decimal(entry["cost"])
+            total["costs"] = add_cost(total["costs"], cost)
+            if index < 30:
+                half = "costs_days_1_15" if index < 15 else "costs_days_16_30"
+                total[half] = add_cost(total[half], cost)
+            if first_30:
+                total["last"] = entry
+                total["long_signals"] = total.get("long_signals", 0) + entry["next_target"]
+                total["max_drawdown_pct"] = max(total.get("max_drawdown_pct", "0"),
+                                                entry["drawdown_pct"], key=Decimal)
+    for key, total in totals.items():
+        for field in ("costs", "costs_days_1_15", "costs_days_16_30"):
+            total[field] = str(total[field])
+        if not first_30:
+            total["last"] = balances[key]
+    pilot = days[:30]
+    timely = sum(day["timely"] for day in pilot)
+    gaps = [day["day"] for day in pilot if day["status"] not in ("READY", "PENDING")]
+    late = [day["day"] for day in pilot if day["status"] == "READY" and not day["timely"]]
+    # At exactly 03:00 a timely 29th success is still possible.
+    if len(pilot) < 30 or (timely >= 28 and pilot[-1]["status"] == "PENDING"):
+        status = "IN_PROGRESS"
+    elif timely < 29:
+        status = "TIMING_FAILED"
+    elif spec["source"] == "synthetic":
+        status = "DEMO_ONLY"
+    else:
+        status = "REVIEW_REQUIRED"
+    stats = dict(status=status, accepted=False, due_days=len(pilot),
+                 timely_first_30=timely, missing_first_30=gaps, late_first_30=late)
+    if not first_30:
+        return dict(spec=spec, head=head, **stats, controls_to_date=totals, calendar=days, **proof)
+    window = dict(
+        spec=spec, **stats, last_report_date=str(first + 29 * DAY), calendar=pilot,
+        controls_first_30=totals, ready_first_30=timely + len(late),
+        error_attempts_first_30=sum(len(day["errors"]) for day in pilot),
+        recovered_first_30=[day["day"] for day in pilot if day["errors"] and day["status"] == "READY"],
+    )
+    # The full journal head can advance independently of this report.
+    return dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    actions = parser.add_subparsers(dest="action", required=True)
+    setup = actions.add_parser("start")
+    setup.add_argument("--source", choices=("synthetic", "local"), required=True)
+    actions.add_parser("observe")
+    review = actions.add_parser("report")
+    scope = review.add_mutually_exclusive_group()
+    scope.add_argument("--day", type=date.fromisoformat)
+    scope.add_argument("--first-30", action="store_true", help="Limit metrics to the original 30 report dates")
+    review.add_argument("--anchor", help="Require a separately retained previous head in the verified chain")
+    args = parser.parse_args()
+    try:
+        if args.action == "start":
+            result = start(args.root, args.source)
+        elif args.action == "observe":
+            result = observe(args.root)
+        else:
+            result = report(args.root, args.day, args.anchor, first_30=args.first_30)
+        print(json.dumps(result, allow_nan=False))
+        if args.action == "observe" and result["status"] != "READY":
+            return 4
+        return 0
+    except DataError as error:
+        print(json.dumps({"error": str(error).split()[0]}), file=sys.stderr)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError):
+        print('{"error":"OBS_INVALID"}', file=sys.stderr)
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
