@@ -4,6 +4,12 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
+if (args is ["--model-owner"])
+{
+    Environment.ExitCode = await ModelProfiles.OwnAsync();
+    return;
+}
+
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var stage = args[1];
 var cause = args[2];
