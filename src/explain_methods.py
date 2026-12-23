@@ -1,0 +1,154 @@
+"""Explain one L32 mean daily excess return from a verified development experiment."""
+
+import argparse
+import calendar
+from datetime import date
+from decimal import Decimal
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+
+from audit_methods import CASES, audit
+import compare_methods as methods
+from dataset import read_dataset, require_id, verified
+from portfolio import INITIAL
+from search import compact
+from verify_methods import artifact, require
+from vision import DAY, HEADER, HOST, NUMBER, START, STOP, DataError, endpoint, months, sha
+
+METRICS = ("edge", "stress", "late")
+BEGIN = date(2020, 1, 1)
+
+
+def source(root, version, symbol, bars):
+    """Check that the reported physical line numbers identify the original observations."""
+    manifest = json.loads(verified(root / "versions" / require_id(version) / "manifest.json", version))
+    item = manifest["series"][symbol]
+    folder = Path("snapshots") / require_id(item["id"])
+    snapshot = json.loads(verified(root / folder / "manifest.json", item["manifest_sha256"]))
+    lines = verified(root / folder / "source.csv", snapshot["source_sha256"]).decode("ascii").splitlines()
+    require(len(lines) == len(bars) + 1 and lines[0] == HEADER, "EXPLAIN_SOURCE")
+    fields = HEADER.split(",")
+    for line, bar in zip(lines[1:], bars, strict=True):
+        values = line.split(",")
+        require(len(values) == len(fields), "EXPLAIN_SOURCE")
+        for field, raw in zip(fields, values, strict=True):
+            if field in ("venue", "symbol", "day_utc"):
+                require(raw == bar[field], "EXPLAIN_SOURCE")
+            else:
+                require(NUMBER.fullmatch(raw) and Decimal(raw) == Decimal(bar[field]), "EXPLAIN_SOURCE")
+
+    archives = {}
+    for month, page in zip(months(), item["pages"], strict=True):
+        first = max(month, START)
+        last = month.replace(day=calendar.monthrange(month.year, month.month)[1])
+        require(page["first"] == str(first) and page["last"] == str(last)
+                and page["url"] == f"https://{HOST}{endpoint(symbol, month)}", "EXPLAIN_ARCHIVE")
+        archives[month.strftime("%Y-%m")] = dict(
+            sha256=require_id(page["sha256"]), ingestedUtc=page["ingested_utc"])
+    return dict(snapshot=item["id"], manifestSha256=item["manifest_sha256"],
+                file=(folder / "source.csv").as_posix(), sourceSha256=snapshot["source_sha256"],
+                barsSha256=snapshot["bars_sha256"], createdUtc=manifest["created_utc"],
+                publicationUtc=None, author=None, archives=archives)
+
+
+def account(row, before, bars, i, lag):
+    signal = bars[i - lag]
+    return dict(signalDay=signal["day_utc"], signalLine=i - lag + 2, signalClose=signal["close"],
+                signal=row["signal"], held=row["held"], action=row["action"],
+                notional=row["notional"], cost=row["cost"], cash=row["cash"],
+                quantity=row["quantity"], equityBefore=before, equity=row["equity"],
+                dailyReturn=row["equity"] / before - 1)
+
+
+def explain_value(bars, idea, benchmarks, metric, day):
+    """Rebuild the selected rule and its correct benchmark, even for a one-day query."""
+    number = METRICS.index(metric)
+    fee, lag = CASES[number]
+    targets = methods.strategy(bars, idea["family"], idea["period"])
+    if lag == 2:
+        targets = [0] + targets[:-1]
+    rule = methods.run_case(bars, targets, fee)[1]
+    hold = methods.run_case(bars, [1] * len(bars), fee)[1]
+    # The delayed case compares against the ordinary one-day 10 bps benchmark.
+    ref = benchmarks[0 if fee == 10 else 1]
+    require(sha(compact(rule)) == idea["ledgers"][number] and sha(compact(hold)) == ref,
+            "EXPLAIN_LEDGER")
+    count = (STOP - BEGIN).days
+    require(len(rule) == len(hold) == count, "EXPLAIN_WINDOW")
+    previous_rule = previous_hold = INITIAL
+    deltas, rows = [], []
+    for i, (a, b) in enumerate(zip(rule, hold, strict=True), (BEGIN - START).days):
+        candle = bars[i]
+        require(candle["day_utc"] == str(START + i * DAY), "EXPLAIN_WINDOW")
+        portfolio = account(a, previous_rule, bars, i, lag)
+        benchmark = account(b, previous_hold, bars, i, 1)
+        previous_rule, previous_hold = a["equity"], b["equity"]
+        delta = portfolio["dailyReturn"] - benchmark["dailyReturn"]
+        deltas.append(delta)
+        if day is None or candle["day_utc"] == str(day):
+            rows.append(dict(day=candle["day_utc"], sourceLine=i + 2, close=candle["close"],
+                             tradable=candle["tradable"] == "true", rule=portfolio, hold=benchmark,
+                             excessBps=delta * 10_000, contributionBps=delta * 10_000 / count))
+    # Preserve the protocol's reduction order; do not sum rounded display fields.
+    value = float(np.mean(deltas) * 10_000)
+    require(compact(value) == compact(idea[metric]), "EXPLAIN_VALUE")
+    require(len(rows) == (1 if day else count), "EXPLAIN_DAY")
+    return dict(metric=metric, valueBps=value, unit="bp/day",
+                formula="10000 * mean((rule[t]/rule[t-1]-1) - (hold[t]/hold[t-1]-1))",
+                firstDay=str(BEGIN), lastDay=str(STOP - DAY), days=count, initialUsdt=INITIAL,
+                feeBps=fee, lagDays=lag, holdLagDays=1, ruleLedgerSha256=idea["ledgers"][number],
+                holdLedgerSha256=ref, rows=rows)
+
+
+def explain(root, version, reports, digest, arm, slot, metric, day=None):
+    require(arm in methods.ARMS and type(slot) is int and 1 <= slot <= 12, "EXPLAIN_SLOT")
+    require(metric in METRICS, "EXPLAIN_METRIC")
+    require(day is None or type(day) is date and BEGIN <= day < STOP, "EXPLAIN_DAY")
+    proof = audit(root, version, reports, digest)
+    require(proof["status"] == "MATCH", "EXPLAIN_BLOCKED")
+    raw = artifact(reports.resolve() / digest, "primary.json", proof["evidenceSha256"])
+    saved = json.loads(raw)
+    idea = saved[arm][slot - 1]
+    symbol = idea["symbol"]
+    bars = read_dataset(root, version, validation=False)[symbol]
+    provenance = source(root, version, symbol, bars)
+    value = explain_value(bars, idea, saved["benchmarks"][symbol], metric, day)
+    return dict(scope="development-only", dataset=version, protocol=saved["protocol"],
+                summarySha256=digest, evidenceSha256=proof["evidenceSha256"],
+                engineSha256=proof["engineSha256"], verifierSha256=proof["verifierSha256"],
+                explainerSha256=sha(Path(__file__).read_bytes()), arm=arm, slot=slot,
+                rule={k: idea[k] for k in ("id", "symbol", "family", "period", "seed")},
+                source=provenance, **value)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--root", type=Path, required=True)
+    cli.add_argument("--dataset", required=True, help="Pinned development dataset SHA-256")
+    cli.add_argument("--reports", type=Path, required=True)
+    cli.add_argument("--sha256", required=True, help="Pinned L32 summary SHA-256")
+    cli.add_argument("--arm", choices=methods.ARMS, required=True)
+    cli.add_argument("--slot", type=int, required=True, help="One-based position in the arm (1..12)")
+    cli.add_argument("--metric", choices=METRICS, required=True)
+    cli.add_argument("--day", type=date.fromisoformat, help="Show just one UTC date in 2020")
+    args = cli.parse_args(argv)
+    try:
+        result = explain(args.root, args.dataset, args.reports, args.sha256,
+                         args.arm, args.slot, args.metric, args.day)
+        print(json.dumps(result, allow_nan=False, sort_keys=True))
+    except DataError as error:
+        print(str(error).split()[0], file=sys.stderr)
+        return 2
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, RuntimeError,
+            ImportError, AttributeError, IndexError, subprocess.SubprocessError):
+        print("EXPLAIN_INPUT", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
