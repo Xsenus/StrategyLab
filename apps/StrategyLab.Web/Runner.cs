@@ -114,6 +114,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 return;
             }
             var start = WorkerProcess.Create(storage.Root);
+            await using var profiles = spec.Mode == "research" ? ModelProfiles.Prepare(start) : null;
             using var budget = WorkerBudget.Prepare(start);
             var request = JsonSerializer.Serialize(new
             {
@@ -173,6 +174,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 {
                     var study = m.GetProperty("research");
                     var enabled = study.GetProperty("model").GetBoolean();
+                    if (profiles != null && !await profiles.ConfirmAsync(enabled, token))
+                    {
+                        await db.Fail(job, "AUDIT_FAILED", stop);
+                        return;
+                    }
                     var picks = rows.EnumerateArray().ToArray();
                     if (picks.Length != (enabled ? 6 : 3) ||
                         picks.Count(r => r.GetProperty("proposal").GetProperty("arm").GetString() == "baseline") != 3 ||
