@@ -86,8 +86,15 @@ class RegistryRollback(unittest.TestCase):
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
-        runner = runner.replace("await StopWorker(worker);",
-                                "try { await StopWorker(worker); } catch (Exception e) { Probe.Primary = e; throw; }")
+        # Trigger each collision only after the real parser rejected the reply.
+        boundary = "            finally\n            {\n                await StopWorker(worker);"
+        assert runner.count(boundary) == 1
+        runner = runner.replace(boundary, """
+            catch (WorkerOutput.InvalidReply) { Probe.Rejected(); throw; }
+            finally
+            {
+                try { await StopWorker(worker); Probe.AfterStop(); }
+                catch (Exception e) { Probe.Primary = e; throw; }""")
         runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
         (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
         contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
@@ -136,7 +143,8 @@ class RegistryRollback(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
         if stage not in ("lease", "exit"):
-            self.assertEqual(started.exists(), cause == "response" or not expected.startswith("failed "))
+            self.assertEqual(started.exists(), stage == "collision" or cause == "response"
+                             or not expected.startswith("failed "))
 
     def test_worker_must_send_one_final_digest_and_no_other_output(self):
         # The synthetic worker writes valid artifacts and, on Windows, releases
@@ -153,6 +161,10 @@ class RegistryRollback(unittest.TestCase):
             ('print("x"*66, end="", flush=True)\nimport time\ntime.sleep(60)', "failed AUDIT_FAILED 0 0"),
             ('print("x"*1000000, file=sys.stderr)\nprint("DISK_LIMIT", file=sys.stderr)\nsys.exit(3)',
              "failed DISK_LIMIT 0 0"),
+            ('print("DISK_LIMIT", file=sys.stderr)\nprint(" "*12288, file=sys.stderr)\nsys.exit(3)',
+             "failed DISK_LIMIT 0 0"),
+            ('print("DISK_LIMIT", file=sys.stderr)\nprint("\\n"*8192+"warning", file=sys.stderr)\nsys.exit(3)',
+             "failed CALCULATION 0 0"),
             ('print(3)\nprint(3)\nprint(95)\nprint(digest)', "completed - 1 1"),
         )
         self.assertEqual(original.count(b"print(digest)"), 1)
@@ -161,6 +173,23 @@ class RegistryRollback(unittest.TestCase):
                 with self.subTest(lines=lines):
                     target.write_bytes(original.replace(b"print(digest)", lines.encode("ascii")))
                     self.check_attempt("snapshot", "response", expected)
+        finally:
+            target.write_bytes(original)
+
+    def test_invalid_reply_with_another_failure_never_commits(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        self.assertEqual(original.count(b"print(digest)"), 1)
+        try:
+            target.write_bytes(original.replace(b"print(digest)", b"print(digest)\nprint(digest)"))
+            for cause, expected in (
+                ("deadline", "failed TIME_LIMIT 0 0"),
+                ("lost", "running - 0 0"),
+                ("stop-win32", "failed WORKER_UNAVAILABLE 0 0"),
+                ("stop-io", "failed ARTIFACT 0 0"),
+            ):
+                with self.subTest(cause=cause):
+                    self.check_attempt("collision", cause, expected)
         finally:
             target.write_bytes(original)
 

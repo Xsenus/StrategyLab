@@ -1,26 +1,38 @@
 static class WorkerError
 {
-    // Drain stderr concurrently but retain only its tail. A discarded prefix
-    // must not turn a suffix of an oversized warning into a diagnostic code.
+    // Only the start of the last nonblank line matters to Classify. Preserve
+    // it across arbitrary blank lines without buffering whole diagnostics.
     internal static async Task<string> ReadTail(StreamReader input, CancellationToken token)
     {
-        var current = new char[4096];
-        var prior = new char[current.Length];
-        int kept = 0;
-        bool partial = false;
+        var block = new char[4096];
+        var line = new char[65];
+        int used = 0, end = 0;
+        bool start = true;
         while (true)
         {
-            int read = await input.ReadBlockAsync(current, token);
-            if (read < current.Length)
+            int read = await input.ReadAsync(block, token);
+            if (read == 0) return new string(line, 0, end);
+            for (int i = 0; i < read; i++)
             {
-                string tail = string.Concat(prior.AsSpan(0, kept), current.AsSpan(0, read));
-                if (!partial) return tail;
-                int firstEnd = tail.IndexOfAny(['\r', '\n']);
-                return firstEnd < 0 ? "" : tail[(firstEnd + 1)..];
+                char c = block[i];
+                if (c is '\r' or '\n')
+                {
+                    start = true;
+                    continue;
+                }
+                bool blank = char.IsWhiteSpace(c);
+                if (start)
+                {
+                    if (blank) continue;
+                    start = false;
+                    used = 0;
+                }
+                if (used < line.Length) line[used++] = c;
+                // Keep one nonblank overflow character so trimming a long
+                // gap cannot turn "DISK_LIMIT ... x" into an exact code.
+                else if (!blank) line[^1] = c;
+                if (!blank) end = used;
             }
-            partial = kept != 0 && prior[^1] is not ('\r' or '\n');
-            (current, prior) = (prior, current);
-            kept = read;
         }
     }
 

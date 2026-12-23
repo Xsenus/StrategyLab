@@ -50,7 +50,7 @@ async Task CheckTail(string text, string expected)
 {
     using var source = new StreamReader(new Chunks(Encoding.UTF8.GetBytes(text), 37));
     var tail = await WorkerError.ReadTail(source, stop.Token);
-    if (tail.Length >= 8192 || WorkerError.Classify(3, tail) != expected)
+    if (tail.Length > 65 || WorkerError.Classify(3, tail) != expected)
         throw new Exception($"Unexpected diagnostic at length {text.Length}");
 }
 foreach (int n in new[] { 0, 4095, 4096, 4097, 8191, 8192, 8193, 1048576 })
@@ -58,6 +58,23 @@ foreach (int n in new[] { 0, 4095, 4096, 4097, 8191, 8192, 8193, 1048576 })
 await CheckTail(new string('x', 4096) + "DISK_BUSY" + new string(' ', 4096), "CALCULATION");
 await CheckTail(new string('x', 4095) + "\nDISK_BUSY" + new string(' ', 4096), "DISK_BUSY");
 await CheckTail(new string('x', 8192) + "\nAUDIT_BAD\n", "AUDIT_FAILED");
+foreach (int n in new[] { 4095, 4096, 4097, 8191, 8192, 8193, 12288, 1048576 })
+{
+    string blanks = new(' ', n);
+    string lines = new('\n', n);
+    await CheckTail("DISK_LIMIT\n" + lines, "DISK_LIMIT");
+    await CheckTail("DISK_LIMIT\n" + blanks, "DISK_LIMIT");
+    await CheckTail(blanks + "DISK_LIMIT" + blanks, "DISK_LIMIT");
+    await CheckTail("DISK_LIMIT" + blanks + "x", "CALCULATION");
+    await CheckTail("DISK_LIMIT\r" + lines + "warning" + blanks, "CALCULATION");
+    await CheckTail("DISK_LIMIT\n" + blanks + "DISK_BUSY\r\n" + lines, "DISK_BUSY");
+    await CheckTail("DISK_LIMIT\n" + new string('x', n) + "DISK_BUSY", "CALCULATION");
+    await CheckTail("DIGEST_MISMATCH " + new string('x', n) + lines, "DATA_CHANGED");
+    await CheckTail("AUDIT_" + new string('x', n) + lines, "AUDIT_FAILED");
+}
+await CheckTail("DISK_LIMIT\r\n" + new string('\u2003', 12288) + "\t\r\n", "DISK_LIMIT");
+await CheckTail("DISK_LIMIT\t" + new string('\t', 8192) + "DISK_BUSY", "CALCULATION");
+await CheckTail(new string('\n', 12288), "CALCULATION");
 Console.WriteLine("OK");
 
 sealed class Chunks(byte[] data, int length) : MemoryStream(data)
