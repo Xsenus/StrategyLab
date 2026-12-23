@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +17,11 @@ class QueueGate(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for the browser clock fixture")
+    def test_browser_stop_deadline_and_receipt(self):
+        subprocess.run(["node", str(Path(__file__).with_name("queue_timeout.cjs"))],
+                       check=True, timeout=15, cwd=self.root)
 
     def cli(self, action, database="strategylab_test", code=0):
         env = dict(os.environ, STRATEGYLAB_DATABASE=database)

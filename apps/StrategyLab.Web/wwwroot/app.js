@@ -95,12 +95,13 @@ const escape = (s) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-async function api(path, body) {
+async function api(path, body, signal) {
   const r = await fetch(
     "/api/" + path,
     body === undefined
-      ? {}
+      ? { signal }
       : {
+          signal,
           method: "POST",
           headers: { "Content-Type": "application/json", "X-StrategyLab": "1" },
           body: JSON.stringify(body),
@@ -164,7 +165,28 @@ function navigate() {
   if (route === "overview") requestAnimationFrame(draw);
 }
 window.addEventListener("hashchange", navigate);
-let queueBusy = false;
+let queueBusy = false,
+  lastStop = null;
+
+async function queueRequest(path, body) {
+  const controller = new AbortController();
+  let deadline;
+  try {
+    // A server can commit the stop even if the response never reaches us.
+    // Bound the entire read. A late response cannot settle this promise twice.
+    return await Promise.race([
+      api(path, body, controller.signal),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => {
+          controller.abort();
+          reject(Error("QUEUE_TIMEOUT"));
+        }, 12000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
 function queueBlock() {
   if (queueBusy) return "Дождитесь подтверждения состояния очереди.";
   if (state.queueStopped === true) return "Очередь остановлена. Запуск новых заданий закрыт.";
@@ -175,28 +197,33 @@ function queueBlock() {
 function renderQueue() {
   const stopped = state.queueStopped === true,
     open = state.queueStopped === false,
+    confirmed = lastStop !== null,
     button = $("queueStop");
   $("start").disabled = !!queueBlock() || submitting;
   const phase = stopped ? "stopped" : open ? "open" : "unknown";
-  $("testFlag").hidden = !state.test;
+  $("testFlag").hidden = !lastStop?.test;
   if ($("queue").dataset.state === phase &&
       button.getAttribute("aria-disabled") === String(queueBusy)) return;
   $("queue").dataset.state = phase;
+  if (!open && !completed() && !report)
+    $("empty").innerHTML = "<h2>Завершённых расчётов пока нет</h2>";
   $("queueStatus").textContent = queueBusy
-    ? stopped ? "Проверяем очередь…" : "Останавливаем очередь…"
+    ? confirmed ? "Проверяем очередь…" : "Останавливаем очередь…"
     : stopped ? "Очередь остановлена" : open ? "Очередь открыта" : "Состояние очереди неизвестно";
   $("queueHint").textContent = stopped
     ? "Новые задания не запускаются. Возобновить очередь можно из папки проекта в PowerShell."
-    : "Остановка запретит новые запуски. Текущий расчёт продолжится.";
-  $("queueResume").hidden = !stopped;
-  button.textContent = stopped ? "Проверить статус" : "Остановить очередь";
+    : confirmed
+      ? "Подтверждена остановка при последней связи. Проверьте текущий статус перед возобновлением в PowerShell."
+      : "Остановка запретит новые запуски. Текущий расчёт продолжится.";
+  $("queueResume").hidden = !confirmed;
+  button.textContent = confirmed ? "Проверить статус" : "Остановить очередь";
   button.setAttribute("aria-disabled", String(queueBusy));
   if (stopped) $("queueError").textContent = "";
   if ($("new").open && !submitting) setup();
 }
 $("queueStop").onclick = async () => {
   if (queueBusy) return;
-  if (state.queueStopped === true) {
+  if (lastStop !== null) {
     queueBusy = true;
     renderQueue();
     await poll();
@@ -211,8 +238,9 @@ $("queueStop").onclick = async () => {
   $("queueError").textContent = "";
   renderQueue();
   try {
-    const data = await api("queue/stop", {});
+    const data = await queueRequest("queue/stop", {});
     if (data?.queueStopped !== true || typeof data.test !== "boolean") throw Error();
+    lastStop = { test: data.test };
     state.queueStopped = true;
     state.test = data.test;
     $("test").hidden = !data.test;
@@ -230,8 +258,11 @@ async function poll() {
   const token = ++pollSeq;
   clearTimeout(timer);
   try {
-    const data = await api("state");
+    const data = await queueRequest("state");
     if (token !== pollSeq) return;
+    if (typeof data?.queueStopped !== "boolean" || typeof data.test !== "boolean" ||
+        !Array.isArray(data.jobs) || !Array.isArray(data.datasets)) throw Error();
+    lastStop = data.queueStopped ? { test: data.test } : null;
     const changed = JSON.stringify(data) !== JSON.stringify(state);
     const hadJob = !!active();
     state = data;
@@ -286,8 +317,9 @@ async function poll() {
               finished.variants +
               ".",
       );
-      if (finished.state === "completed") await load(finished);
-    } else if (!run && completed() && !observedId) await load(completed());
+      // Report loading has its own sequence and must not suspend queue polling.
+      if (finished.state === "completed") void load(finished);
+    } else if (!run && completed() && !observedId) void load(completed());
     else if (!completed() && !report) {
       $("empty").innerHTML = state.queueStopped || job
         ? "<h2>Завершённых расчётов пока нет</h2>"
