@@ -30,6 +30,19 @@ def frame(kind, data):
     sys.stdout.buffer.flush()
 
 
+def frames(buffer, chunk):
+    buffer.extend(chunk)
+    while len(buffer) >= HEADER.size:
+        kind, size = HEADER.unpack_from(buffer)
+        require(0 < size <= MAX_FRAME)
+        end = HEADER.size + size
+        if len(buffer) < end:
+            return
+        data = bytes(buffer[HEADER.size:end])
+        del buffer[:end]
+        yield kind, data
+
+
 class Sender(Checkpoints):
     """Reuse the ordinary checkpoint encoder without opening any writable files."""
 
@@ -121,15 +134,7 @@ class Receiver:
         yield b"S", None
 
     def feed(self, chunk):
-        self.buffer.extend(chunk)
-        while len(self.buffer) >= HEADER.size:
-            kind, size = HEADER.unpack_from(self.buffer)
-            require(0 < size <= MAX_FRAME)
-            end = HEADER.size + size
-            if len(self.buffer) < end:
-                return
-            data = bytes(self.buffer[HEADER.size:end])
-            del self.buffer[:end]
+        for kind, data in frames(self.buffer, chunk):
             tag, index = next(self.expected, (None, None))
             require(kind == tag)
             if kind == b"P":

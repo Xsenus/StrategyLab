@@ -7,7 +7,10 @@ var argsIn = await Console.In.ReadToEndAsync();
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var start = WorkerProcess.Create(args[1]);
 long bytes = args.Length > 2 ? long.Parse(args[2]) << 20 : WorkerBudget.DefaultBytes;
-await using var profiles = args.Length == 4 && args[3] is "model" or "stop-model" or "check-model" or "check-controls" or "check-grid"
+bool isolatedResearch = args.Length == 4 && args[3] is "research" or "research-controls";
+await using var research = isolatedResearch ? ModelProfiles.PrepareResearch(start) : null;
+bool confirmProfiles = isolatedResearch || (args.Length == 4 && args[3] is "check-model" or "check-controls" or "check-grid");
+await using var profiles = confirmProfiles || (args.Length == 4 && args[3] is "model" or "stop-model")
     ? ModelProfiles.Prepare(start, grid: args[3] == "check-grid") : null;
 using var budget = WorkerBudget.Prepare(start, bytes);
 using var worker = Process.Start(start) ?? throw new IOException();
@@ -68,8 +71,9 @@ try
         return 3;
     }
     Console.Error.Write(await stderr);
-    if (worker.ExitCode == 0 && args.Length == 4 && args[3] is "check-model" or "check-controls" or "check-grid" &&
-        (profiles == null || !await profiles.ConfirmAsync(args[3] != "check-controls", timeout.Token)))
+    if (worker.ExitCode == 0 && confirmProfiles &&
+        ((isolatedResearch && (research == null || !await research.ConfirmAsync(true, timeout.Token))) ||
+         profiles == null || !await profiles.ConfirmAsync(args[3] is not ("check-controls" or "research-controls"), timeout.Token)))
     {
         Console.Error.WriteLine("AUDIT_FAILED");
         return 4;

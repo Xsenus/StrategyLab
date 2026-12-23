@@ -37,9 +37,19 @@ def candidate(symbol, family, n):
     return dict(id=f"{symbol[:3]}-{family}-{n}", symbol=symbol, family=family, period=n)
 
 
+def calibration_ideas(seed):
+    rng = random.Random(seed)
+    periods = (10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 100, 120)
+    return [candidate(s, f, rng.choice(periods)) for s in SYMBOLS for f in FAMILIES]
+
+
+def candidate_pool():
+    return [candidate(s, f, n) for s in SYMBOLS for f in COMBOS for n in range(5, 121)]
+
+
 def calibration(series, replay, seed, progress):
     """Explicitly slice before computing any signal, benchmark or feature."""
-    rng = random.Random(seed)
+    ideas = iter(calibration_ideas(seed))
     records = []
     for symbol in SYMBOLS:
         bars = series[symbol][:TRAIN_END]
@@ -52,14 +62,14 @@ def calibration(series, replay, seed, progress):
         hold = run([1] * len(bars))
         costly = run([1] * len(bars), 20)
         for family in FAMILIES:
-            n = rng.choice([10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 100, 120])
-            weights = strategy(bars, family, n)
+            idea = next(ideas)
+            weights = strategy(bars, family, idea["period"])
             m, _, _, daily = run(weights)
             stress = run(weights, 20)[3]
             delayed = run([0] + weights[:-1])[3]
             records.append(
                 dict(
-                    **candidate(symbol, family, n),
+                    **idea,
                     edge=float((daily - hold[3]).mean() * 1e4),
                     stress=float((stress - costly[3]).mean() * 1e4),
                     late=float((delayed - hold[3]).mean() * 1e4),
@@ -98,8 +108,8 @@ def _model():
     return agents_lab
 
 
-def select_candidates(pool, training, seed):
-    model = _model()
+def select_candidates(pool, training, seed, *, model_factory=None):
+    model = _model() if model_factory is None else model_factory()
     if model is None:
         # Keep the offline control arm alive, never label it as a model run.
         picks = random.Random(seed).sample(pool, BUDGET)
@@ -152,7 +162,7 @@ def select_candidates(pool, training, seed):
     return [dict(item) for item in picks], True
 
 
-def plan_night(series, spec, previous, replay, progress, *, dataset):
+def plan_night(series, spec, previous, replay, progress, *, dataset, model_factory=None):
     if set(series) != set(SYMBOLS) or any(len(bars) != TRAIN_END for bars in series.values()):
         raise DataError("AUDIT_TRAINING_LEAK")
     if set(spec) != set(NIGHT) | {"day"} or spec != {**NIGHT, "day": spec["day"]}:
@@ -165,11 +175,11 @@ def plan_night(series, spec, previous, replay, progress, *, dataset):
     catalog_id = sha(encode(sources))
     training = calibration(series, replay, seed, progress)
     used = set(previous) | {x["id"] for x in training}
-    pool = [candidate(s, f, n) for s in SYMBOLS for f in COMBOS for n in range(5, 121)]
+    pool = candidate_pool()
     available = {p["id"]: p for p in pool if p["id"] not in used}
     if len(available) < 2 * BUDGET:
         raise DataError("POOL_EXHAUSTED")
-    picks, online = select_candidates(list(available.values()), training, seed)
+    picks, online = select_candidates(list(available.values()), training, seed, model_factory=model_factory)
     jobs, book = [], {}
     for pick in picks:
         c = available[pick["id"]]
@@ -202,8 +212,8 @@ def plan_night(series, spec, previous, replay, progress, *, dataset):
     )
 
 
-def review(row, daily, seed):
-    model = _model()
+def review(row, daily, seed, *, model_factory=None):
+    model = _model() if model_factory is None else model_factory()
     if model is None:
         return {"verdict": "INSUFFICIENT", "reasons": ["Модуль критика недоступен."]}
     result = model.critique(dict(row), daily.tolist(), seed)

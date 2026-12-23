@@ -39,7 +39,14 @@ if __name__ == "__main__":
         sys.exit(84)
     os.environ["STRATEGYLAB_WINDOWS_QUEUE"] = "1"
     try:
-        script = "grid_windows.py" if "STRATEGYLAB_WINDOWS_GRID" in os.environ else "search.py"
+        if sys.argv[-1] == "--isolated-research" or "STRATEGYLAB_RESEARCH_PIPE" in os.environ:
+            if (sys.argv[-1] != "--isolated-research" or not os.environ.get("STRATEGYLAB_RESEARCH_PIPE")
+                    or "STRATEGYLAB_WINDOWS_GRID" in os.environ):
+                sys.exit(84)
+            sys.argv.pop()
+            script = "research_windows.py"
+        else:
+            script = "grid_windows.py" if "STRATEGYLAB_WINDOWS_GRID" in os.environ else "search.py"
         runpy.run_path(str(Path(__file__).with_name(script)), run_name="__main__")
     except MemoryError:
         sys.exit(85)

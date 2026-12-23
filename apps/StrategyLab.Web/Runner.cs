@@ -115,6 +115,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             }
             var start = WorkerProcess.Create(storage.Root);
             await using var profiles = ModelProfiles.Prepare(start, grid: spec.Mode != "research");
+            await using var research = spec.Mode == "research" ? ModelProfiles.PrepareResearch(start) : null;
             using var budget = WorkerBudget.Prepare(start);
             var request = JsonSerializer.Serialize(new
             {
@@ -163,7 +164,8 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr), stop);
                     return;
                 }
-                if (spec.Mode != "research" && profiles != null && !await profiles.ConfirmAsync(true, token))
+                var calculations = spec.Mode == "research" ? research : profiles;
+                if (calculations != null && !await calculations.ConfirmAsync(true, token))
                 {
                     await db.Fail(job, "AUDIT_FAILED", stop);
                     return;

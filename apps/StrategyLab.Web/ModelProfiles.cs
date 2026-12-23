@@ -4,13 +4,13 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 
 // Only the owner creates names and directories. No path, profile name or cleanup
-// instruction is ever accepted from the worker. One connection per grid or model call.
+// instruction is ever accepted from the worker. One connection per profile.
 internal sealed class ModelProfiles : IAsyncDisposable
 {
     readonly CancellationTokenSource stop = new();
     readonly Task<bool> serving;
-    readonly bool grid;
-    int Calls => grid ? 1 : 14;
+    readonly bool checkInstallation;
+    readonly int calls;
     readonly bool expected;
     int requested;
     int released;
@@ -34,7 +34,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
     // No result may be published until Serve has closed the pipe successfully.
     internal async Task<bool> ConfirmAsync(bool enabled, CancellationToken token)
     {
-        if (Volatile.Read(ref released) != Calls) stop.Cancel();
+        if (Volatile.Read(ref released) != calls) stop.Cancel();
         try
         {
             if (!await serving.WaitAsync(TimeSpan.FromSeconds(5), token)) return false;
@@ -44,25 +44,40 @@ internal sealed class ModelProfiles : IAsyncDisposable
             stop.Cancel();
             return false;
         }
-        int count = expected ? Calls : 0;
-        return enabled == expected && (grid || Installed() == expected) && requested == count && released == count;
+        int count = expected ? calls : 0;
+        return enabled == expected && (!checkInstallation || Installed() == expected) && requested == count && released == count;
     }
 
     internal static ModelProfiles? Prepare(ProcessStartInfo start, bool grid = false)
     {
         if (!OperatingSystem.IsWindows()) return null;
-        bool expected = grid || Installed();
         if (grid) start.Environment["STRATEGYLAB_WINDOWS_GRID"] = "1";
+        return Listen(start, "STRATEGYLAB_MODEL_PIPE", grid ? 1 : 14, checkInstallation: !grid);
+    }
+
+    // One session each for the calculation and its independent reconstruction.
+    // These profiles stay active while the second channel handles model calls.
+    internal static ModelProfiles? PrepareResearch(ProcessStartInfo start)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        start.ArgumentList.Add("--isolated-research");
+        return Listen(start, "STRATEGYLAB_RESEARCH_PIPE", 2, checkInstallation: false);
+    }
+
+    static ModelProfiles Listen(ProcessStartInfo start, string key, int calls, bool checkInstallation)
+    {
+        bool expected = !checkInstallation || Installed();
         var name = $"StrategyLab.Model.{Guid.NewGuid():N}";
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
-        start.Environment["STRATEGYLAB_MODEL_PIPE"] = name;
-        return new ModelProfiles(pipe, expected, grid);
+        start.Environment[key] = name;
+        return new ModelProfiles(pipe, expected, calls, checkInstallation);
     }
 
-    ModelProfiles(NamedPipeServerStream pipe, bool expected, bool grid)
+    ModelProfiles(NamedPipeServerStream pipe, bool expected, int calls, bool checkInstallation)
     {
-        this.grid = grid;
+        this.calls = calls;
+        this.checkInstallation = checkInstallation;
         this.expected = expected;
         serving = Serve(pipe, stop.Token);
     }
@@ -85,8 +100,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
             var signal = new byte[1];
             try
             {
-                // One grid, or a proposal and six critiques twice for research.
-                for (int i = 0; i < Calls; i++)
+                for (int i = 0; i < calls; i++)
                 {
                     try { await pipe.WaitForConnectionAsync(token); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested)
