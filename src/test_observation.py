@@ -188,6 +188,86 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "OBS_REPLAY"):
                 obs.report(self.root)
 
+    def test_report_anchor_accepts_only_a_verified_prefix(self):
+        registration = obs.report(self.root)["head"]
+        self.move()
+        obs.observe(self.root)
+        first = obs.report(self.root)["head"]
+        self.move(1)
+        obs.observe(self.root)
+        latest = obs.report(self.root)["head"]
+        for anchor in (registration, first, latest):
+            with self.subTest(anchor=anchor):
+                result = obs.report(self.root, anchor=anchor)
+                self.assertEqual((result["verified_anchor"], result["head"]), (anchor, latest))
+                detail = obs.report(self.root, self.first.date(), anchor)
+                self.assertEqual(detail["verified_anchor"], anchor)
+        # A self-consistent shortened copy passes ordinary integrity checks.
+        with obs.connection(self.root) as db:
+            db.execute("DELETE FROM event WHERE seq=2")
+            db.execute("UPDATE pilot SET head=?", (first,))
+        self.assertEqual(obs.report(self.root)["head"], first)
+        with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
+            obs.report(self.root, anchor=latest)
+        with self.assertRaisesRegex(DataError, "INVALID_ID"):
+            obs.report(self.root, anchor="bad")
+
+    def test_report_is_a_read_only_snapshot_while_writer_is_pending(self):
+        self.move()
+        obs.observe(self.root)
+        original = obs.report(self.root)
+        with obs.connection(self.root) as writer:
+            writer.execute("UPDATE pilot SET head='pending'")
+            self.assertEqual(obs.report(self.root), original)
+            writer.rollback()
+        with obs.connection(self.root, read_only=True) as db:
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute("UPDATE pilot SET head='forbidden'")
+        self.assertEqual(obs.report(self.root), original)
+
+    def test_rehashed_events_require_exact_attempt_clock_and_status(self):
+        self.move(0, 160)
+        original = obs.observe(self.root)
+        self.move(1)
+        for change in (dict(attempt=True), dict(attempt=1.0), dict(extra=1),
+                       dict(status="PENDING"), dict(status="OBS_INPUT"),
+                       dict(recorded="2026-12-20T03:00:00.0000001+00:00"),
+                       dict(recorded="2026-12-20T03:00:00"), dict(recorded=None)):
+            self.check_corrupt_event(obs.encode(dict(original, **change)), "OBS_(CLOCK|EVENT)")
+        raw = obs.encode(original)
+        for name in ("attempt", "timely", "tradable"):
+            field = f'"{name}":'.encode()
+            self.check_corrupt_event(raw.replace(field, field + b' null, ' + field, 1), "OBS_EVENT")
+
+    def check_corrupt_event(self, raw, code):
+        with obs.connection(self.root) as db:
+            digest = obs.sha(obs.sha(obs.encode(self.spec)).encode() + raw)
+            db.execute("UPDATE event SET payload=?, digest=?", (raw, digest))
+            db.execute("UPDATE pilot SET head=?", (digest,))
+        with self.assertRaisesRegex(DataError, code):
+            obs.report(self.root)
+
+    def test_error_events_cannot_impersonate_calendar_states(self):
+        self.move()
+        with patch.object(obs, "inputs", side_effect=DataError("PENDING")):
+            event = obs.observe(self.root)
+        self.assertEqual(event["status"], "OBS_INPUT")
+        self.move(1)
+        self.assertEqual(obs.report(self.root)["missing_first_30"], ["2026-12-20"])
+        for status in ("PENDING", "MISSING_RUN", "DEMO_ONLY", None):
+            self.check_corrupt_event(obs.encode(dict(event, status=status)), "OBS_EVENT")
+
+    def test_registration_is_unambiguous_even_if_head_is_recomputed(self):
+        raw = obs.encode(self.spec)
+        for body in (raw.replace(b'"bps": 10', b'"bps": 10.0'),
+                     raw.replace(b'"schema": 1', b'"schema": 0, "schema": 1'),
+                     obs.encode(dict(self.spec, extra=True)),
+                     obs.encode(dict(self.spec, started="2026-12-19T07:20:00+07:00"))):
+            with obs.connection(self.root) as db:
+                db.execute("UPDATE pilot SET spec=?, head=?", (body, obs.sha(body)))
+            with self.assertRaisesRegex(DataError, "OBS_(CLOCK|SPEC)"):
+                obs.report(self.root)
+
     def test_complete_source_profiles(self):
         self.move()
         valid = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
