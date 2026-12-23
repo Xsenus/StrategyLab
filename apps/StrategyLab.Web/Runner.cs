@@ -34,8 +34,9 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             if (spec.Mode == "research")
             {
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
-                previous = await db.Previous(storage, spec.Day);
+                previous = await db.Previous(storage, spec.Day, token);
             }
+            token.ThrowIfCancellationRequested();
             var start = WorkerProcess.Create(storage.Root);
             using var budget = WorkerBudget.Prepare(start);
             using var worker = Process.Start(start) ?? throw new IOException();
@@ -98,9 +99,13 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                         throw new InvalidDataException();
                 }
                 foreach (var row in rows.EnumerateArray())
+                {
+                    token.ThrowIfCancellationRequested();
                     storage.Artifact(digest, row.GetProperty("id").GetString()!, row.GetProperty("hash").GetString()!);
+                }
+                token.ThrowIfCancellationRequested();
                 if (m.TryGetProperty("bootstrap", out var hash)) storage.Artifact(digest, "bootstrap", hash.GetString()!);
-                await db.Complete(job, m.GetProperty("fingerprint").GetString()!, digest, rows.GetArrayLength());
+                await db.Complete(job, m.GetProperty("fingerprint").GetString()!, digest, rows.GetArrayLength(), token);
             }
             finally
             {
