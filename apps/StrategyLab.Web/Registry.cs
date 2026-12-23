@@ -29,7 +29,7 @@ sealed class Registry(NpgsqlDataSource pool)
     {
         const string fields = """
             select j.id,j.state,j.spec::text,j.created_at,j.updated_at,j.progress,j.attempts,
-                   j.error,j.dataset,r.variants,r.digest
+                   j.error,j.dataset,r.variants,r.digest,r.fingerprint
             from search_job j left join search_result r using (fingerprint)
             """;
         await using var cmd = id.HasValue
@@ -42,7 +42,8 @@ sealed class Registry(NpgsqlDataSource pool)
                 JsonSerializer.Deserialize<JsonElement>(reader.GetString(2)),
                 reader.GetDateTime(3), reader.GetDateTime(4), reader.GetInt32(5), reader.GetInt32(6),
                 reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8),
-                reader.IsDBNull(9) ? 0 : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetString(10)));
+                reader.IsDBNull(9) ? 0 : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         return rows;
     }
     public async Task<bool> Enqueue(Request request, string dataset)

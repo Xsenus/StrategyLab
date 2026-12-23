@@ -20,7 +20,7 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
 {
     var ctx = new DefaultHttpContext { RequestServices = app.Services };
     var req = ctx.Request;
-    req.Method = route.StartsWith("/runs/") ? "GET" : "POST";
+    req.Method = route.StartsWith("/runs/") || route == "/studies/{id}" ? "GET" : "POST";
     req.ContentType = "application/json";
     req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
     req.ContentLength = req.Body.Length;
@@ -37,10 +37,30 @@ static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data
 string Pin(string profile, bool validation = false)
 {
     string dir = validation ? Path.Combine(storage.Root, "validation") : storage.Root;
-    var manifest = JsonSerializer.SerializeToUtf8Bytes(new { profile });
+    var series = new Dictionary<string, object>();
+    var quality = new Dictionary<string, object>();
+    var stop = validation ? "2024-01-01" : "2021-01-01";
+    foreach (var symbol in new[] { "BTC/USDT", "ETH/USDT" })
+    {
+        var id = Hash(Encoding.UTF8.GetBytes(symbol + stop));
+        var path = Directory.CreateDirectory(Path.Combine(dir, "snapshots", id)).FullName;
+        var source = Encoding.UTF8.GetBytes("synthetic source " + symbol);
+        var bars = Encoding.UTF8.GetBytes("synthetic bars " + symbol);
+        File.WriteAllBytes(Path.Combine(path,"source.csv"), source);
+        File.WriteAllBytes(Path.Combine(path,"bars.csv"), bars);
+        var rows = validation ? 1956 : 861;
+        var meta = JsonSerializer.SerializeToUtf8Bytes(new { id, schema = "daily-v1", symbol,
+            timeframe = "1d", as_of_utc = stop, rows, source_sha256 = Hash(source), bars_sha256 = Hash(bars) });
+        File.WriteAllBytes(Path.Combine(path,"manifest.json"), meta);
+        series.Add(symbol, new { id, manifest_sha256 = Hash(meta) });
+        quality.Add(symbol, new { rows, gaps = 0, rejected = 0 });
+    }
+    var report = JsonSerializer.SerializeToUtf8Bytes(quality);
+    var manifest = JsonSerializer.SerializeToUtf8Bytes(new { profile, series, quality_sha256 = Hash(report) });
     var version = Hash(manifest);
     var folder = Directory.CreateDirectory(Path.Combine(dir, "versions", version)).FullName;
     File.WriteAllBytes(Path.Combine(folder, "manifest.json"), manifest);
+    File.WriteAllBytes(Path.Combine(folder, "quality.json"), report);
     File.WriteAllText(Path.Combine(dir, "latest"), version);
     return version;
 }
@@ -67,12 +87,45 @@ var responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
 var study = responses[0].GetProperty("id").GetString()!;
 Check(responses.All(r => r.GetProperty("id").GetString() == study) && db.Count == 0);
 Pin("unrelated");
+var snapshot = Path.Combine(storage.Root, "snapshots", Hash("ETH/USDT2021-01-01"u8.ToArray()));
+foreach (string path in new[] { Path.Combine(snapshot,"source.csv"), Path.Combine(snapshot,"bars.csv"),
+    Path.Combine(snapshot,"manifest.json"), Path.Combine(storage.Root,"versions",version,"quality.json") })
+{
+    var original = File.ReadAllBytes(path);
+    File.Delete(path);
+    await Call(create, 409, body:Body(request));
+    await Call(start, 409, study, key:"unavailable");
+    File.WriteAllBytes(path, "changed"u8.ToArray());
+    try { await Call(start, 200, study, key:"damaged"); throw new Exception("Corruption ignored"); }
+    catch (InvalidDataException) { }
+    File.WriteAllBytes(path, original);
+    Check(db.Count == 0);
+}
 await Call(start, 404, "unknown", key:"test");
 await Call(start, 400, study);
 await Call(start, 400, study, key:"one two");
 await Call(start, 400, study, "{}", "first");
 var run = (await Call(start, 200, study, key:"first")).GetProperty("id").GetString()!;
 Check(db.Count == 1 && db.Job!.Dataset == version);
+var pinnedPath = Path.Combine(storage.Root,"studies",study + ".json");
+var pinnedBytes = File.ReadAllBytes(pinnedPath);
+File.Delete(pinnedPath);
+await Call(start, 404, study, key:"not-the-original");
+Check(!File.Exists(pinnedPath) && db.Count == 1);
+var jobBeforeRestore = db.Job!;
+db.Job = jobBeforeRestore with { Dataset = new string('0',64) };
+try { await Call(start, 200, study, key:"first"); throw new Exception("Recovered wrong snapshot"); }
+catch (InvalidDataException) { }
+Check(!File.Exists(pinnedPath));
+db.Job = jobBeforeRestore;
+var originalBars = File.ReadAllBytes(Path.Combine(snapshot,"bars.csv"));
+File.Delete(Path.Combine(snapshot,"bars.csv"));
+Check((await Call(start, 200, study, key:"first")).GetProperty("id").GetString() == run);
+Check(pinnedBytes.SequenceEqual(File.ReadAllBytes(pinnedPath)) && db.Count == 1);
+await Call(start, 409, study, key:"new");
+File.WriteAllBytes(Path.Combine(snapshot,"bars.csv"), originalBars);
+Check((await Call("/studies/{id}", 200, study)).GetProperty("study").GetProperty("dataset").GetString() == version);
+await Call("/studies/{id}", 404, "missing");
 db.Stopped = true;
 await Call(start, 409, study, key:"other");
 Check((await Call(start, 200, study, key:"first")).GetProperty("id").GetString() == run);
@@ -85,7 +138,7 @@ Check(db.Count == 1);
 db.Job = db.Job! with { Dataset = new string('0', 64) };
 await Call(start, 409, study, key:"first");
 
-var bytes = "{}"u8.ToArray();
+var bytes = """{"id":"BTC-sma-5"}"""u8.ToArray();
 var row = new { id = "BTC-sma-5", hash = Hash(bytes) };
 var summary = JsonSerializer.SerializeToUtf8Bytes(new { dataset = version, spec = request.Passport,
     rows = new[] {row}, protocol = Hash(bytes), fingerprint = Hash(bytes) }, Study.Format);
@@ -94,11 +147,39 @@ var folder = Directory.CreateDirectory(Path.Combine(storage.Root, "search", dige
 File.WriteAllBytes(Path.Combine(folder,"summary.json"), summary);
 var detail = Path.Combine(folder,row.id + ".json");
 File.WriteAllBytes(detail, bytes);
-db.Job = db.Job with { State = "completed", Dataset = version, Digest = digest, Variants = 1 };
+db.Job = db.Job with { State = "completed", Dataset = version, Digest = digest, Variants = 1, Fingerprint = Hash(bytes) };
 var published = await Call(artifacts, 200, run);
 Check(published.GetProperty("files").GetArrayLength() == 2);
 Check(published.GetProperty("units").GetProperty("edge").GetString() == "bp/day");
 await Call(artifacts + "/bootstrap", 404, run);
+var completed = db.Job;
+async Task RejectSummary(object invalid, Spec spec, int count)
+{
+    var bad = JsonSerializer.SerializeToUtf8Bytes(invalid, Study.Format);
+    var key = Hash(bad);
+    var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", key)).FullName;
+    File.WriteAllBytes(Path.Combine(dir, "summary.json"), bad);
+    File.WriteAllBytes(Path.Combine(dir, row.id + ".json"), bytes);
+    db.Job = completed with { Digest = key, Variants = count, Spec = JsonSerializer.SerializeToElement(spec, Study.Format) };
+    try { await Call(artifacts, 200, run); throw new Exception("Inconsistent report accepted"); }
+    catch (InvalidDataException) { }
+    db.Job = completed;
+}
+var two = request.Passport with { Max = 6 };
+await RejectSummary(new { dataset = version, spec = two, rows = new[] {row,row},
+    protocol = Hash(bytes), fingerprint = Hash(bytes) }, two, 2);
+await RejectSummary(new { dataset = version, spec = two, rows = new[] {row},
+    protocol = Hash(bytes), fingerprint = Hash(bytes) }, two, 1);
+var foreign = request.Passport with { Symbol = "ETH" };
+await RejectSummary(new { dataset = version, spec = foreign, rows = new[] {row},
+    protocol = Hash(bytes), fingerprint = Hash(bytes) }, foreign, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
+    protocol = Hash(bytes), fingerprint = new string('a',64) }, request.Passport, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
+    protocol = Hash(bytes), fingerprint = Hash(bytes), bootstrap = Hash(bytes) }, request.Passport, 1);
+Check(validation.Passport.Includes("ETH-momentum-150") && validation.Passport.Includes("BTC-sma-125"));
+Check(!validation.Passport.Includes("BTC-momentum-149") && !validation.Passport.Includes("ETH-rsi-120"));
+Check(!(request.Passport with { Min = 5, Max = 10, Step = 5 }).Includes("BTC-sma-6"));
 File.AppendAllText(detail, "!");
 try { await Call(artifacts, 200, run); throw new Exception("Corruption ignored"); }
 catch (InvalidDataException) { }
