@@ -1,0 +1,196 @@
+"""Audit one complete registry export plus declared events outside the queue."""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sys
+
+from registry_backup import require, timestamp, unique_fields, verify
+from dataset import publish, require_id, verified
+from indicators import COMBOS, FAMILIES
+from research import BUDGET, candidate
+from search import grid
+from vision import SYMBOLS, DataError, encode, sha
+
+DECISIONS = {
+    "explore": {"EXPLORE"},
+    "validation": {"REVIEW", "NEIGHBOR", "REJECTED", "INSUFFICIENT"},
+    "research": {"INVESTIGATE", "REJECT", "INSUFFICIENT"},
+}
+
+
+def identity(row):
+    symbol, family, period = row["symbol"], row["family"], row["period"]
+    require(symbol in SYMBOLS and family in FAMILIES and type(period) is int
+            and 5 <= period <= 120, "TRIAL_RULE")
+    canonical = candidate(symbol, family, period)
+    require(row["id"] == canonical["id"], "TRIAL_ID")
+    components = sorted(family.split("-and-"))
+    rule = dict(symbol=symbol, period=period, components=components,
+                operator="AND" if len(components) > 1 else "single",
+                interval="1d", execution="next_close", portfolio="spot_long_or_cash")
+    return dict(**canonical, semanticKey=sha(encode(rule)))
+
+
+def declarations(data, job_ids):
+    origins, outside, pauses = {}, [], []
+    if data is None:
+        return origins, outside, pauses
+    entries = json.loads(data, object_pairs_hook=unique_fields)
+    require(isinstance(entries, list), "TRIAL_EVENTS")
+    last, seen, paused = None, set(), False
+    for event in entries:
+        base = {"event", "kind", "at"}
+        key = event["event"]
+        require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key) and key not in seen, "TRIAL_EVENT_ID")
+        seen.add(key)
+        when = timestamp(event["at"])
+        require(last is None or when >= last, "TRIAL_EVENT_TIME")
+        last = when
+        kind = event["kind"]
+        if kind == "origin":
+            job = event["job"]
+            require(set(event) == base | {"job", "source"} and job in job_ids
+                    and job not in origins and event["source"] in ("manual", "scheduled"),
+                    "TRIAL_ORIGIN")
+            origins[job] = event["source"]
+            continue
+        require(re.fullmatch(r"[A-Z_]{1,48}", event["reason"]), "TRIAL_REASON")
+        if kind in ("pause", "resume"):
+            require(set(event) == base | {"reason"} and (kind == "pause") != paused,
+                    "TRIAL_PAUSE")
+            paused = not paused
+            pauses.append(event)
+            continue
+        require(kind in ("rejected", "withdrawn") and set(event) == base | {"reason", "idea"}
+                and set(event["idea"]) == {"symbol", "family", "period"}, "TRIAL_MANUAL")
+        idea = event["idea"]
+        item = identity(candidate(idea["symbol"], idea["family"], idea["period"]))
+        outside.append(dict(event, idea=item))
+    return origins, outside, pauses
+
+
+def published(root, result):
+    folder = root / "search" / require_id(result["digest"])
+    raw = verified(folder / "summary.json", result["digest"])
+    report = json.loads(raw, object_pairs_hook=unique_fields)
+    spec = report["spec"]
+    mode = spec["mode"]
+    rows, training = [], []
+    if mode == "research":
+        study = report["research"]
+        require(type(study["model"]) is bool and study["budget"] == BUDGET and
+                study["paidCalls"] == 0, "TRIAL_BUDGET")
+        training = [identity(row) for row in study["training"]]
+        expected = {(s, f) for s in SYMBOLS for f in FAMILIES}
+        require(len(training) == len(expected) and
+                {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
+        excluded = set(study["previous"]) | {r["id"] for r in training}
+    else:
+        expected = set(grid(spec))
+    for row in report["rows"]:
+        idea = identity(row)
+        require(type(row["core"]) is bool and row["status"] in DECISIONS[mode]
+                and isinstance(row["reasons"], list)
+                and all(isinstance(s, str) for s in row["reasons"]), "TRIAL_DECISION")
+        if mode == "research":
+            proposal = row["proposal"]
+            arm = proposal["arm"]
+            require(row["core"] and row["family"] in COMBOS and idea["id"] not in excluded
+                    and arm in ("baseline", "researcher") and proposal["id"] == idea["id"]
+                    and proposal["day"] == spec["day"], "TRIAL_NIGHT")
+            if "passport" in proposal:
+                require(proposal["passport"]["semanticKey"] == idea["semanticKey"], "TRIAL_KEY")
+        else:
+            arm = "grid" if row["core"] else "neighbor"
+            key = row["symbol"], row["family"], row["period"], row["core"]
+            require(key in expected, "TRIAL_GRID")
+            expected.remove(key)
+        rows.append(dict(**idea, arm=arm, status=row["status"], reasonCount=len(row["reasons"]),
+                         detail=require_id(row["hash"])))
+    if mode == "research":
+        require(Counter(r["arm"] for r in rows) == Counter(
+            baseline=BUDGET, researcher=BUDGET if study["model"] else 0
+        ), "TRIAL_GROUPS")
+    else:
+        require(not expected, "TRIAL_GRID")
+    return dict(
+        fingerprint=result["fingerprint"], digest=result["digest"], mode=mode,
+        dataset=report["dataset"], rows=rows, calibration=training,
+    )
+
+
+def build(root, raw, extra=None):
+    info = verify(root, raw)
+    archive = json.loads(raw, object_pairs_hook=unique_fields)
+    jobs = sorted(archive["jobs"], key=lambda j: (timestamp(j["created_at"]), j["id"]))
+    origins, outside, pauses = declarations(extra, {j["id"] for j in jobs})
+    results = {r["fingerprint"]: published(root, r) for r in archive["results"]}
+    requests, first = [], {}
+    for job in jobs:
+        ref = job["fingerprint"]
+        retries = max(job["attempts"] - 1, 0)
+        requests.append(dict(
+            id=job["id"], source=origins.get(job["id"], "unknown"), spec=job["spec"],
+            dataset=job["dataset"], created=job["created_at"], updated=job["updated_at"],
+            state=job["state"], reason=job["error"], executions=job["attempts"],
+            restarts=retries, result=ref, sameResultAs=first.get(ref),
+            published=len(results[ref]["rows"]) if ref else None,
+        ))
+        if ref:
+            first.setdefault(ref, job["id"])
+    variants = [row for result in results.values() for row in result["rows"]]
+    ideas = {row["semanticKey"] for row in variants}
+    manual = {event["idea"]["semanticKey"] for event in outside}
+    counts = dict(
+        jobs=len(jobs), sources=dict(Counter(r["source"] for r in requests)),
+        executions=sum(r["executions"] for r in requests),
+        restarts=sum(r["restarts"] for r in requests),
+        requestsWithSameResult=sum(r["sameResultAs"] is not None for r in requests),
+        unpublishedJobs=sum(r["published"] is None for r in requests),
+        distinctResults=len(results), rows=len(variants), distinctPublishedIdeas=len(ideas),
+        decisions=dict(Counter(row["status"] for row in variants)),
+        calibrationRows=sum(len(r["calibration"]) for r in results.values()),
+        manualOutsideQueue=len(outside) if extra is not None else None,
+        manualRejected=sum(e["kind"] == "rejected" for e in outside) if extra is not None else None,
+        pauses=sum(p["kind"] == "pause" for p in pauses) if extra is not None else None,
+        distinctIdeasIncludingManual=len(ideas | manual) if extra is not None else None,
+    )
+    return dict(schema="attempts-v1", registry=info["sha256"],
+                declarations=sha(extra) if extra is not None else None,
+                counts=counts, requests=requests, results=results, manual=outside, pauses=pauses)
+
+
+def export(root, archive, digest, events=None, event_digest=None):
+    require((events is None) == (event_digest is None), "TRIAL_EVENTS_HASH")
+    raw = verified(archive, require_id(digest))
+    extra = verified(events, require_id(event_digest)) if events is not None else None
+    record = build(root, raw, extra)
+    body = encode(record)
+    path = root.resolve() / "attempts" / sha(body)
+    require(path.resolve() == path, "TRIAL_PATH")
+    publish(path, {"ledger.json": body})
+    return dict(ledger=str(path / "ledger.json"), sha256=path.name, counts=record["counts"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--registry", type=Path, required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--events", type=Path)
+    parser.add_argument("--events-sha256")
+    args = parser.parse_args()
+    try:
+        result = export(args.root, args.registry, args.sha256, args.events, args.events_sha256)
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
+        print(str(error) if isinstance(error, DataError) else "TRIAL_INPUT", file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
