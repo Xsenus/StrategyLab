@@ -6,14 +6,35 @@ using Npgsql;
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var stage = args[1];
 var cause = args[2];
-var spec = new Spec("explore", "ETH", "momentum", 10, 10, 1);
+var spec = args[4] == "validation" ? new Spec("validation", "ALL", "all", 20, 120, 10)
+    : new Spec("explore", "ETH", "momentum", 10, 10, 1);
 var job = new Work(Guid.NewGuid(), Guid.NewGuid(), JsonSerializer.Serialize(spec, JsonSerializerOptions.Web),
-                   new string('d', 64));
+                   args[3]);
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
 var runner = new Runner(registry, new Storage("synthetic"), NullLogger<Runner>.Instance);
+// Reopen before the host exits. Otherwise process teardown could hide leaked handles.
+void CheckReleased()
+{
+    foreach (var path in File.ReadAllLines("inputs.txt"))
+    {
+        if (!File.Exists(path)) continue;
+        using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+}
+using var writer = cause == "busy"
+    ? File.Open(File.ReadAllLines("inputs.txt").Last(), FileMode.Open, FileAccess.Write, FileShare.ReadWrite)
+    : null;
 var execution = runner.Execute(job, host.Token);
+if (stage == "snapshot")
+{
+    await execution.WaitAsync(TimeSpan.FromSeconds(15));
+    writer?.Dispose();
+    CheckReleased();
+    Console.WriteLine($"{pool.State} {pool.Error ?? "-"} {pool.Inserts} {pool.Results}");
+    return;
+}
 var reached = await Task.WhenAny(pool.Arrived.Task, execution).WaitAsync(TimeSpan.FromSeconds(10));
 if (reached != pool.Arrived.Task || execution.IsCompleted || pool.Results != 0 || pool.State != "running")
     throw new Exception($"Did not reach pending {stage} in an unpublished transaction");
@@ -33,6 +54,7 @@ if (shutdown != (!commit && cause == "shutdown") || pool.Commits != (commit ? 1 
     pool.Failures != (!commit && cause == "deadline" ? 1 : 0) || pool.Active ||
     pool.Lease != (shutdown ? job.Lease : null))
     throw new Exception($"Unexpected terminal state for {stage} / {cause}");
+CheckReleased();
 Console.WriteLine($"{(pool.Commits == 1 ? "commit" : "rollback")} {pool.State} {pool.Error ?? "-"} {pool.Results}");
 
 static class CaptureDeadline

@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from test_history import dataset, response, vision
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps/StrategyLab.Web"
@@ -17,7 +20,34 @@ import json
 from pathlib import Path
 import sys
 
+Path("started").touch()
 request = json.load(sys.stdin)
+for name in Path("inputs.txt").read_text(encoding="utf-8").splitlines():
+    path = Path(name)
+    if not path.read_bytes():
+        raise ValueError()
+    if sys.platform == "win32":
+        try:
+            with path.open("r+b"):
+                raise ValueError("input is writable")
+        except PermissionError:
+            pass
+        moved = path.with_suffix(".moved")
+        try:
+            path.rename(moved)
+        except PermissionError:
+            pass
+        else:
+            moved.rename(path)
+            raise ValueError("input can be renamed")
+        copy = path.with_suffix(".copy")
+        copy.write_bytes(path.read_bytes())
+        try:
+            copy.replace(path)
+        except PermissionError:
+            copy.unlink()
+        else:
+            raise ValueError("input can be replaced")
 detail = b"{}"
 summary = json.dumps(dict(
     spec=request["spec"], dataset=request["dataset"], fingerprint="a" * 64,
@@ -56,16 +86,81 @@ class RegistryRollback(unittest.TestCase):
         (cls.work / "src").mkdir()
         shutil.copyfile(ROOT / "src/worker_windows.py", cls.work / "src/worker_windows.py")
         (cls.work / "src/search.py").write_text(WORKER, encoding="ascii")
+        if not dataset.DLL.is_file():
+            subprocess.run(["dotnet", "build", ROOT / "apps/StrategyLab.Data", "-c", "Release"],
+                           check=True, stdout=subprocess.PIPE, timeout=90)
+        cls.data = cls.work / "synthetic"
+        with patch.object(vision.Client, "get", side_effect=response):
+            cls.dev = dataset.sync(cls.data)
+            cls.validation = dataset.sync(cls.data / "validation", validation=True)
+        # A newer selection must not change which files are protected.
+        for root in (cls.data, cls.data / "validation"):
+            (root / "latest").write_text("0" * 64, encoding="ascii")
         build = subprocess.run(["dotnet", "build", "-c", "Release", "--nologo"], cwd=cls.work,
                                capture_output=True, text=True, timeout=90)
         if build.returncode:
             raise AssertionError(build.stdout + build.stderr)
 
-    def check_attempt(self, stage, cause, expected):
-        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable, stage, cause],
+    def files(self, mode):
+        root = self.data / "validation" if mode == "validation" else self.data
+        return sorted(root.glob("versions/*/*")) + sorted(root.glob("snapshots/*/*"))
+
+    def check_attempt(self, stage, cause, expected, mode="explore"):
+        version = self.validation if mode == "validation" else self.dev
+        inputs = self.files(mode)
+        (self.work / "inputs.txt").write_text("\n".join(map(str, inputs)), encoding="utf-8")
+        started = self.work / "started"
+        started.unlink(missing_ok=True)
+        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable, stage, cause,
+                              version, mode],
                              cwd=self.work, capture_output=True, text=True, timeout=25)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
+        self.assertEqual(started.exists(), not expected.startswith("failed "))
+
+    def test_worker_reads_both_pinned_profiles_and_releases_all_files(self):
+        for mode in ("explore", "validation"):
+            with self.subTest(mode=mode):
+                inputs = self.files(mode)
+                self.assertEqual(len(inputs), 8)
+                original = {path: path.read_bytes() for path in inputs}
+                self.check_attempt("snapshot", "none", "completed - 1 1", mode)
+                self.assertEqual({path: path.read_bytes() for path in inputs}, original)
+
+    def test_damaged_and_missing_inputs_stop_before_launch(self):
+        for path in self.files("explore"):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(original + b"bad")
+                    self.check_attempt("snapshot", "none", "failed DATA_CHANGED 0 0")
+                    path.unlink()
+                    self.check_attempt("snapshot", "none", "failed DATA_CHANGED 0 0")
+                finally:
+                    path.write_bytes(original)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing")
+    def test_existing_writer_stops_launch_until_release(self):
+        self.check_attempt("snapshot", "busy", "failed ARTIFACT 0 0")
+        self.check_attempt("snapshot", "none", "completed - 1 1")
+
+    def test_link_to_identical_bytes_is_not_a_pinned_file(self):
+        path = self.files("explore")[-1]
+        original = path.read_bytes()
+        other = self.work / "other.txt"
+        other.write_bytes(original)
+        path.unlink()
+        try:
+            try:
+                path.symlink_to(other)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Creating symlinks requires a Windows privilege")
+                raise
+            self.check_attempt("snapshot", "none", "failed DATA_CHANGED 0 0")
+        finally:
+            path.unlink(missing_ok=True)
+            path.write_bytes(original)
 
     def test_deadline_during_insert(self):
         self.check_attempt("insert", "deadline", "rollback failed TIME_LIMIT 0")
