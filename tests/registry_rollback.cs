@@ -1,0 +1,173 @@
+// Only compiled by test_registry_rollback.py. No driver, sockets or database.
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+
+Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
+var stage = args[1];
+var cause = args[2];
+var spec = new Spec("explore", "ETH", "momentum", 10, 10, 1);
+var job = new Work(Guid.NewGuid(), Guid.NewGuid(), JsonSerializer.Serialize(spec, JsonSerializerOptions.Web),
+                   new string('d', 64));
+using var host = new CancellationTokenSource();
+var pool = new NpgsqlDataSource(job, stage);
+var registry = new Registry(pool, new QueueGate("synthetic"));
+var runner = new Runner(registry, new Storage("synthetic"), NullLogger<Runner>.Instance);
+var execution = runner.Execute(job, host.Token);
+var reached = await Task.WhenAny(pool.Arrived.Task, execution).WaitAsync(TimeSpan.FromSeconds(10));
+if (reached != pool.Arrived.Task || execution.IsCompleted || pool.Results != 0 || pool.State != "running")
+    throw new Exception($"Did not reach pending {stage} in an unpublished transaction");
+if (cause == "shutdown") host.Cancel();
+if (cause == "deadline") CaptureDeadline.Attempt.Cancel();
+bool commit = stage == "commit" || cause == "none";
+if (stage == "commit" && execution.IsCompleted) throw new Exception("Abandoned a pending commit");
+// A cancelled INSERT or UPDATE must unblock through its token, without a reply.
+// At the pre-commit boundary emulate a driver which has just returned a successful row count.
+if (commit || stage == "before-commit") pool.Reply.SetResult();
+bool shutdown = false;
+try { await execution.WaitAsync(TimeSpan.FromSeconds(5)); }
+catch (OperationCanceledException) when (host.IsCancellationRequested) { shutdown = true; }
+
+if (shutdown != (!commit && cause == "shutdown") || pool.Commits != (commit ? 1 : 0) ||
+    pool.Rollbacks != (commit ? 0 : 1) || pool.Inserts != 1 || pool.Updates != (stage == "insert" ? 0 : 1) ||
+    pool.Failures != (!commit && cause == "deadline" ? 1 : 0) || pool.Active ||
+    pool.Lease != (shutdown ? job.Lease : null))
+    throw new Exception($"Unexpected terminal state for {stage} / {cause}");
+Console.WriteLine($"{(pool.Commits == 1 ? "commit" : "rollback")} {pool.State} {pool.Error ?? "-"} {pool.Results}");
+
+static class CaptureDeadline
+{
+    internal static CancellationTokenSource Attempt { get; private set; } = null!;
+    internal static CancellationTokenSource CreateLinkedTokenSource(CancellationToken host) =>
+        Attempt = CancellationTokenSource.CreateLinkedTokenSource(host);
+}
+
+static class RegistryAccess
+{
+    public static Task<string> Check(NpgsqlConnection db, string database, bool requireWrites, bool requireTemp)
+        => throw new NotSupportedException();
+}
+
+namespace Npgsql
+{
+    // Model only the calls made by Runner.Execute. Pending writes belong to the
+    // transaction and never become visible through the pool before commit.
+    sealed class NpgsqlDataSource(Work job, string stage)
+    {
+        public readonly TaskCompletionSource Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Inserts, Updates, Commits, Rollbacks, Failures, Results;
+        public string State = "running";
+        public string? Error;
+        public Guid? Lease = job.Lease;
+        public bool Active;
+
+        public NpgsqlCommand CreateCommand(string sql) => new(sql, new NpgsqlConnection(this));
+        public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(new NpgsqlConnection(this));
+        }
+
+        public void CheckLease(List<object> values)
+        {
+            if (!Equals(values[0], job.Id) || !Equals(values[1], Lease))
+                throw new Exception("Wrong attempt");
+        }
+
+        public Task Pause(string point, CancellationToken token)
+        {
+            if (point != stage) return Task.CompletedTask;
+            Arrived.SetResult();
+            return Reply.Task.WaitAsync(token);
+        }
+    }
+
+    sealed class NpgsqlConnection(NpgsqlDataSource pool) : IAsyncDisposable
+    {
+        public NpgsqlDataSource Pool => pool;
+        public ValueTask<Transaction> BeginTransactionAsync(CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            pool.Active = true;
+            return ValueTask.FromResult(new Transaction(this));
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    sealed class Transaction(NpgsqlConnection connection) : IAsyncDisposable
+    {
+        public NpgsqlConnection Connection => connection;
+        public string? Fingerprint, Digest;
+        public bool Finished;
+        public async Task CommitAsync(CancellationToken token = default)
+        {
+            var pool = connection.Pool;
+            if (!Finished || !pool.Active || token.CanBeCanceled) throw new Exception("Invalid commit");
+            await pool.Pause("commit", token);
+            pool.Results++;
+            pool.State = "completed";
+            pool.Lease = null;
+            pool.Commits++;
+            pool.Active = false;
+        }
+        public ValueTask DisposeAsync()
+        {
+            var pool = connection.Pool;
+            if (pool.Active) pool.Rollbacks++;
+            pool.Active = false;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    sealed class Parameters : List<object>
+    {
+        public void AddWithValue(object value) => Add(value);
+    }
+
+    sealed class NpgsqlCommand(string sql, NpgsqlConnection db, Transaction? transaction = null) : IAsyncDisposable
+    {
+        public readonly Parameters Parameters = new();
+        public async Task<int> ExecuteNonQueryAsync(CancellationToken token = default)
+        {
+            var pool = db.Pool;
+            token.ThrowIfCancellationRequested();
+            if (transaction == null)
+            {
+                pool.CheckLease(Parameters);
+                if (sql.StartsWith("update search_job set progress=")) return 1;
+                if (!sql.Contains("state='failed'") || pool.Active) throw new Exception("Unexpected write");
+                pool.Failures++;
+                pool.State = "failed";
+                pool.Lease = null;
+                pool.Error = (string)Parameters[2];
+                return 1;
+            }
+            if (!pool.Active || transaction.Connection != db) throw new Exception("Different transaction");
+            if (sql.StartsWith("insert into search_result"))
+            {
+                pool.Inserts++;
+                await pool.Pause("insert", token);
+                transaction.Fingerprint = (string)Parameters[0];
+                transaction.Digest = (string)Parameters[1];
+                return 1;
+            }
+            pool.CheckLease(Parameters);
+            if (!sql.StartsWith("update search_job set state='completed'") ||
+                !Equals(transaction.Fingerprint, Parameters[2]) || !Equals(transaction.Digest, Parameters[3]))
+                throw new Exception("Unexpected result");
+            pool.Updates++;
+            await pool.Pause("update", token);
+            transaction.Finished = true;
+            await pool.Pause("before-commit", CancellationToken.None);
+            return 1;
+        }
+
+        public Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
+            => throw new NotSupportedException();
+        public Task<object?> ExecuteScalarAsync() => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    sealed class NpgsqlException : Exception;
+}
