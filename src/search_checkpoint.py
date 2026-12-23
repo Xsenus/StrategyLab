@@ -70,6 +70,9 @@ class Checkpoints:
                           separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
         raw = sha(data).encode("ascii") + b"\n" + data
         self.pending.clear()
+        self.store(start, raw)
+
+    def store(self, start, raw):
         path = self.path(start)
         if save_block(path, raw):
             self.blocks[path] = sha(raw)

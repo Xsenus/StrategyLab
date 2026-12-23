@@ -4,12 +4,13 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 
 // Only the owner creates names and directories. No path, profile name or cleanup
-// instruction is ever accepted from the worker. One connection per model call.
+// instruction is ever accepted from the worker. One connection per grid or model call.
 internal sealed class ModelProfiles : IAsyncDisposable
 {
     readonly CancellationTokenSource stop = new();
     readonly Task<bool> serving;
-    const int Calls = 14;
+    readonly bool grid;
+    int Calls => grid ? 1 : 14;
     readonly bool expected;
     int requested;
     int released;
@@ -44,22 +45,24 @@ internal sealed class ModelProfiles : IAsyncDisposable
             return false;
         }
         int count = expected ? Calls : 0;
-        return enabled == expected && Installed() == expected && requested == count && released == count;
+        return enabled == expected && (grid || Installed() == expected) && requested == count && released == count;
     }
 
-    internal static ModelProfiles? Prepare(ProcessStartInfo start)
+    internal static ModelProfiles? Prepare(ProcessStartInfo start, bool grid = false)
     {
         if (!OperatingSystem.IsWindows()) return null;
-        bool expected = Installed();
+        bool expected = grid || Installed();
+        if (grid) start.Environment["STRATEGYLAB_WINDOWS_GRID"] = "1";
         var name = $"StrategyLab.Model.{Guid.NewGuid():N}";
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         start.Environment["STRATEGYLAB_MODEL_PIPE"] = name;
-        return new ModelProfiles(pipe, expected);
+        return new ModelProfiles(pipe, expected, grid);
     }
 
-    ModelProfiles(NamedPipeServerStream pipe, bool expected)
+    ModelProfiles(NamedPipeServerStream pipe, bool expected, bool grid)
     {
+        this.grid = grid;
         this.expected = expected;
         serving = Serve(pipe, stop.Token);
     }
@@ -82,7 +85,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
             var signal = new byte[1];
             try
             {
-                // One proposal and six critiques, then a separate verification.
+                // One grid, or a proposal and six critiques twice for research.
                 for (int i = 0; i < Calls; i++)
                 {
                     try { await pipe.WaitForConnectionAsync(token); }
