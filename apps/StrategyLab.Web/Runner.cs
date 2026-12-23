@@ -22,6 +22,12 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         }
     }
 
+    async Task<IDisposable?> Inputs(string mode, string dataset, CancellationToken token)
+    {
+        try { return await storage.OpenSnapshot(mode, dataset, token); }
+        catch (Exception e) when (e is InvalidDataException or JsonException) { return null; }
+    }
+
     internal async Task Execute(Work job, CancellationToken stop)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -36,7 +42,13 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
                 previous = await db.Previous(storage, spec.Day, token);
             }
+            using var inputs = await Inputs(spec.Mode, job.Dataset, token);
             token.ThrowIfCancellationRequested();
+            if (inputs == null)
+            {
+                await db.Fail(job, "DATA_CHANGED", stop);
+                return;
+            }
             var start = WorkerProcess.Create(storage.Root);
             using var budget = WorkerBudget.Prepare(start);
             using var worker = Process.Start(start) ?? throw new IOException();

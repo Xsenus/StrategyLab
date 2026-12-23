@@ -71,27 +71,41 @@ record Storage(string Root)
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
         { return new { mode, ready = false }; }
     }
-    public bool HasSnapshot(string mode, string version)
+    public async Task<bool> HasSnapshot(string mode, string version, CancellationToken cancellation)
     {
-        if (!IsDigest(version)) return false;
+        using var snapshot = await OpenSnapshot(mode, version, cancellation);
+        return snapshot != null;
+    }
+
+    // The queue reopens the pinned version, never "latest". Hand ownership to
+    // the runner only after all inputs have been verified through these handles.
+    internal async Task<IDisposable?> OpenSnapshot(string mode, string version, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (!IsDigest(version)) return null;
         var root = Scope(mode);
-        var dir = Path.Combine(root, "versions", version);
         var validation = mode == "validation";
         var profile = validation ? "vision-spot/validation-2021-2023/v1" : "vision-spot-monthly-ms/dev-2019-2020/v1";
+        var files = new SnapshotFiles(cancellation);
+        bool ready = false;
         try
         {
-            var manifest = Metadata(Path.Combine(dir, "manifest.json"), version);
-            if (manifest.GetProperty("profile").GetString() != profile) return false;
-            var quality = Metadata(Path.Combine(dir, "quality.json"), manifest.GetProperty("quality_sha256").GetString()!);
+            if (validation) Direct(root);
+            var versions = Direct(Path.Combine(root, "versions"));
+            var dir = Direct(Path.Combine(versions, version));
+            var manifest = await files.Metadata(Path.Combine(dir, "manifest.json"), version);
+            if (manifest.GetProperty("profile").GetString() != profile) return null;
+            var quality = await files.Metadata(Path.Combine(dir, "quality.json"), manifest.GetProperty("quality_sha256").GetString()!);
             var series = manifest.GetProperty("series");
             if (series.EnumerateObject().Count() != 2) throw new InvalidDataException();
+            var snapshots = Direct(Path.Combine(root, "snapshots"));
             foreach (var symbol in new[] { "BTC/USDT", "ETH/USDT" })
             {
                 var entry = series.GetProperty(symbol);
                 var id = entry.GetProperty("id").GetString();
                 if (!IsDigest(id)) throw new InvalidDataException();
-                var folder = Path.Combine(root, "snapshots", id!);
-                var meta = Metadata(Path.Combine(folder, "manifest.json"), entry.GetProperty("manifest_sha256").GetString()!);
+                var folder = Direct(Path.Combine(snapshots, id!));
+                var meta = await files.Metadata(Path.Combine(folder, "manifest.json"), entry.GetProperty("manifest_sha256").GetString()!);
                 var rows = validation ? 1956 : 861;
                 if (meta.GetProperty("schema").GetString() != "daily-v1" ||
                     meta.GetProperty("id").GetString() != id || meta.GetProperty("symbol").GetString() != symbol ||
@@ -100,20 +114,58 @@ record Storage(string Root)
                     meta.GetProperty("rows").GetInt32() != rows || quality.GetProperty(symbol).GetProperty("rows").GetInt32() != rows)
                     throw new InvalidDataException();
                 foreach (var name in new[] { "source", "bars" })
-                {
-                    using var file = File.OpenRead(Path.Combine(folder, name + ".csv"));
-                    if (file.Length == 0 || Convert.ToHexStringLower(SHA256.HashData(file)) !=
-                        meta.GetProperty(name + "_sha256").GetString()) throw new InvalidDataException();
-                }
+                    await files.Verify(Path.Combine(folder, name + ".csv"), meta.GetProperty(name + "_sha256").GetString()!);
             }
-            return true;
+            cancellation.ThrowIfCancellationRequested();
+            ready = true;
+            return files;
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException)
         { throw new InvalidDataException("Invalid snapshot metadata", e); }
+        finally { if (!ready) files.Dispose(); }
     }
-    static JsonElement Metadata(string path, string digest) =>
-        JsonElement.Parse(Checked(path, digest), new JsonDocumentOptions { AllowDuplicateProperties = false });
+
+    static string Direct(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+        return path;
+    }
+
+    sealed class SnapshotFiles(CancellationToken cancellation) : IDisposable
+    {
+        readonly List<FileStream> inputs = new(8);
+
+        FileStream Open(string path)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var file = new FileStream(Direct(path), FileMode.Open, FileAccess.Read, FileShare.Read,
+                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            inputs.Add(file);
+            return file;
+        }
+
+        internal async Task<JsonElement> Metadata(string path, string digest)
+        {
+            var stream = Open(path);
+            var bytes = new byte[checked((int)stream.Length)];
+            await stream.ReadExactlyAsync(bytes, cancellation);
+            if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest) throw new InvalidDataException();
+            return JsonElement.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        }
+
+        internal async Task Verify(string path, string digest)
+        {
+            var stream = Open(path);
+            var hash = await SHA256.HashDataAsync(stream, cancellation);
+            if (stream.Length == 0 || Convert.ToHexStringLower(hash) != digest) throw new InvalidDataException();
+        }
+
+        public void Dispose()
+        {
+            foreach (var file in inputs) file.Dispose();
+        }
+    }
     internal static byte[] Checked(string file, string expected)
     {
         var bytes = File.ReadAllBytes(file);
