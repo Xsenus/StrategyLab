@@ -1,5 +1,17 @@
 [
   {
+    "repo": "QuantConnect/Lean",
+    "ref": "78ec670f01303b9c2d6724b06af1033e3ceabbb3",
+    "license": "Apache-2.0",
+    "project": "apps/StrategyLab.Lean/StrategyLab.Lean.csproj",
+    "packages": [
+      "https://www.nuget.org/packages/QuantConnect.Common/2.5.18356",
+      "https://www.nuget.org/packages/QuantConnect.Indicators/2.5.18356",
+      "https://www.nuget.org/packages/QuantConnect.Configuration/2.5.18356",
+      "https://www.nuget.org/packages/QuantConnect.Logging/2.5.18356"
+    ]
+  },
+  {
     "repo": "51bodila/awesome-chatgpt-trading",
     "ref": "8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa",
     "files": [

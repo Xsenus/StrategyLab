@@ -8,11 +8,12 @@ from pathlib import Path
 
 import numpy as np
 
-from dataset import ROOT, latest, publish, read_dataset, sync
+from dataset import ROOT, latest, read_dataset, sync
+from search_checkpoint import Checkpoints
+from search_storage import publish_report
 from history import default_root
-from lab import signals
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
-from portfolio import INITIAL, simulate
+from portfolio import INITIAL, signals, simulate
 from vision import (
     DAY,
     SCORE,
@@ -133,10 +134,44 @@ def maxima(delta, length, samples, seed):
     return np.asarray(out)
 
 
+def valid_decision(row, plan):
+    def finite(value):
+        return type(value) in (float, int) and abs(value) <= sys.float_info.max
+
+    if not isinstance(row, dict) or type(row.get("core")) is not bool:
+        return False
+    if not all(finite(row.get(k)) for k in ("edge", "stress", "dd", "holdDD")):
+        return False
+    if not (0 <= row["dd"] <= 100 and 0 <= row["holdDD"] <= 100):
+        return False
+    if (type(row.get("cycles")) is not int or row["cycles"] < 0
+            or type(row.get("wins")) is not int or not 0 <= row["wins"] <= plan["folds"]):
+        return False
+    p = row.get("p")
+    bootstrap = plan["bootstrap"]
+    allowed = {str(n) for n in bootstrap["block_days"]}
+    if not isinstance(p, dict) or "14" not in p or not set(p) <= allowed:
+        return False
+    if not all(finite(x) and 1 / (bootstrap["resamples"] + 1) <= x <= 1 for x in p.values()):
+        return False
+    if "windows" in row:
+        windows = row["windows"]
+        if (not isinstance(windows, list) or len(windows) > plan["folds"]
+                or not all(finite(x) for x in windows)
+                or row["wins"] != sum(x > 0 for x in windows)):
+            return False
+    return True
+
+
 def classify(row):
+    plan = protocol()
+    if not valid_decision(row, plan):
+        return "INVALID", ["Нарушена целостность показателей проверки"]
+    if "windows" in row and len(row["windows"]) < plan["folds"]:
+        return "INSUFFICIENT", ["Нет результатов всех проверочных полугодий"]
     if not row["core"]:
         return "NEIGHBOR", ["Окно для проверки чувствительности"]
-    rules = protocol()["criteria"]
+    rules = plan["criteria"]
     reasons = []
     if row["cycles"] < rules["min_cycles"]:
         reasons.append("Меньше 30 полных циклов")
@@ -173,7 +208,7 @@ def compact(value):
     ).encode()
 
 
-def search(root, spec, version, progress=lambda n: None, previous=()):
+def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=False):
     night = spec.get("mode") == "research"
     choices = [] if night else grid(spec)
     validation = spec["mode"] == "validation"
@@ -182,6 +217,7 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
     begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
     sources = [
         "search",
+        "search_checkpoint",
         "portfolio",
         "dataset",
         "vision",
@@ -240,7 +276,18 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
         return checked_replay(replay, *args) if night else replay(*args)
 
     details, deltas, benchmarks = {}, [], {}
+    # Independent reruns must calculate every variant. Night research also
+    # replays the critic and both arms from the beginning on every attempt.
+    cache = Checkpoints(root / "search", spec_hash, choices, output["days"]) if resume and not night else None
+    saved = cache.load() if cache else {}
     for index, (symbol, family, n, core) in enumerate(choices):
+        if index in saved:
+            row, body, delta = saved.pop(index)
+            details[row["id"] + ".json"] = body.encode()
+            deltas.append(np.asarray(delta, dtype=float))
+            output["rows"].append(row)
+            progress(3 + int(85 * (index + 1) / len(choices)))
+            continue
         bars = series[symbol]
         prices = [float(r["close"]) for r in bars]
         tradable = [r["tradable"] == "true" for r in bars]
@@ -251,7 +298,7 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
             ]
         hold, costly = benchmarks[symbol]
         weights = (
-            decisions(prices, family, n, True)
+            decisions([r["close"] for r in bars], family, n, True)
             if validation
             else strategy(bars, family, n)
         )
@@ -332,6 +379,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
             )
             progress(68 + int(25 * (index + 1) / len(choices)))
         else:
+            if cache:
+                cache.add(index, output["rows"][-1], body, delta)
             progress(3 + int(85 * (index + 1) / len(choices)))
     if night:
         study["arms"] = compare_arms(output["rows"])
@@ -351,6 +400,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
                 for k, v in tests.items()
             }
             row["status"], row["reasons"] = classify(row)
+            if row["status"] == "INVALID":
+                raise DataError("AUDIT_INVALID_DECISION")
     output["rows"].sort(
         key=lambda r: (not r["core"], -r["edge"], r["turnover"], r["id"])
     )
@@ -359,7 +410,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
     if night:
         check_before_publish(request, spec_hash, summary, details)
     digest = sha(summary)
-    publish(root / "search" / digest, {**details, "summary.json": summary})
+    publish_report(root / "search" / digest, {**details, "summary.json": summary},
+                   blocks=cache.blocks if cache else None)
     return digest
 
 
@@ -384,6 +436,7 @@ def main():
             job["dataset"],
             lambda n: print(n, flush=True),
             job.get("previous", []),
+            resume=True,
         )
         print(digest)
         return 0
