@@ -1,6 +1,7 @@
 """Restore reports from simulated inputs with the original detail files missing."""
 
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -43,11 +44,35 @@ class RestoreReport(unittest.TestCase):
                     (self.backup / report / name).unlink()
                 result = restore(self.backup, key, out)
                 self.assertEqual((result["status"], result["digest"]), ("RESTORED", key))
+                self.assertEqual(dataset.read_dataset(out / "validation" if spec == FIXED else out,
+                                                      version, validation=spec == FIXED).keys(),
+                                 set(vision.SYMBOLS))
                 self.assertEqual({x.name: x.read_bytes() for x in (out / report).iterdir()}, original)
                 self.assertEqual(list((self.backup / report).iterdir()),
                                  [self.backup / report / "summary.json"])
                 self.assertFalse((out / "latest").exists())
                 self.assertFalse((out / "validation/latest").exists())
+                with self.assertRaisesRegex(vision.DataError, "DESTINATION"):
+                    restore(self.backup, key, out)
+
+    def test_damage_during_export_never_reports_restored(self):
+        key = search(self.backup, SMALL, self.dev)
+        copy = shutil.copytree
+        for index, pattern in enumerate(("versions/*/quality.json", "versions/*/manifest.json",
+                                         "snapshots/*/manifest.json", "snapshots/*/source.csv",
+                                         "snapshots/*/bars.csv")):
+            out = self.root / f"corrupted-{index}"
+
+            def damage(src, dest, *args, **kwargs):
+                result = copy(src, dest, *args, **kwargs)
+                if Path(dest) == out / "search" / key:
+                    file = next(out.glob(pattern))
+                    file.write_bytes(file.read_bytes() + b"bad")
+                return result
+
+            with self.subTest(pattern=pattern), patch("recover_report.shutil.copytree", damage):
+                with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+                    restore(self.backup, key, out)
                 with self.assertRaisesRegex(vision.DataError, "DESTINATION"):
                     restore(self.backup, key, out)
 
