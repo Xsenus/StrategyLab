@@ -1,6 +1,8 @@
 """Assemble daily hypotheses using development data only. No model receives prices."""
 
 from datetime import date
+import os
+from pathlib import Path
 import random
 import sys
 
@@ -70,10 +72,35 @@ def calibration(series, replay, seed, progress):
     return records
 
 
-def select_candidates(pool, training, seed):
+def queued_model():
+    return "STRATEGYLAB_WINDOWS_QUEUE" in os.environ or "STRATEGYLAB_MODEL_PIPE" in os.environ
+
+
+def _model():
+    if queued_model():
+        if os.name != "nt" or os.environ.get("STRATEGYLAB_WINDOWS_QUEUE") != "1" or not os.environ.get(
+            "STRATEGYLAB_MODEL_PIPE"
+        ):
+            raise DataError("AUDIT_MODEL_ISOLATION")
+        try:
+            Path(__file__).with_name("agents_lab.py").lstat()
+        except FileNotFoundError:
+            return None
+        try:
+            import model_windows
+        except (ImportError, OSError, AttributeError) as exc:
+            raise DataError("AUDIT_MODEL_ISOLATION") from exc
+        return model_windows
     try:
-        from agents_lab import propose
+        import agents_lab
     except ImportError:
+        return None
+    return agents_lab
+
+
+def select_candidates(pool, training, seed):
+    model = _model()
+    if model is None:
         # Keep the offline control arm alive, never label it as a model run.
         picks = random.Random(seed).sample(pool, BUDGET)
         return [
@@ -90,7 +117,7 @@ def select_candidates(pool, training, seed):
     available = {x["id"] for x in pool}
     options = [dict(row) for row in pool]
     calibration_rows = [dict(row) for row in training]
-    picks = propose(options, calibration_rows, seed, BUDGET)
+    picks = model.propose(options, calibration_rows, seed, BUDGET)
     if options != pool or calibration_rows != training:
         raise DataError("PROPOSAL_INPUT_CHANGED")
     if type(picks) is not list or len(picks) != 2 * BUDGET:
@@ -176,11 +203,10 @@ def plan_night(series, spec, previous, replay, progress, *, dataset):
 
 
 def review(row, daily, seed):
-    try:
-        from agents_lab import critique
-    except ImportError:
+    model = _model()
+    if model is None:
         return {"verdict": "INSUFFICIENT", "reasons": ["Модуль критика недоступен."]}
-    result = critique(dict(row), daily.tolist(), seed)
+    result = model.critique(dict(row), daily.tolist(), seed)
     if (
         result.get("verdict") not in ("INSUFFICIENT", "REJECT", "INVESTIGATE")
         or not isinstance(result.get("reasons"), list)

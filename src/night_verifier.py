@@ -11,7 +11,7 @@ import numpy as np
 from dataset import require_id
 from indicators import strategy
 from portfolio import INITIAL, simulate
-from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, review
+from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, queued_model, review
 from search import PLAN_SHA, compact
 from verify_research import verify
 from vision import DAY, START, STOP, SYMBOLS, DataError, sha
@@ -44,6 +44,11 @@ def check_before_publish(request, fingerprint, summary, details):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR")
            if k in os.environ}
     env["OPENBLAS_NUM_THREADS"] = "1"
+    if queued_model():
+        for key in ("STRATEGYLAB_WINDOWS_QUEUE", "STRATEGYLAB_MODEL_PIPE"):
+            if not os.environ.get(key):
+                raise DataError("AUDIT_MODEL_ISOLATION")
+            env[key] = os.environ[key]
     try:
         result = subprocess.run(
             [sys.executable, "-B", "-E", "-s", "-X", "utf8", str(Path(__file__).resolve())],

@@ -208,13 +208,7 @@ def compact(value):
     ).encode()
 
 
-def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=False):
-    night = spec.get("mode") == "research"
-    choices = [] if night else grid(spec)
-    validation = spec["mode"] == "validation"
-    data = root / "validation" if validation else root
-    series = read_dataset(data, version, validation=validation)
-    begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
+def calculation_key(spec, version, previous=(), extra_sources=()):
     sources = [
         "search",
         "search_checkpoint",
@@ -226,39 +220,25 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
         "qt_reference",
         "indicators",
     ]
-    if night:
-        from research import (
-            TEST, TRAIN_END, checked_replay, plan_night, review, compare_arms, leakage_note,
-        )
-        from night_verifier import check_before_publish, freeze
-
-        begin = TEST
-        request = freeze(series, spec, previous, version)
-        history = {s: rows[:TRAIN_END] for s, rows in series.items()}
-        choices, book, study = plan_night(
-            history, spec, previous, replay, progress, dataset=version
-        )
-        sources.extend(["research", "verify_research", "idea_catalog", "night_verifier"])
-        if study["model"]:
-            sources.append("agents_lab")
-    first = (begin - START).days
-    windows = folds() if validation else []
-    spec_hash = sha(
+    return sha(
         compact(
             dict(
                 spec=spec,
-                previous=sorted(set(previous)) if night else [],
+                previous=sorted(set(previous)),
                 version=version,
                 protocol=PLAN_SHA,
                 code={
-                    n: sha((ROOT / "src" / (n + ".py")).read_bytes()) for n in sources
+                    n: sha((ROOT / "src" / (n + ".py")).read_bytes()) for n in (*sources, *extra_sources)
                 },
                 numpy=np.__version__,
                 python=sys.version.split()[0],
             )
         )
     )
-    output = dict(
+
+
+def report_header(spec, version, spec_hash, begin, end, windows):
+    return dict(
         spec=spec,
         dataset=version,
         protocol=PLAN_SHA,
@@ -272,13 +252,49 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
         rows=[],
     )
 
+
+def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=False, sink=None):
+    night = spec.get("mode") == "research"
+    choices = [] if night else grid(spec)
+    validation = spec["mode"] == "validation"
+    data = root / "validation" if validation else root
+    series = read_dataset(data, version, validation=validation)
+    begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
+    extra_sources = []
+    if night:
+        from research import (
+            TEST, TRAIN_END, checked_replay, plan_night, review, compare_arms, leakage_note, queued_model,
+        )
+        from night_verifier import check_before_publish, freeze
+
+        begin = TEST
+        request = freeze(series, spec, previous, version)
+        history = {s: rows[:TRAIN_END] for s, rows in series.items()}
+        choices, book, study = plan_night(
+            history, spec, previous, replay, progress, dataset=version
+        )
+        extra_sources.extend(["research", "verify_research", "idea_catalog", "night_verifier"])
+        if study["model"]:
+            extra_sources.append("agents_lab")
+            if queued_model():
+                extra_sources.extend(["model_windows", "worker_windows"])
+    first = (begin - START).days
+    windows = folds() if validation else []
+    spec_hash = calculation_key(spec, version, previous if night else (), extra_sources)
+    output = report_header(spec, version, spec_hash, begin, end, windows)
+
     def calculate(*args):
         return checked_replay(replay, *args) if night else replay(*args)
 
     details, deltas, benchmarks = {}, [], {}
     # Independent reruns must calculate every variant. Night research also
     # replays the critic and both arms from the beginning on every attempt.
-    cache = Checkpoints(root / "search", spec_hash, choices, output["days"]) if resume and not night else None
+    if sink is not None:
+        if night or not resume or (sink.fingerprint, sink.choices, sink.days) != (spec_hash, choices, output["days"]):
+            raise DataError("AUDIT_GRID_REQUEST")
+        cache = sink
+    else:
+        cache = Checkpoints(root / "search", spec_hash, choices, output["days"]) if resume and not night else None
     saved = cache.load() if cache else {}
     for index, (symbol, family, n, core) in enumerate(choices):
         if index in saved:
@@ -410,8 +426,11 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
     if night:
         check_before_publish(request, spec_hash, summary, details)
     digest = sha(summary)
-    publish_report(root / "search" / digest, {**details, "summary.json": summary},
-                   blocks=cache.blocks if cache else None)
+    if sink is not None:
+        sink.finish(summary, details.get("bootstrap.json"))
+    else:
+        publish_report(root / "search" / digest, {**details, "summary.json": summary},
+                       blocks=cache.blocks if cache else None)
     return digest
 
 
