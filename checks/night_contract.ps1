@@ -1,7 +1,7 @@
 # Pure check of an already-read Windows task. Never registers or modifies a task.
 function Test-LabNightTask {
     param($Task, [string]$Root, [string]$Interpreter, [string]$Account,
-          [string]$AccountSid, [switch]$AllowDisabled)
+          [string]$AccountSid, [switch]$AllowDisabled, [switch]$ForDisable)
     if (!$Task -or $Task.TaskName -ne 'StrategyLab-Nightly' -or $Task.TaskPath -ne '\' -or
         $Task.Actions.Count -ne 1 -or $Task.Triggers.Count -ne 1) { return $false }
     $action = $Task.Actions[0]
@@ -18,6 +18,23 @@ function Test-LabNightTask {
         if (!$AllowDisabled) { return $false }
     } elseif ($Task.State -notin 'Ready','Running','Queued' -or !$Task.Settings.Enabled) {
         return $false
+    }
+    # A changed retry or runtime policy must not prevent the owner from
+    # stopping the same task. Action, owner and trigger still have to match.
+    if (!$ForDisable) {
+        $settings = $Task.Settings
+        if ($settings.StartWhenAvailable -isnot [bool] -or !$settings.StartWhenAvailable -or
+            $settings.RunOnlyIfIdle -isnot [bool] -or $settings.RunOnlyIfIdle -or
+            $settings.RunOnlyIfNetworkAvailable -isnot [bool] -or $settings.RunOnlyIfNetworkAvailable -or
+            [string]$settings.MultipleInstances -ne 'IgnoreNew' -or $settings.RestartCount -ne 2) {
+            return $false
+        }
+        try {
+            if ([Xml.XmlConvert]::ToTimeSpan($settings.ExecutionTimeLimit) -ne [TimeSpan]::FromMinutes(40) -or
+                [Xml.XmlConvert]::ToTimeSpan($settings.RestartInterval) -ne [TimeSpan]::FromMinutes(15)) {
+                return $false
+            }
+        } catch { return $false }
     }
     $trigger = $Task.Triggers[0]
     if ($trigger.CimClass.CimClassName -ne 'MSFT_TaskDailyTrigger' -or
