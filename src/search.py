@@ -12,9 +12,8 @@ from dataset import ROOT, latest, read_dataset, sync
 from search_checkpoint import Checkpoints
 from search_storage import publish_report
 from history import default_root
-from lab import signals
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
-from portfolio import INITIAL, simulate
+from portfolio import INITIAL, signals, simulate
 from vision import (
     DAY,
     SCORE,
@@ -292,7 +291,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
             ]
         hold, costly = benchmarks[symbol]
         weights = (
-            decisions(prices, family, n, True)
+            decisions([r["close"] for r in bars], family, n, True)
             if validation
             else strategy(bars, family, n)
         )

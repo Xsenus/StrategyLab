@@ -117,6 +117,21 @@ class LeanTests(unittest.TestCase):
             value = 10000 * 1.1 * 0.999 / 1.001 if volume == "1" else 10000
             self.assertAlmostEqual(actual[-1]["equity"], value, places=8)
 
+    def test_strict_sma_boundary_and_sub_float_tick_match_lean(self):
+        data = artificial()
+        for b in data["BTC/USDT"]:
+            b["close"] = "0.30"
+        for b in data["ETH/USDT"]:
+            b["close"] = "1000000.000000000000"
+        data["ETH/USDT"][140]["close"] = "1000000.000000000001"
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            replay = lean.replay(root, "b" * 64)
+            result = compare(root, replay)
+            self.assertEqual(result["differences"], 0, result)
+
     def test_forbidden_date_bad_volume_and_unknown_input(self):
         cases = [dict(sample(), url="other"), dict(sample(), mode="live")]
         bad_day = sample()
@@ -126,6 +141,30 @@ class LeanTests(unittest.TestCase):
         for request in [*cases, bad_day, bad_volume]:
             with self.assertRaisesRegex(DataError, "LEAN_INPUT"):
                 lean.invoke(request)
+
+    def test_native_full_range_sma_rounding_remains_blocked(self):
+        data = artificial()
+        bars = data["BTC/USDT"]
+        for bar in bars:
+            bar["close"] = "9999999999999998.000000000000"
+        bars[128]["close"] = "9999999999999997.999999999999"
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            key = lean.replay(root, "d" * 64)
+            result = compare(root, key)
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertEqual(result["first_error"], "2019-01-01")
+            path = root / "reports" / "comparison" / result["digest"] / "comparison.json"
+            first = json.loads(path.read_bytes())["cases"][0]["issues"][0]
+            self.assertEqual(first["python"]["signal"], 1)
+            self.assertEqual(first["lean"]["signal"], 0)
+            self.assertTrue(first["lean"]["smaPrecisionLoss"])
+            self.assertIn("smaPrecisionLoss", first["fields"])
+            self.assertIn("signal", first["fields"])
+            self.assertEqual(differences(first["python"], dict(first["python"], smaPrecisionLoss=True),
+                                         bars[130]["close"]), ["smaPrecisionLoss"])
 
     def test_no_path_or_implicit_snapshot(self):
         with patch.object(lean, "read_dataset", side_effect=AssertionError):
