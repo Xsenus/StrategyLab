@@ -43,6 +43,7 @@ def example(root, index, *, history=None):
 
     for i, row in enumerate(fixture.rows):
         row["id"] = rule(index * 6 + i)
+        row["proposal"].update(id=row["id"], day=day)
         body = encode(dict(id=row["id"], prices=["private"]))
         row["hash"] = sha(body)
         fixture.files[fixture.path + "/variants/" + row["id"]] = body
@@ -142,6 +143,17 @@ class NightSeriesTests(unittest.TestCase):
         self.items[1].update(instance=instance, evidence=save(self.root, second)["evidence"])
         with self.assertRaisesRegex(night.AuditError, "REUSED_INSTANCE"):
             self.review()
+
+    def test_marked_synthetic_root_cannot_be_used_as_an_observation(self):
+        self.book["scope"] = "observation"
+        for item, fixture in zip(self.items, self.examples):
+            item["evidence"] = save(self.root, fixture, "observation")["evidence"]
+        (self.root / "SYNTHETIC-DEMO.txt").write_text("demo", encoding="ascii")
+        with self.subTest(action="review"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+            self.review()
+        with self.subTest(action="capture"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+            series.capture(self.root, "observation", self.examples[0].task, lambda _: self.fail("read"))
+        self.assertEqual(save(self.root, self.examples[0])["scope"], "demo")
 
     def test_published_ideas_must_carry_forward_without_reselection(self):
         for history, error in (([], "HISTORY_GAP"), (["BTC-sma-and-momentum-11"], "REPEATED_IDEA")):

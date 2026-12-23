@@ -20,6 +20,11 @@ CASES = {"normal", "offline", "restart"}
 SCOPES = ("demo", "observation")
 
 
+def check_scope(root, scope):
+    require(scope in SCOPES, "INVALID_SCOPE")
+    require(scope == "demo" or not (root / "SYNTHETIC-DEMO.txt").exists(), "SCOPE_MISMATCH")
+
+
 def directory(root, digest):
     return root / "reports" / "night-evidence" / require_id(digest)
 
@@ -33,8 +38,8 @@ def local_file(root, path):
 
 def review_one(root, record):
     require(set(record) == {"schema", "scope", "task", "test", "job", "origin"}
-            and type(record["schema"]) is int and record["schema"] == 1
-            and record["scope"] in SCOPES, "INVALID_RECORD")
+            and type(record["schema"]) is int and record["schema"] == 1, "INVALID_RECORD")
+    check_scope(root, record["scope"])
     job = record["job"]
     folder = root / "search" / require_id(job["digest"])
     summary = None
@@ -64,7 +69,7 @@ def review_one(root, record):
 
 def capture(root, scope, task, read=night.get, load=night.receipt):
     """Use one snapshot of state and one receipt for both live and offline checks."""
-    require(scope in SCOPES, "INVALID_SCOPE")
+    check_scope(root, scope)
     record = dict(schema=1, scope=scope, task=task)
 
     def console(path):

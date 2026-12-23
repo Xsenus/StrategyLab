@@ -11,6 +11,9 @@ from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 NSK = timezone(timedelta(hours=7))
+# Keep the offline audit usable without NumPy. Its positive control hashes the
+# same protocol/search-v1.json bytes as the search engine's PLAN_SHA check.
+PROTOCOL_SHA = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49"
 
 
 class AuditError(Exception):
@@ -115,8 +118,13 @@ def verify_report(job, read):
     report = checked(path, job["digest"], read)
     require(same_spec(report["spec"], job["spec"]) and report["dataset"] == job["dataset"],
             "REPORT_MISMATCH")
+    require(report.get("protocol") == PROTOCOL_SHA, "PROTOCOL_MISMATCH")
+    research = report["research"]
+    require(type(research.get("budget")) is int and research["budget"] == 3
+            and type(research.get("paidCalls")) is int and research["paidCalls"] == 0,
+            "RESEARCH_BUDGET")
     rows = report["rows"]
-    model = report["research"]["model"]
+    model = research["model"]
     count = 6 if model else 3
     require(type(model) is bool and type(job["variants"]) is int and len(rows) == job["variants"] == count
             and len({r["id"] for r in rows}) == count, "VARIANTS")
@@ -127,6 +135,8 @@ def verify_report(job, read):
         key = row["id"]
         require(re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}-and-[a-z]{2,12}-[0-9]{1,3}", key),
                 "VARIANT_ID")
+        require(row["proposal"].get("id") == key and row["proposal"].get("day") == job["spec"]["day"],
+                "PROPOSAL_MISMATCH")
         body = checked(path + "/variants/" + key, row["hash"], read)
         require(body["id"] == key, "VARIANT_MISMATCH")
     return count
