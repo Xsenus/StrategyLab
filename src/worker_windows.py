@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -36,6 +37,7 @@ if __name__ == "__main__":
         ready = False
     if not ready:
         sys.exit(84)
+    os.environ["STRATEGYLAB_WINDOWS_QUEUE"] = "1"
     try:
         runpy.run_path(str(Path(__file__).with_name("search.py")), run_name="__main__")
     except MemoryError:
