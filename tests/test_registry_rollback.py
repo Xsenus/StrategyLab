@@ -75,7 +75,7 @@ class RegistryRollback(unittest.TestCase):
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 </Project>""", encoding="ascii")
-        for name in ("Contracts", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
+        for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
@@ -99,6 +99,12 @@ class RegistryRollback(unittest.TestCase):
         (cls.work / "src").mkdir()
         shutil.copyfile(ROOT / "src/worker_windows.py", cls.work / "src/worker_windows.py")
         (cls.work / "src/search.py").write_text(WORKER, encoding="ascii")
+        shutil.copyfile(ROOT / "src/model_windows.py", cls.work / "src/model_windows.py")
+        # Simulate the computation only. The real server must still receive
+        # and verify the profile cleanup handshake before the SQL transition.
+        (cls.work / "src/grid_windows.py").write_text(
+            "import model_windows as model\nwith model._workspace():\n    pass\n" + WORKER,
+            encoding="ascii")
         if not dataset.DLL.is_file():
             subprocess.run(["dotnet", "build", ROOT / "apps/StrategyLab.Data", "-c", "Release"],
                            check=True, stdout=subprocess.PIPE, timeout=90)
