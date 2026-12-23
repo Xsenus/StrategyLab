@@ -41,6 +41,8 @@ if (stage == "lease" || stage == "exit")
     CheckReleased();
     if (stage == "exit")
     {
+        if (cause.StartsWith("kill-error") && !ReferenceEquals(Probe.Primary, Probe.KillError))
+            throw new Exception("Lost the original kill error");
         if (!stopped || !Probe.Waited || Probe.Sent || Probe.TimedOut != (cause == "timeout") ||
             pool.Lease != job.Lease || pool.Failures != 0 || pool.Inserts != 0)
             throw new Exception("Invalid worker shutdown");
@@ -148,8 +150,28 @@ static class Probe
         return WorkerPipe.Send(worker, request);
     }
 
+    internal static readonly AggregateException KillError = new(new IOException("Tree termination failed"));
+    internal static Exception? Primary;
+
+    internal static void Kill(Process worker)
+    {
+        if (Cause.StartsWith("kill-error") && !worker.HasExited) throw KillError;
+        worker.Kill(entireProcessTree: true);
+    }
+
     internal static async Task Exit(Process worker, CancellationToken token)
     {
+        if (Cause.StartsWith("kill-error"))
+        {
+            // The real child is alive, waiting for stdin. Let it exit on EOF.
+            if (worker.HasExited || Closed.Task.IsCompleted) throw new Exception("Premature release");
+            await Task.Delay(120, token);
+            worker.StandardInput.Close();
+            await worker.WaitForExitAsync(token);
+            Waited = !Closed.Task.IsCompleted;
+            if (Cause == "kill-error-and-wait") throw new IOException("Secondary wait error");
+            return;
+        }
         await worker.WaitForExitAsync(token);
         if (Stage != "exit") return;
         if (!token.CanBeCanceled || token.IsCancellationRequested) throw new Exception("Invalid grace period");
