@@ -53,6 +53,7 @@ def probe(key, http_stop):
             list(pool.map(blocked, range(8)))
         replay = call(route, b"", key=key)
         check(replay["id"] == run and replay["state"] == "completed", "Lost the previous run")
+        check(finish(run) == digest, "Run digest changed during STOP")
         result = call(artifacts)
         check(result["digest"] == digest and result["protocol"] == pinned, "Unexpected report")
         check(idle()["jobs"] == before, "Jobs changed during STOP")
@@ -60,6 +61,7 @@ def probe(key, http_stop):
         check(queue("resume") == "strategylab_test OPEN", "Test queue did not reopen")
     after = idle()
     check(not after.get("queueStopped", False) and after["jobs"] == before, "Unexpected final state")
+    check(finish(run) == digest, "Run digest changed after resume")
     print("PASS: 8 BUSY, 8 missing IDs, stable replay, pinned protocol, test queue reopened")
 
 
