@@ -1,19 +1,72 @@
 // Only compiled by test_registry_rollback.py. No driver, sockets or database.
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var stage = args[1];
 var cause = args[2];
-var spec = new Spec("explore", "ETH", "momentum", 10, 10, 1);
+var spec = args[4] == "validation" ? new Spec("validation", "ALL", "all", 20, 120, 10)
+    : new Spec("explore", "ETH", "momentum", 10, 10, 1);
 var job = new Work(Guid.NewGuid(), Guid.NewGuid(), JsonSerializer.Serialize(spec, JsonSerializerOptions.Web),
-                   new string('d', 64));
+                   args[3]);
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
 var runner = new Runner(registry, new Storage("synthetic"), NullLogger<Runner>.Instance);
+// Reopen before the host exits. Otherwise process teardown could hide leaked handles.
+void CheckReleased()
+{
+    foreach (var path in File.ReadAllLines("inputs.txt"))
+    {
+        if (!File.Exists(path)) continue;
+        using var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+}
+using var writer = cause == "busy"
+    ? File.Open(File.ReadAllLines("inputs.txt").Last(), FileMode.Open, FileAccess.Write, FileShare.ReadWrite)
+    : null;
+Probe.Stage = stage;
+Probe.Cause = cause;
+Probe.Stop = host.Cancel;
 var execution = runner.Execute(job, host.Token);
+if (stage == "lease" || stage == "exit")
+{
+    bool stopped = false;
+    try { await execution.WaitAsync(TimeSpan.FromSeconds(12)); }
+    catch (OperationCanceledException) when (host.IsCancellationRequested) { stopped = true; }
+    if (cause == "late") Probe.Resume.SetResult();
+    await Probe.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    CheckReleased();
+    if (stage == "exit")
+    {
+        if (cause.StartsWith("kill-error") && !ReferenceEquals(Probe.Primary, Probe.KillError))
+            throw new Exception("Lost the original kill error");
+        if (!stopped || !Probe.Waited || Probe.Sent || Probe.TimedOut != (cause == "timeout") ||
+            pool.Lease != job.Lease || pool.Failures != 0 || pool.Inserts != 0)
+            throw new Exception("Invalid worker shutdown");
+    }
+    else if (cause == "renew")
+    {
+        if (Probe.Renewals < 2 || pool.State != "completed" || pool.Results != 1)
+            throw new Exception("Missing renewal or publication");
+    }
+    else if (pool.Lease != Probe.Successor || pool.Failures != 0 || pool.Inserts != 0 ||
+             Probe.Started != (cause == "send") || Probe.Sent ||
+             (cause is "lost" or "late" && !Probe.Reading.IsCancellationRequested))
+        throw new Exception("Old attempt retained ownership");
+    Console.WriteLine($"{pool.State} {Probe.Started} {Probe.Sent}");
+    return;
+}
+if (stage == "snapshot")
+{
+    await execution.WaitAsync(TimeSpan.FromSeconds(15));
+    writer?.Dispose();
+    CheckReleased();
+    Console.WriteLine($"{pool.State} {pool.Error ?? "-"} {pool.Inserts} {pool.Results}");
+    return;
+}
 var reached = await Task.WhenAny(pool.Arrived.Task, execution).WaitAsync(TimeSpan.FromSeconds(10));
 if (reached != pool.Arrived.Task || execution.IsCompleted || pool.Results != 0 || pool.State != "running")
     throw new Exception($"Did not reach pending {stage} in an unpublished transaction");
@@ -28,12 +81,105 @@ bool shutdown = false;
 try { await execution.WaitAsync(TimeSpan.FromSeconds(5)); }
 catch (OperationCanceledException) when (host.IsCancellationRequested) { shutdown = true; }
 
+// A caller that only cancelled its own WaitAsync could have returned with
+// a query still in flight. Inspect this before allowing a late driver reply.
+if (Volatile.Read(ref pool.InFlight) != 0)
+    throw new Exception($"Unfinished SQL at {stage} / {cause}");
+if (!commit && stage is "insert" or "update")
+{
+    int expectedWrites = stage == "insert" ? 0 : 1;
+    pool.Reply.SetResult();
+    if (pool.Writes != expectedWrites) throw new Exception("Cancelled write resumed");
+}
 if (shutdown != (!commit && cause == "shutdown") || pool.Commits != (commit ? 1 : 0) ||
     pool.Rollbacks != (commit ? 0 : 1) || pool.Inserts != 1 || pool.Updates != (stage == "insert" ? 0 : 1) ||
     pool.Failures != (!commit && cause == "deadline" ? 1 : 0) || pool.Active ||
     pool.Lease != (shutdown ? job.Lease : null))
     throw new Exception($"Unexpected terminal state for {stage} / {cause}");
+CheckReleased();
 Console.WriteLine($"{(pool.Commits == 1 ? "commit" : "rollback")} {pool.State} {pool.Error ?? "-"} {pool.Results}");
+
+// Hooks in the disposable test copy. Gate the last read, observe actual
+// launch and dispatch separately, and delay confirmation of the parent exit.
+static class Probe
+{
+    internal static string Stage = "", Cause = "";
+    internal static Action Stop = null!;
+    internal static readonly Guid Successor = Guid.NewGuid();
+    internal static readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static CancellationToken Reading;
+    internal static int Renewals;
+    internal static volatile bool Waiting, Ready, Started, Sent, Waited, TimedOut;
+
+    internal static async Task Snapshot(CancellationToken token)
+    {
+        if (Stage == "lease" && Cause is "renew" or "lost" or "late")
+        {
+            Reading = token;
+            Waiting = true;
+            // "late" emulates a successful open racing cancellation.
+            await Resume.Task.WaitAsync(Cause == "late" ? CancellationToken.None : token);
+            Waiting = false;
+        }
+        Ready = true;
+    }
+
+    internal static bool Renew()
+    {
+        if (Stage == "exit" && Started) Stop();
+        if (Stage != "lease") return true;
+        if (Waiting && ++Renewals == 2)
+        {
+            if (Cause != "renew") return false;
+            Resume.SetResult();
+        }
+        if (Cause == "start" && Ready || Cause == "send" && Started) return false;
+        return true;
+    }
+
+    internal static Process? Start(ProcessStartInfo start)
+    {
+        Started = true;
+        return Process.Start(start);
+    }
+
+    internal static Task<bool> Send(Process worker, string request)
+    {
+        Sent = true;
+        return WorkerPipe.Send(worker, request);
+    }
+
+    internal static readonly AggregateException KillError = new(new IOException("Tree termination failed"));
+    internal static Exception? Primary;
+
+    internal static void Kill(Process worker)
+    {
+        if (Cause.StartsWith("kill-error") && !worker.HasExited) throw KillError;
+        worker.Kill(entireProcessTree: true);
+    }
+
+    internal static async Task Exit(Process worker, CancellationToken token)
+    {
+        if (Cause.StartsWith("kill-error"))
+        {
+            // The real child is alive, waiting for stdin. Let it exit on EOF.
+            if (worker.HasExited || Closed.Task.IsCompleted) throw new Exception("Premature release");
+            await Task.Delay(120, token);
+            worker.StandardInput.Close();
+            await worker.WaitForExitAsync(token);
+            Waited = !Closed.Task.IsCompleted;
+            if (Cause == "kill-error-and-wait") throw new IOException("Secondary wait error");
+            return;
+        }
+        await worker.WaitForExitAsync(token);
+        if (Stage != "exit") return;
+        if (!token.CanBeCanceled || token.IsCancellationRequested) throw new Exception("Invalid grace period");
+        try { await Task.Delay(Cause == "timeout" ? Timeout.Infinite : 100, token); }
+        catch (OperationCanceledException) { TimedOut = true; throw; }
+        finally { Waited = !Closed.Task.IsCompleted; }
+    }
+}
 
 static class CaptureDeadline
 {
@@ -56,7 +202,7 @@ namespace Npgsql
     {
         public readonly TaskCompletionSource Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int Inserts, Updates, Commits, Rollbacks, Failures, Results;
+        public int Inserts, Updates, Commits, Rollbacks, Failures, Results, InFlight, Writes;
         public string State = "running";
         public string? Error;
         public Guid? Lease = job.Lease;
@@ -135,7 +281,12 @@ namespace Npgsql
             if (transaction == null)
             {
                 pool.CheckLease(Parameters);
-                if (sql.StartsWith("update search_job set progress=")) return 1;
+                if (sql.StartsWith("update search_job set progress="))
+                {
+                    if (Probe.Renew()) return 1;
+                    pool.Lease = Probe.Successor;
+                    return 0;
+                }
                 if (!sql.Contains("state='failed'") || pool.Active) throw new Exception("Unexpected write");
                 pool.Failures++;
                 pool.State = "failed";
@@ -144,23 +295,34 @@ namespace Npgsql
                 return 1;
             }
             if (!pool.Active || transaction.Connection != db) throw new Exception("Different transaction");
+            Interlocked.Increment(ref pool.InFlight);
+            try
+            {
+                await Write(pool, transaction, token);
+                pool.Writes++;
+                return 1;
+            }
+            finally { Interlocked.Decrement(ref pool.InFlight); }
+        }
+
+        async Task Write(NpgsqlDataSource pool, Transaction tx, CancellationToken token)
+        {
             if (sql.StartsWith("insert into search_result"))
             {
                 pool.Inserts++;
                 await pool.Pause("insert", token);
-                transaction.Fingerprint = (string)Parameters[0];
-                transaction.Digest = (string)Parameters[1];
-                return 1;
+                tx.Fingerprint = (string)Parameters[0];
+                tx.Digest = (string)Parameters[1];
+                return;
             }
             pool.CheckLease(Parameters);
             if (!sql.StartsWith("update search_job set state='completed'") ||
-                !Equals(transaction.Fingerprint, Parameters[2]) || !Equals(transaction.Digest, Parameters[3]))
+                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]))
                 throw new Exception("Unexpected result");
             pool.Updates++;
             await pool.Pause("update", token);
-            transaction.Finished = true;
+            tx.Finished = true;
             await pool.Pause("before-commit", CancellationToken.None);
-            return 1;
         }
 
         public Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
