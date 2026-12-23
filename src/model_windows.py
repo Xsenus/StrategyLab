@@ -145,6 +145,8 @@ def _receive(process, reader, feed=None):
         state = wait(process, delay)
         if state not in (0, 258):  # WAIT_OBJECT_0 or WAIT_TIMEOUT
             raise c.WinError(c.get_last_error())
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
         available = D()
         check(peek(handle, None, 0, None, ref(available), None))
         if available.value:
@@ -156,14 +158,14 @@ def _receive(process, reader, feed=None):
                 feed(os.read(reader.fileno(), available.value))
         # Drain queued blocks promptly. Return to a bounded wait when idle.
         delay = 0 if available.value else 10
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
         if state == 0:
             code = D()
             check(exit_code(process, ref(code)))
             if code.value != 0:
                 raise ValueError("AUDIT_MODEL_EXIT")
             return bytes(reply)
-        if time.monotonic() >= deadline:
-            raise TimeoutError()
 
 
 def launch(folder, sid, source, *, feed=None):

@@ -95,6 +95,48 @@ class GridExchange(unittest.TestCase):
         self.assertFalse((self.home / "store/search" / expected).exists())
         self.assertEqual(retry.publish(), expected)
 
+    def test_invalid_arrays_rejected_before_save_and_on_resume_even_with_matching_hashes(self):
+        for bars in self.data.return_value.values():
+            for bar in bars:
+                bar["close"] = "100"
+        _, messages = run_child(self.receiver().request())
+        complete = b"".join(packet(*message) for message in messages)
+        first = next(data for kind, data in messages if kind == b"B")
+        start = complete.index(packet(b"B", first))
+        original = json.loads(json.loads(first[65:])[2][0][1])
+        self.assertEqual(original["trades"], [])
+        good = self.receiver()
+        good.feed(complete)
+        good.publish()
+        cases = [("trades", x) for x in (None, {}, "", [None], [dict(action="BUY")])]
+        cases.append(("metrics", {}))
+        for key in ("curve", "hold", "prices"):
+            count = len(original[key])
+            cases.extend([(key, "x" * count), (key, [False] * count), (key, dict.fromkeys(map(str, range(count))))])
+        for i, (key, value) in enumerate(cases):
+            with self.subTest(key=key, i=i):
+                detail = dict(original)
+                if value is None:
+                    del detail[key]
+                else:
+                    detail[key] = value
+                raw = compact(detail)
+                block = json.loads(first[65:])
+                record = block[2][0]
+                record[1] = raw.decode()
+                record[0]["hash"] = sha(raw)
+                payload = compact(block)
+                data = sha(payload).encode() + b"\n" + payload
+                receiver = self.receiver(directory=str(i))
+                with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                    receiver.feed(complete[:start] + packet(b"B", data))
+                self.assertFalse(receiver.cache.path(0).exists())
+                self.assertFalse(list(receiver.cache.base.glob("*/summary.json")))
+                receiver.cache.base.mkdir(exist_ok=True, parents=True)
+                receiver.cache.path(0).write_bytes(data)
+                with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                    self.receiver(directory=str(i))
+
     def test_corrupt_missing_duplicate_and_out_of_order_frames_are_rejected(self):
         _, messages = run_child(self.receiver().request())
         complete = b"".join(packet(*message) for message in messages)
