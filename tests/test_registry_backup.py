@@ -201,10 +201,72 @@ class RegistryBackup(unittest.TestCase):
             with self.subTest(change=change), patch.dict(item, change):
                 self.check_rehashed(summary, "REGISTRY_GROUPS")
         # When the optional model is unavailable the baseline still runs.
-        with patch.dict(study, model=False), patch.dict(study["arms"]["researcher"], count=0):
+        empty = dict(count=0, positive=0, investigate=0, meanEdge=None)
+        with patch.dict(study, model=False), patch.dict(study["arms"], researcher=empty):
             backup.check_rows(spec, summary, baseline)
             with self.assertRaisesRegex(vision.DataError, "REGISTRY_GROUPS"):
                 backup.check_rows(spec, summary, baseline[:-1])
+            with patch.dict(empty, meanEdge=0), self.assertRaisesRegex(vision.DataError, "REGISTRY_GROUPS"):
+                backup.check_rows(spec, summary, baseline)
+
+    def test_inconsistent_night_decisions_and_totals_cannot_reach_drill(self):
+        spec = dict(NIGHT, day="2026-03-02")
+        self.report = self.root / "search" / search(self.root, spec, self.version)
+        summary = json.loads((self.report / "summary.json").read_bytes())
+        self.result["fingerprint"] = self.job["fingerprint"] = summary["fingerprint"]
+        rows = summary["rows"]
+        row = rows[0]
+        critic = row["critic"]
+        other = "REJECT" if row["status"] == "INVESTIGATE" else "INVESTIGATE"
+        for item, change in (
+            (row, dict(status=other)), (critic, dict(verdict=other)), (row, dict(critic=None)),
+            (row, dict(reasons=["other"])), (critic, dict(reasons=[])),
+            (critic, dict(nDays=True)), (critic, dict(nDays=365)), (summary, dict(days=366.0)),
+            (critic, dict(nCycles=row["cycles"] + 1)), (row, dict(cycles=float(row["cycles"]))),
+        ):
+            with self.subTest(change=change), patch.dict(item, change):
+                self.check_rehashed(summary, "REGISTRY_CRITIC")
+        for invalid in ([], ["  "], [1], "reasons"):
+            with patch.dict(row, reasons=invalid), patch.dict(critic, reasons=invalid):
+                self.check_rehashed(summary, "REGISTRY_CRITIC")
+        # A coordinated change still has to match the separately pinned detail.
+        with patch.dict(row, cycles=row["cycles"] + 1), patch.dict(critic, nCycles=row["cycles"]):
+            self.check_rehashed(summary, "REGISTRY_CRITIC")
+        for name, arm in summary["research"]["arms"].items():
+            for change in (dict(positive=arm["positive"] + 1), dict(positive=True),
+                           dict(investigate=arm["investigate"] + 1), dict(investigate=0.0),
+                           dict(meanEdge=arm["meanEdge"] + 1), dict(meanEdge=None), dict(meanEdge=True)):
+                with self.subTest(arm=name, change=change), patch.dict(arm, change):
+                    self.check_rehashed(summary, "REGISTRY_GROUPS")
+        for edge in (False, None, "1", float("inf"), float("nan")):
+            with patch.dict(row, edge=edge), self.assertRaisesRegex(vision.DataError, "REGISTRY_GROUPS"):
+                backup.check_rows(spec, summary, rows)
+        backup.check_rows(spec, summary, list(reversed(rows)))
+
+    def test_no_model_uses_the_real_control_only_report(self):
+        spec = dict(NIGHT, day="2026-03-03")
+        # Both the worker and any independent verifier must see the same
+        # installation without the optional module.
+        with tempfile.TemporaryDirectory() as isolated:
+            base = Path(isolated)
+            for directory, pattern in (("src", "*.py"), ("protocol", "*.json")):
+                (base / directory).mkdir()
+                for path in (backup.ROOT / directory).glob(pattern):
+                    if path.name != "agents_lab.py":
+                        (base / directory / path.name).write_bytes(path.read_bytes())
+            run = subprocess.run([sys.executable, "-B", "-E", "-s", "src/search.py", "worker",
+                                  "--root", str(self.root)], cwd=base,
+                                 input=vision.encode(dict(spec=spec, dataset=self.version)),
+                                 capture_output=True, timeout=60, check=True)
+            digest = run.stdout.decode().splitlines()[-1]
+        folder = self.root / "search" / digest
+        summary = json.loads((folder / "summary.json").read_bytes())
+        self.assertIs(summary["research"]["model"], False)
+        self.assertEqual(len(summary["rows"]), 3)
+        self.assertTrue(all(r["status"] == "INSUFFICIENT" and "nDays" not in r["critic"]
+                            for r in summary["rows"]))
+        result = dict(self.result, digest=digest, variants=3, fingerprint=summary["fingerprint"])
+        self.assertEqual(backup.report(self.root, result), (self.version, spec))
 
     def test_bad_snapshot_or_variant_blocks_before_db(self):
         target = self.root / "damaged.registry.local.json"
