@@ -51,7 +51,7 @@ def timestamp(value):
 
 def trigger(events, start):
     # Event 100 alone is also produced by a manual launch. Require the same instance.
-    unknown = ("unknown", None, None)
+    unknown = ("unknown", None, None, None)
     starts = [e for e in events if e["id"] == 100
               and abs((timestamp(e["time"]) - start).total_seconds()) <= 2]
     if len(starts) != 1:
@@ -61,7 +61,7 @@ def trigger(events, start):
         return unknown
     linked = [e for e in events if e["instance"] == instance]
     if any(e["id"] == 110 for e in linked):
-        return "manual", None, None
+        return "manual", None, None, None
     by_id = {e["id"]: e for e in linked}
     if len(linked) != 3 or set(by_id) != {107, 100, 102}:
         return unknown
@@ -73,7 +73,7 @@ def trigger(events, start):
     timer, launched, end = [timestamp(e["time"]) for e in ordered]
     if (start - timedelta(seconds=30) <= timer <= launched < end
             and start <= end <= start + timedelta(minutes=41)):
-        return "timer", launched, end
+        return "timer", launched, end, instance
     return unknown
 
 
@@ -115,7 +115,7 @@ def audit(task, read=get):
         start = timestamp(task["start"])
         day = start.date().isoformat()
         planned = start.replace(hour=2, minute=0, second=0, microsecond=0)
-        cause, launched, end = trigger(task["events"], start)
+        cause, launched, end, instance = trigger(task["events"], start)
         facts.update(planned=planned.isoformat() if start >= planned else None,
                      started=start.isoformat(),
                      trigger=cause, lastTaskResult=task["result"])
@@ -141,8 +141,10 @@ def audit(task, read=get):
         facts["digest"] = job["digest"]
         require(cause == "timer", "TIMER_UNCONFIRMED")
         require(start >= planned, "DELAYED_OR_UNKNOWN")
-        require(max(start, launched) <= timestamp(job["created"]) <= timestamp(job["updated"]) <= end,
-                "JOB_OUTSIDE_RUN")
+        created, updated = timestamp(job["created"]), timestamp(job["updated"])
+        facts.update(instance=instance, launched=launched.isoformat(), finished=end.isoformat(),
+                     jobCreated=created.isoformat(), jobUpdated=updated.isoformat())
+        require(max(start, launched) <= created <= updated <= end, "JOB_OUTSIDE_RUN")
         return dict(facts, status="MATCH")
     except AuditError as exc:
         return dict(facts, status=str(exc))

@@ -8,13 +8,10 @@ if (!$task) { '{"error":"TASK_MISSING"}'; exit }
 if ((Get-TimeZone).Id -ne 'N. Central Asia Standard Time') {
     '{"error":"TIME_ZONE"}'; exit
 }
-$script = Join-Path $root 'Start-Lab.ps1'
+. (Join-Path $PSScriptRoot 'night_contract.ps1')
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$command = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $script + '" -Nightly'
-if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe -or
-    $task.Actions[0].Arguments -ne $command -or $task.Actions[0].WorkingDirectory -ne $root -or
-    $task.Triggers.Count -ne 1 -or $task.Triggers[0].DaysInterval -ne 1 -or
-    $task.Triggers[0].StartBoundary -notmatch 'T02:00:00$' -or !$task.Triggers[0].Enabled) {
+if (!(Test-LabNightTask $task $root $exe $identity.Name $identity.User.Value)) {
     '{"error":"TASK_MISMATCH"}'; exit
 }
 $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $name
