@@ -78,16 +78,18 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         return await query.ExecuteScalarAsync() as string;
     }
 
-    public async Task<string[]> Previous(Storage storage, string day)
+    public async Task<string[]> Previous(Storage storage, string day, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         await using var query = Query("""
             select distinct r.digest from search_job j join search_result r using (fingerprint)
             where j.state='completed' and j.spec->>'mode'='research' and j.spec->>'day'<$1
             """, day);
-        await using var reader = await query.ExecuteReaderAsync();
+        await using var reader = await query.ExecuteReaderAsync(cancellation);
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        while (await reader.ReadAsync())
+        while (await reader.ReadAsync(cancellation))
         {
+            cancellation.ThrowIfCancellationRequested();
             using var doc = JsonDocument.Parse(storage.Summary(reader.GetString(0)));
             foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
                 keys.Add(row.GetProperty("id").GetString()!);
@@ -135,17 +137,18 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             """, job.Id, job.Lease, code);
         await cmd.ExecuteNonQueryAsync(cancellation);
     }
-    public async Task Complete(Work job, string fingerprint, string digest, int count)
+    public async Task Complete(Work job, string fingerprint, string digest, int count, CancellationToken cancellation)
     {
-        await using var db = await pool.OpenConnectionAsync();
-        await using var tx = await db.BeginTransactionAsync();
+        cancellation.ThrowIfCancellationRequested();
+        await using var db = await pool.OpenConnectionAsync(cancellation);
+        await using var tx = await db.BeginTransactionAsync(cancellation);
         await using var result = new NpgsqlCommand("""
             insert into search_result(fingerprint,digest,variants) values ($1,$2,$3) on conflict do nothing
             """, db, tx);
         result.Parameters.AddWithValue(fingerprint);
         result.Parameters.AddWithValue(digest);
         result.Parameters.AddWithValue(count);
-        await result.ExecuteNonQueryAsync();
+        await result.ExecuteNonQueryAsync(cancellation);
         await using var finish = new NpgsqlCommand("""
             update search_job set state='completed',fingerprint=$3,progress=100,updated_at=now(),lease=null
             where id=$1 and lease=$2 and state='running'
@@ -153,7 +156,9 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             """, db, tx);
         foreach (var value in new object[] { job.Id, job.Lease, fingerprint, digest })
             finish.Parameters.AddWithValue(value);
-        if (await finish.ExecuteNonQueryAsync() != 1) throw new InvalidDataException();
-        await tx.CommitAsync();
+        if (await finish.ExecuteNonQueryAsync(cancellation) != 1) throw new InvalidDataException();
+        // After COMMIT is sent, cancellation cannot establish whether the write took effect.
+        cancellation.ThrowIfCancellationRequested();
+        await tx.CommitAsync(CancellationToken.None);
     }
 }
