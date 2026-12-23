@@ -8,12 +8,21 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
+from itertools import combinations
 from pathlib import Path
 
 NSK = timezone(timedelta(hours=7))
 # Keep the offline audit usable without NumPy. Its positive control hashes the
 # same protocol/search-v1.json bytes as the search engine's PLAN_SHA check.
 PROTOCOL_SHA = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49"
+# Independent, standard-library-only reference for the registered nightly pool.
+INDICATORS = ("sma", "momentum", "rsi", "macd", "bollinger", "atr", "breakout")
+RULES = {
+    f"{symbol[:3]}-{left}-and-{right}-{period}": (symbol, f"{left}-and-{right}", period)
+    for symbol in ("BTC/USDT", "ETH/USDT")
+    for left, right in combinations(INDICATORS, 2)
+    for period in range(5, 121)
+}
 
 
 class AuditError(Exception):
@@ -133,8 +142,10 @@ def verify_report(job, read):
             "ARMS")
     for row in rows:
         key = row["id"]
-        require(re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}-and-[a-z]{2,12}-[0-9]{1,3}", key),
-                "VARIANT_ID")
+        require(key in RULES, "VARIANT_ID")
+        require(row.get("core") is True and type(row.get("period")) is int
+                and (row.get("symbol"), row.get("family"), row["period"]) == RULES[key],
+                "RULE_MISMATCH")
         require(row["proposal"].get("id") == key and row["proposal"].get("day") == job["spec"]["day"],
                 "PROPOSAL_MISMATCH")
         body = checked(path + "/variants/" + key, row["hash"], read)

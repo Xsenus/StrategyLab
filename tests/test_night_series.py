@@ -43,6 +43,7 @@ def example(root, index, *, history=None):
 
     for i, row in enumerate(fixture.rows):
         row["id"] = rule(index * 6 + i)
+        row["period"] = index * 6 + i + 5
         row["proposal"].update(id=row["id"], day=day)
         body = encode(dict(id=row["id"], prices=["private"]))
         row["hash"] = sha(body)
@@ -154,6 +155,11 @@ class NightSeriesTests(unittest.TestCase):
         with self.subTest(action="capture"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
             series.capture(self.root, "observation", self.examples[0].task, lambda _: self.fail("read"))
         self.assertEqual(save(self.root, self.examples[0])["scope"], "demo")
+
+    def test_unknown_idea_cannot_seed_first_night_history(self):
+        fixture = example(self.root, 0, history=["BTC-sma-and-momentum-999"])
+        with self.assertRaisesRegex(night.AuditError, "INVALID_HISTORY"):
+            save(self.root, fixture)
 
     def test_published_ideas_must_carry_forward_without_reselection(self):
         for history, error in (([], "HISTORY_GAP"), (["BTC-sma-and-momentum-11"], "REPEATED_IDEA")):
