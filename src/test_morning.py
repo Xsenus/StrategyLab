@@ -95,6 +95,28 @@ class MorningTests(unittest.TestCase):
             proof = m.observe_receipt(self.root, run["receipt"])
         return digest, run, proof
 
+    def test_reject_loss_of_time_precision_before_publication(self):
+        for field, stamp in (("created", "2026-12-21T19:00:00.1234561Z"),
+                             ("updated", "2026-12-22T03:00:00.0000001Z"),
+                             ("updated", "2026-12-22T10:00:00,000000001+07:00")):
+            data = compact(dict(test=True, jobs=[dict(self.job, **{field: stamp})]))
+            self.state.write_bytes(data)
+            err = StringIO()
+            with self.subTest(field=field, stamp=stamp), redirect_stderr(err), redirect_stdout(StringIO()), \
+                    patch("morning.publish", side_effect=AssertionError("unexpected publication")):
+                code = m.main(["--day", str(self.day), "--root", str(self.root),
+                               "--state", str(self.state), "--sha256", sha(data), "--record-time"])
+                self.assertEqual((code, err.getvalue().strip()), (2, "MORNING_CLOCK"))
+
+    def test_zero_precision_padding_and_offset_preserve_instant(self):
+        job = dict(self.job, created="2026-12-21T19:00:00.1234560Z",
+                   updated="2026-12-22T10:00:00.000000000+07:00")
+        digest, run, proof = self.recorded([job])
+        note = m.stored_receipt(self.root, run["receipt"])
+        self.assertEqual(note["job"]["created"], "2026-12-21T19:00:00.123456+00:00")
+        check = m.verify_observation(self.root, self.state, digest, self.day, False, proof["sha256"])
+        self.assertTrue(check["observation"]["observedByDeadline"])
+
     def test_verify_cli_is_read_only_and_preserves_deadlines(self):
         def inventory():
             return {p: (p.stat().st_mtime_ns, sha(p.read_bytes())) for p in self.root.rglob("*") if p.is_file()}
@@ -153,11 +175,14 @@ class MorningTests(unittest.TestCase):
             return m.verify_observation(*inputs, proof["sha256"], sha(raw))
 
         self.assertIn("matchingNightJob", verify(created="2026-12-22T02:00:00+07:00"))
+        self.assertIn("matchingNightJob", verify(updated="2026-12-22T02:02:00.0000000+07:00"))
         with self.assertRaisesRegex(DataError, "MORNING_NIGHT_SCOPE"):
             verify(scope="observation")
         for change in (dict(attempts=True), dict(attempts=2), dict(variants=6.0), dict(id="other"),
                        dict(dataset="b" * 64), dict(digest="0" * 64), dict(state="cancelled"),
-                       dict(spec=dict(job["spec"], step=True)), dict(updated=job["created"])):
+                       dict(spec=dict(job["spec"], step=True)), dict(updated=job["created"]),
+                       dict(created="2026-12-21T19:00:00.0000001Z"),
+                       dict(updated="2026-12-22T02:02:00.0000001+07:00")):
             with self.subTest(change=change), self.assertRaisesRegex(DataError, "MORNING_NIGHT_JOB"):
                 verify(**change)
 

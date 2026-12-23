@@ -48,6 +48,19 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def timestamp(value, code="MORNING_CLOCK"):
+    # fromisoformat truncates fractional digits beyond microseconds. Check
+    # the original JSON string before normalizing the timestamp for a receipt.
+    require(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:[.,][0-9]{1,6}0*)?(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)", value
+    ), code)
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise DataError(code) from error
+
+
 def night_id(day):
     raw = hashlib.sha256(f"StrategyLab/night-v1/{day}".encode()).digest()
     return str(uuid.UUID(bytes_le=raw[:16]))
@@ -67,9 +80,8 @@ def select(state, day):
     require(job["id"] == key and compact(job["spec"]) == compact(dict(NIGHT, day=str(day))),
             "MORNING_SPEC")
     require_id(job["dataset"])
-    created, updated = (datetime.fromisoformat(job[k]) for k in ("created", "updated"))
-    require(created.tzinfo and updated.tzinfo and created <= updated and
-            created.astimezone(NSK).date() == day, "MORNING_CLOCK")
+    created, updated = (timestamp(job[k]) for k in ("created", "updated"))
+    require(created <= updated and created.astimezone(NSK).date() == day, "MORNING_CLOCK")
     require(type(job["attempts"]) is int and 0 <= job["attempts"] <= 3
             and type(job["progress"]) is int and 0 <= job["progress"] <= 100
             and type(job["variants"]) is int, "MORNING_JOB")
@@ -81,7 +93,7 @@ def select(state, day):
         require(job["state"] in STATES and job["state"] != "absent" and
                 job["digest"] is None and job["variants"] == 0, "MORNING_JOB")
         require(job["error"] is None or re.fullmatch(r"[A-Z_]{1,48}", job["error"]))
-    return job
+    return dict(job, created=created.isoformat(), updated=updated.isoformat())
 
 
 def artifact(folder, name, digest):
@@ -247,12 +259,9 @@ def prepare(root, state_file, digest, day, demo):
         model, ideas = read_results(root, job)
         status = "COMPLETE" if model else "CONTROL_ONLY"
     # Retain only the selected job. Never export unrelated data from /api/state.
-    fields = ("id", "state", "attempts", "progress", "error", "dataset", "digest", "variants")
-    selected = None
-    if job:
-        selected = {k: job[k] for k in fields}
-        for key in ("created", "updated"):
-            selected[key] = datetime.fromisoformat(job[key]).isoformat()
+    fields = ("id", "state", "attempts", "progress", "error", "dataset", "digest", "variants",
+              "created", "updated")
+    selected = {k: job[k] for k in fields} if job else None
     note = dict(
         schema="morning-v1", day=str(day), stateSha256=digest,
         demo=demo or state["test"] or (root / "SYNTHETIC-DEMO.txt").exists(),
@@ -289,7 +298,8 @@ def observation(note, receipt, observed):
     require(observed.utcoffset() == timedelta(0), "MORNING_CLOCK")
     deadline = datetime.fromisoformat(note["day"] + "T03:00:00+00:00")
     if note["job"]:
-        require(datetime.fromisoformat(note["job"]["updated"]) <= observed, "MORNING_CLOCK")
+        job = note["job"]
+        require(timestamp(job["created"]) <= timestamp(job["updated"]) <= observed, "MORNING_CLOCK")
     return dict(
         schema="morning-observed-v1", day=note["day"], receipt=receipt,
         status=note["status"], demo=note["demo"], observedUtc=observed.isoformat(),
@@ -326,7 +336,7 @@ def check_night_link(root, note, key):
     expected["spec"] = dict(NIGHT, day=note["day"])
     actual = dict(record["job"])
     for field in ("created", "updated"):
-        require(datetime.fromisoformat(actual.pop(field)) == datetime.fromisoformat(job[field]),
+        require(timestamp(actual.pop(field), "MORNING_NIGHT_JOB") == timestamp(job[field]),
                 "MORNING_NIGHT_JOB")
     require(compact(actual) == compact(expected), "MORNING_NIGHT_JOB")
 
@@ -339,7 +349,7 @@ def verify_observation(root, state_file, digest, day, demo, key, night_evidence=
     folder, note, body, receipt = prepare(root, state_file, digest, day, demo)
     require(evidence["receipt"] == sha(receipt), "MORNING_RECEIPT")
     stored_receipt(root, folder.name)
-    observed = datetime.fromisoformat(evidence["observedUtc"])
+    observed = timestamp(evidence["observedUtc"])
     expected = observation(note, folder.name, observed)
     require(compact(evidence) == compact(expected), "MORNING_OBSERVATION")
     result = dict(status=note["status"], receipt=folder.name, reportSha256=sha(body),

@@ -36,7 +36,7 @@ def read_entry(root, folder, item, day, demo, now):
     )
     obs = check["observation"]
     require(obs["demo"] is demo, "CALENDAR_SCOPE")
-    stamp = datetime.fromisoformat(obs["observedUtc"])
+    stamp = morning.timestamp(obs["observedUtc"])
     require(datetime.combine(day, time.min, NSK) <= stamp <= now, "CALENDAR_CLOCK")
     data = dict(status=obs["status"], observedUtc=obs["observedUtc"],
                 byDeadline=obs["observedByDeadline"], observation=obs["sha256"],
@@ -56,8 +56,8 @@ def daily(day, entries, now):
     updates = []
     for _, data, job in entries:
         if job is not None:
-            job = dict(job, created=datetime.fromisoformat(job["created"]),
-                       updated=datetime.fromisoformat(job["updated"]))
+            job = dict(job, created=morning.timestamp(job["created"]),
+                       updated=morning.timestamp(job["updated"]))
             key = job["id"], job["dataset"], job["created"]
             require(identity is None or identity == key, "CALENDAR_CONFLICT")
             identity = key

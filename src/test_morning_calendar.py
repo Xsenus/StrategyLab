@@ -155,6 +155,29 @@ class CalendarTests(unittest.TestCase):
                 self.review()
             self.entries.pop()
 
+    def test_legacy_receipts_cannot_round_a_late_update_into_the_29th_day(self):
+        for i in range(28):
+            self.add(i)
+        day = FIRST + 28 * DAY
+        previous = day - DAY
+        initial = self.entries.copy()
+        for state, updated in (("completed", f"{day}T03:00:00.0000001Z"),
+                               ("running", f"{previous}T20:00:00.0000001Z")):
+            self.entries[:] = initial
+            if state == "running":
+                self.add(28)
+            # Recreate the old producer, which truncated but pinned the
+            # original state bytes. Verify with the current reader below.
+            with patch("morning.timestamp", side_effect=datetime.fromisoformat):
+                self.add(28, status=state, updated=updated)
+            for reverse in (False, True):
+                if reverse:
+                    self.entries.reverse()
+                with self.subTest(state=state, reverse=reverse), self.assertRaisesRegex(
+                    DataError, "MORNING_CLOCK"
+                ):
+                    self.review()
+
     def test_restart_counts_are_monotone_even_without_a_terminal_result(self):
         self.add(0, TICK, "running", attempts=2, progress=1, updated="2020-02-14T19:58:00Z")
         self.add(0, status="running", attempts=1, progress=70, updated="2020-02-14T19:57:00Z")
