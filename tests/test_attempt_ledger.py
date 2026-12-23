@@ -1,0 +1,290 @@
+"""Receipt reconciliation on synthetic snapshots. No database or external services."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from test_history import dataset, response, vision
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import attempt_ledger as ledger  # noqa: E402
+from research import NIGHT  # noqa: E402
+from search import FIXED, search  # noqa: E402
+
+TIME = "2026-12-22T02:00:00+07:00"
+
+
+class AttemptLedgerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        with patch.object(vision.Client, "get", side_effect=response):
+            cls.version = dataset.sync(cls.root)
+        cls.jobs, cls.results = [], []
+        for i, spec in enumerate([
+            dict(FIXED, mode="explore", family="sma", symbol="BTC", max=20),
+            dict(NIGHT, day="2026-12-22"),
+        ], 1):
+            digest = search(cls.root, spec, cls.version)
+            report = cls.root / "search" / digest / "summary.json"
+            summary = json.loads(report.read_bytes())
+            key = summary["fingerprint"]
+            cls.results.append(dict(
+                digest=digest, fingerprint=key, variants=len(summary["rows"]), created_at=TIME,
+            ))
+            cls.jobs.append(dict(
+                id=str(uuid.UUID(int=i)), state="completed", lease=None, spec=spec,
+                created_at=TIME, updated_at=TIME, attempts=i, error=None, progress=100,
+                dataset=cls.version, fingerprint=key,
+            ))
+        cls.jobs.append(dict(cls.jobs[0], id=str(uuid.UUID(int=3)), attempts=3))
+        cls.jobs.append(dict(
+            cls.jobs[0], id=str(uuid.UUID(int=4)), attempts=1, progress=5, state="failed",
+            error="DISK_BUSY", fingerprint=None,
+        ))
+        cls.archive = vision.encode(dict(schema=1, jobs=cls.jobs, results=cls.results))
+        cls.events = [
+            dict(event="e1", at=TIME, kind="origin", source="manual", job=cls.jobs[0]["id"]),
+            dict(event="e2", at=TIME, kind="origin", source="scheduled", job=cls.jobs[1]["id"]),
+            dict(event="e3", at=TIME, kind="pause", reason="REVIEW"),
+            dict(event="e4", at=TIME, kind="rejected", reason="DUPLICATE",
+                 idea=dict(symbol="BTC/USDT", family="sma", period=20)),
+            dict(event="e5", at=TIME, kind="withdrawn", reason="SCOPE",
+                 idea=dict(symbol="ETH/USDT", family="rsi", period=12)),
+            dict(event="e6", at=TIME, kind="resume", reason="REVIEW_DONE"),
+        ]
+
+    def test_log_separates_retries_reused_results_and_manual_events(self):
+        record = ledger.build(self.root, self.archive, vision.encode(self.events))
+        c = record["counts"]
+        self.assertEqual((c["jobs"], c["executions"], c["restarts"]), (4, 7, 3))
+        self.assertEqual((c["unpublishedJobs"], c["requestsWithSameResult"]), (1, 1))
+        self.assertEqual((c["distinctResults"], c["rows"], c["distinctPublishedIdeas"]), (2, 7, 7))
+        self.assertEqual(c["sources"], {"manual": 1, "scheduled": 1, "unknown": 2})
+        self.assertEqual(c["calibrationRows"], 56)
+        self.assertEqual(c["distinctIdeasIncludingManual"], 8)
+        self.assertEqual((c["manualOutsideQueue"], c["manualRejected"], c["pauses"]), (2, 1, 1))
+        self.assertEqual(record["requests"][2]["sameResultAs"], self.jobs[0]["id"])
+        self.assertIsNone(record["requests"][3]["published"])
+        self.assertEqual(record["requests"][3]["reason"], "DISK_BUSY")
+        self.assertEqual(sum(c["decisions"].values()), 7)
+        self.assertEqual(len(record["pauses"]), 2)
+
+    def check_republished(self, report, code):
+        body = vision.encode(report)
+        digest = vision.sha(body)
+        path = self.root / "search" / digest
+        path.mkdir()
+        (path / "summary.json").write_bytes(body)
+        with self.assertRaisesRegex(vision.DataError, code):
+            ledger.published(self.root, dict(digest=digest, fingerprint=report["fingerprint"]))
+
+    def test_conflicting_critic_blocks_ledger_even_if_the_hash_is_updated(self):
+        result = self.results[1]
+        source = self.root / "search" / result["digest"]
+        report = json.loads((source / "summary.json").read_bytes())
+        row = report["rows"][0]
+        row["critic"]["verdict"] = "REJECT" if row["status"] == "INVESTIGATE" else "INVESTIGATE"
+        body = vision.encode(report)
+        key = vision.sha(body)
+        folder = source.parent / key
+        folder.mkdir()
+        (folder / "summary.json").write_bytes(body)
+        for r in report["rows"]:
+            name = r["id"] + ".json"
+            (folder / name).write_bytes((source / name).read_bytes())
+        archive = json.loads(self.archive)
+        archive["results"][1]["digest"] = key
+        data = vision.encode(archive)
+        path = self.root / "inconsistent.registry.local.json"
+        path.write_bytes(data)
+        with patch.object(ledger, "publish") as publish, self.assertRaisesRegex(
+                vision.DataError, "REGISTRY_CRITIC"):
+            ledger.export(self.root, path, vision.sha(data))
+        publish.assert_not_called()
+
+    def test_rehashed_night_counts_and_exclusions_are_checked(self):
+        path = self.root / "search" / self.results[1]["digest"] / "summary.json"
+        report = json.loads(path.read_bytes())
+        study = report["research"]
+        rule = next(row["id"] for row in study["training"] if "-and-" in row["id"])
+        overlap = dict(study, previous=[rule])
+        self.assertEqual(len(ledger.night_pool(overlap, study["training"])), study["available"])
+        picked = report["rows"][0]["id"]
+        repeat = dict(study, previous=[picked], available=study["available"] - 1,
+                      excluded=study["excluded"] + 1)
+        self.check_republished(dict(report, research=repeat), "TRIAL_NIGHT")
+        cases = [
+            ("TRIAL_BUDGET", dict(paidCalls=False)), ("TRIAL_BUDGET", dict(paidCalls=0.0)),
+            ("TRIAL_BUDGET", dict(budget=float(study["budget"]))),
+            ("TRIAL_PREVIOUS", dict(previous=rule)), ("TRIAL_PREVIOUS", dict(previous=[rule, rule])),
+            ("TRIAL_PREVIOUS", dict(previous=["BTC-sma-10"])),
+            ("TRIAL_PREVIOUS", dict(previous=[{}])),
+            ("TRIAL_POOL", dict(available=study["available"] + 1)),
+            ("TRIAL_POOL", dict(excluded=float(study["excluded"]))),
+        ]
+        for error, changes in cases:
+            with self.subTest(changes=changes):
+                self.check_republished(dict(report, research=dict(study, **changes)), error)
+
+    def test_history_reconciles_nights_even_when_archive_is_shuffled(self):
+        first = self.jobs[1]
+        history = ledger.published(self.root, self.results[1])
+        previous = sorted(row["id"] for row in history["rows"])
+        later = "2026-12-26T02:00:00+07:00"
+        spec = dict(NIGHT, day=later[:10])
+        failed = dict(self.jobs[3], spec=dict(NIGHT, day="2026-12-23"),
+                      id=str(uuid.UUID(int=6)))
+        cancelled = dict(failed, spec=dict(NIGHT, day="2026-12-24"), state="cancelled",
+                         id=str(uuid.UUID(int=7)), attempts=0, error=None)
+        # All three reports are valid in isolation, including the one with
+        # a partial exclusion list and the one with no previous picks.
+        for picks in (previous, previous[:-1], []):
+            digest = search(self.root, spec, self.version, previous=picks)
+            report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+            key = report["fingerprint"]
+            result = dict(digest=digest, fingerprint=key, variants=len(report["rows"]), created_at=later)
+            job = dict(first, id=str(uuid.UUID(int=8)), spec=spec, fingerprint=key,
+                       created_at=later, updated_at=later)
+            raw = vision.encode(dict(schema=1, jobs=[job, cancelled, failed, *self.jobs],
+                                     results=[result, *self.results]))
+            with self.subTest(picks=len(picks)):
+                if picks == previous:
+                    c = ledger.build(self.root, raw)["counts"]
+                    self.assertEqual((c["rows"], c["unpublishedJobs"]), (13, 3))
+                    missing = vision.encode(dict(schema=1, jobs=[job], results=[result]))
+                    with self.assertRaisesRegex(vision.DataError, "TRIAL_HISTORY"):
+                        ledger.build(self.root, missing)
+                else:
+                    with self.assertRaisesRegex(vision.DataError, "TRIAL_HISTORY"):
+                        ledger.build(self.root, raw)
+
+    def test_only_one_night_job_per_day_even_if_unpublished(self):
+        for original in (self.jobs[1], self.jobs[3]):
+            duplicate = dict(original, id=str(uuid.UUID(int=9)), spec=self.jobs[1]["spec"])
+            raw = vision.encode(dict(schema=1, jobs=[*self.jobs, duplicate], results=self.results))
+            with self.subTest(state=duplicate["state"]), self.assertRaisesRegex(
+                vision.DataError, "TRIAL_DAY"
+            ):
+                ledger.build(self.root, raw)
+
+    def test_full_registry_includes_preregistered_long_neighbors(self):
+        with patch.object(vision.Client, "get", side_effect=response):
+            version = dataset.sync(self.root / "validation", validation=True)
+        digest = search(self.root, FIXED, version)
+        report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+        key = report["fingerprint"]
+        result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)
+        job = dict(self.jobs[0], id=str(uuid.UUID(int=5)), spec=FIXED, dataset=version, fingerprint=key)
+        raw = vision.encode(dict(schema=1, jobs=self.jobs + [job], results=self.results + [result]))
+        record = ledger.build(self.root, raw)
+        self.assertEqual(record["counts"]["rows"], 43)
+        for field in ("min", "max", "step"):
+            altered = dict(FIXED, **{field: float(FIXED[field])})
+            with self.subTest(field=field, source="report"):
+                self.check_republished(dict(report, spec=altered), "REGISTRY_SPEC")
+            with self.subTest(field=field, source="job"):
+                archive = dict(schema=1, jobs=[dict(job, spec=altered)], results=[result])
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_SPEC"):
+                    ledger.build(self.root, vision.encode(archive))
+        rows = record["results"][key]["rows"]
+        self.assertEqual({row["id"] for row in rows if row["period"] > 120},
+                         {f"{s}-{name}" for s in ("BTC", "ETH") for name in ("sma-125", "momentum-150")})
+        for core, status in ((True, "NEIGHBOR"), (False, "REVIEW")):
+            row = next(r for r in report["rows"] if r["core"] is core)
+            before, row["status"] = row["status"], status
+            with self.subTest(core=core):
+                self.check_republished(report, "TRIAL_DECISION")
+            row["status"] = before
+        long_row = next(r for r in report["rows"] if r["period"] == 150)
+        long_row.update(period=151, id=long_row["id"].replace("-150", "-151"))
+        with patch.object(ledger, "verified", return_value=vision.encode(report)):
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_GRID"):
+                ledger.published(self.root, result)
+
+    def test_long_neighbors_are_not_manual_or_nightly_rules(self):
+        for n in (125, 150):
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_RULE"):
+                ledger.identity(ledger.candidate("BTC/USDT", "sma", n))
+            event = dict(self.events[3], idea=dict(symbol="BTC/USDT", family="sma", period=n))
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_RULE"):
+                ledger.declarations(vision.encode([event]), set())
+
+    def test_no_declarations_means_unknown(self):
+        record = ledger.build(self.root, self.archive)
+        self.assertEqual(record["counts"]["sources"], {"unknown": 4})
+        for field in ("manualOutsideQueue", "manualRejected", "pauses", "distinctIdeasIncludingManual"):
+            self.assertIsNone(record["counts"][field])
+
+    def test_wrong_links_order_duplicate_events_and_commands_are_rejected(self):
+        first, _, pause, idea, _, resume = self.events
+        for items in (
+            [dict(first, job="unknown")], [first, dict(first, event="other")],
+            [first, first], [resume], [pause, dict(pause, event="other")],
+            [first, dict(pause, at="2020-01-01T00:00:00Z")],
+            [dict(idea, reason="RUN --execute")], [dict(idea, extra="command")],
+            [dict(idea, idea=dict(idea["idea"], family="unlisted"))],
+        ):
+            with self.subTest(items=items), self.assertRaises(vision.DataError):
+                ledger.declarations(vision.encode(items), {j["id"] for j in self.jobs})
+
+    def test_previous_registry_allows_growth_and_reordering_without_changing_ledger(self):
+        previous = vision.encode(dict(schema=1, jobs=self.jobs[:2][::-1], results=self.results[::-1]))
+        archive = self.root / "current.registry.local.json"
+        baseline = self.root / "earlier.registry.local.json"
+        archive.write_bytes(self.archive)
+        baseline.write_bytes(previous)
+        args = self.root, archive, vision.sha(self.archive)
+        plain = ledger.export(*args)
+        receipt = ledger.export(*args, previous=baseline, previous_digest=vision.sha(previous))
+        self.assertEqual(receipt.pop("checkedPreviousRegistry"), vision.sha(previous))
+        self.assertEqual(plain, receipt)
+        with patch.object(ledger, "publish", side_effect=AssertionError):
+            for options in (dict(previous=baseline), dict(previous_digest=vision.sha(previous))):
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_PREVIOUS_HASH"):
+                    ledger.export(*args, **options)
+            baseline.write_bytes(self.archive)
+            with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+                ledger.export(*args, previous=baseline, previous_digest=vision.sha(previous))
+
+    def test_previous_registry_detects_truncation_and_replacement_before_publication(self):
+        baseline = self.root / "pinned.registry.local.json"
+        baseline.write_bytes(self.archive)
+        current = self.root / "edited.registry.local.json"
+        cases = [
+            (self.jobs[:1], self.results[:1]),  # last night and its report disappeared
+            (self.jobs[:-1], self.results),  # failed without any result
+            (self.jobs[:2] + self.jobs[3:], self.results),  # reused result still present
+            ([*self.jobs[:-1], dict(self.jobs[-1], error="OTHER")], self.results),
+            ([dict(self.jobs[0], attempts=2), *self.jobs[1:]], self.results),
+            (self.jobs, [self.results[0], dict(self.results[1], created_at="2026-12-22T02:03:00+07:00")]),
+        ]
+        for i, (jobs, results) in enumerate(cases):
+            data = vision.encode(dict(schema=1, jobs=jobs, results=results))
+            current.write_bytes(data)
+            with self.subTest(case=i), patch.object(ledger, "publish", side_effect=AssertionError):
+                ledger.build(self.root, data)  # internally consistent in isolation
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_REGISTRY_CHANGED"):
+                    ledger.export(self.root, current, vision.sha(data),
+                                  previous=baseline, previous_digest=vision.sha(self.archive))
+
+    def test_pinned_input_files_and_repeat(self):
+        archive = self.root / "test.registry.local.json"
+        archive.write_bytes(self.archive)
+        events = self.root / "events.local.json"
+        events.write_bytes(vision.encode(self.events))
+        args = self.root, archive, vision.sha(self.archive), events, vision.sha(events.read_bytes())
+        out = ledger.export(*args)
+        self.assertEqual(out, ledger.export(*args))
+        self.assertEqual(out["sha256"], vision.sha(Path(out["ledger"]).read_bytes()))
+        events.write_bytes(b"[]")
+        with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+            ledger.export(*args)
+        with self.assertRaisesRegex(vision.DataError, "EVENTS_HASH"):
+            ledger.export(*args[:-1])
