@@ -197,6 +197,60 @@ class GridExchange(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), data)
                 self.assertFalse(list(path.parent.glob("*/summary.json")))
 
+    def test_only_canonical_unclassified_grid_blocks_can_resume(self):
+        for spec, end in ((dict(EXPLORE, min=20, max=20), STOP), (FIXED, VALIDATION_END)):
+            self.data.return_value = candles(end)
+            _, frames = run_child(self.receiver(spec).request())
+            original = next(data for kind, data in frames if kind == b"B")
+            for field in ("status", "reasons", "p", "core", "period", "unknown", "missing", "sharpe",
+                          "stress", "late", "offset", "spacing", "duplicate", "member", "metrics",
+                          "duplicate_detail", "detail_spacing", "trade"):
+                with self.subTest(mode=spec["mode"], field=field):
+                    block = json.loads(original[65:])
+                    row, text, delta = record = block[2][0]
+                    detail = json.loads(text)
+                    if field == "offset":
+                        block[1] = False
+                    elif field == "missing":
+                        del row["late"]
+                    elif field == "member":
+                        detail["unknown"] = 1
+                    elif field == "metrics":
+                        detail["stress"]["fills"] = True
+                    elif field == "trade":
+                        detail["trades"][0]["extra"] = 1
+                    elif field not in ("spacing", "duplicate", "duplicate_detail", "detail_spacing"):
+                        row[field] = dict(status="REVIEW", reasons=["changed"], p={"14": 0.1},
+                                          core=int(row["core"]), period=float(row["period"]), unknown=0,
+                                          sharpe=False, stress=True, late="0")[field]
+                    record[1] = compact(detail).decode()
+                    if field == "detail_spacing":
+                        record[1] += " "
+                    if field == "duplicate_detail":
+                        record[1] = '{"id":"changed",' + record[1][1:]
+                    row["hash"] = sha(record[1].encode())
+                    payload = compact(block)
+                    if field == "spacing":
+                        payload += b" "
+                    if field == "duplicate":
+                        payload = payload.replace(b'"core":', b'"core":0,"core":', 1)
+                    data = sha(payload).encode() + b"\n" + payload
+                    folder = spec["mode"] + field
+                    receiver = self.receiver(spec, folder)
+                    path = receiver.cache.path(0)
+                    with self.assertRaises(DataError):
+                        receiver.block(0, data)
+                    self.assertFalse(path.exists())
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    with self.assertRaises(DataError):
+                        self.receiver(spec, folder)
+                    with patch.object(engine, "maxima", side_effect=AssertionError("late rejection")):
+                        with self.assertRaisesRegex(DataError, "CHECKPOINT_INVALID"):
+                            search(self.home / folder, spec, VERSION, resume=True)
+                    self.assertEqual(path.read_bytes(), data)
+                    self.assertFalse(list(path.parent.glob("*/summary.json")))
+
     def test_validation_window_must_agree_with_daily_returns(self):
         self.data.return_value = candles(VALIDATION_END)
         receiver = self.receiver(FIXED)
