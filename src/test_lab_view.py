@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from lab_view import read_series, render
+from lab_view import read_series, render, verify_curve
 from search import FIXED, compact, search
 from vision import DAY, START, STOP, DataError, sha
 
@@ -90,3 +90,37 @@ class LabView(unittest.TestCase):
         self.assertNotIn(marker, page)
         data = json.loads(page.split('id="data">')[1].split("</script>")[0])
         self.assertEqual(json.loads(data["series"][1]["summary"])["source"], marker)
+
+    def test_reject_inconsistent_curves_and_fill_totals_with_new_digests(self):
+        for field in ("hold", "holdDD", "net", "dd", "fills", "metric_type", "trade_price"):
+            report, detail = json.loads(self.summary), json.loads(self.detail)
+            row = report["rows"][0]
+            if field == "hold":
+                row["hold"] += 80
+            elif field == "holdDD":
+                row["holdDD"] = 75
+            elif field == "net":
+                detail["curve"][-1] /= 2
+            elif field == "dd":
+                detail["curve"][1] = 0.0001
+            elif field == "fills":
+                detail["metrics"]["fills"] += 7
+            elif field == "metric_type":
+                detail["metrics"]["fills"] = float(row["fills"])
+            else:
+                detail["trades"][0]["close"] += 1
+            with self.subTest(field=field), self.assertRaises(DataError):
+                render(self.root, [self.modified(report, detail)], True)
+        self.assertFalse((self.root / "views").exists())
+
+    def test_drawdown_includes_initial_balance_and_rounding_of_peak_and_trough(self):
+        verify_curve([90, 100], 100, 0, 10)
+        with self.assertRaisesRegex(DataError, "VIEW_DRAWDOWN"):
+            verify_curve([90, 100], 100, 0, 0)
+        for sign in (-1, 1):
+            high, low = 120 + sign * .0000499, 80 - sign * .0000499
+            verify_curve([120, 80], 100, low - 100, 100 * (1 - low / high))
+        with self.assertRaisesRegex(DataError, "VIEW_RETURN"):
+            verify_curve([100, 100], 100, .000051, 0)
+        with self.assertRaisesRegex(DataError, "VIEW_CURVE"):
+            verify_curve([100.00001], 100, 0, 0)
