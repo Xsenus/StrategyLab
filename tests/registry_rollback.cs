@@ -49,6 +49,16 @@ bool shutdown = false;
 try { await execution.WaitAsync(TimeSpan.FromSeconds(5)); }
 catch (OperationCanceledException) when (host.IsCancellationRequested) { shutdown = true; }
 
+// A caller that only cancelled its own WaitAsync could have returned with
+// a query still in flight. Inspect this before allowing a late driver reply.
+if (Volatile.Read(ref pool.InFlight) != 0)
+    throw new Exception($"Unfinished SQL at {stage} / {cause}");
+if (!commit && stage is "insert" or "update")
+{
+    int expectedWrites = stage == "insert" ? 0 : 1;
+    pool.Reply.SetResult();
+    if (pool.Writes != expectedWrites) throw new Exception("Cancelled write resumed");
+}
 if (shutdown != (!commit && cause == "shutdown") || pool.Commits != (commit ? 1 : 0) ||
     pool.Rollbacks != (commit ? 0 : 1) || pool.Inserts != 1 || pool.Updates != (stage == "insert" ? 0 : 1) ||
     pool.Failures != (!commit && cause == "deadline" ? 1 : 0) || pool.Active ||
@@ -78,7 +88,7 @@ namespace Npgsql
     {
         public readonly TaskCompletionSource Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int Inserts, Updates, Commits, Rollbacks, Failures, Results;
+        public int Inserts, Updates, Commits, Rollbacks, Failures, Results, InFlight, Writes;
         public string State = "running";
         public string? Error;
         public Guid? Lease = job.Lease;
@@ -166,23 +176,34 @@ namespace Npgsql
                 return 1;
             }
             if (!pool.Active || transaction.Connection != db) throw new Exception("Different transaction");
+            Interlocked.Increment(ref pool.InFlight);
+            try
+            {
+                await Write(pool, transaction, token);
+                pool.Writes++;
+                return 1;
+            }
+            finally { Interlocked.Decrement(ref pool.InFlight); }
+        }
+
+        async Task Write(NpgsqlDataSource pool, Transaction tx, CancellationToken token)
+        {
             if (sql.StartsWith("insert into search_result"))
             {
                 pool.Inserts++;
                 await pool.Pause("insert", token);
-                transaction.Fingerprint = (string)Parameters[0];
-                transaction.Digest = (string)Parameters[1];
-                return 1;
+                tx.Fingerprint = (string)Parameters[0];
+                tx.Digest = (string)Parameters[1];
+                return;
             }
             pool.CheckLease(Parameters);
             if (!sql.StartsWith("update search_job set state='completed'") ||
-                !Equals(transaction.Fingerprint, Parameters[2]) || !Equals(transaction.Digest, Parameters[3]))
+                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]))
                 throw new Exception("Unexpected result");
             pool.Updates++;
             await pool.Pause("update", token);
-            transaction.Finished = true;
+            tx.Finished = true;
             await pool.Pause("before-commit", CancellationToken.None);
-            return 1;
         }
 
         public Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
