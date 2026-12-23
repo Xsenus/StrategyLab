@@ -22,6 +22,14 @@ record Study(Spec Passport, string Dataset, int Budget)
         MaxDepth = 8
     };
 
+    // The grid protocol requires an exact key set. A nullable Day alone
+    // cannot distinguish an omitted property from a stored "day": null.
+    internal static Spec? StoredSpec(JsonElement value)
+    {
+        var spec = value.Deserialize<Spec>(Format);
+        return spec is { Day: null } && value.TryGetProperty("day", out _) ? null : spec;
+    }
+
     public bool Valid() => Passport.Valid() && Storage.IsDigest(Dataset) && Passport.VariantCount() == Budget;
 
     public string Publish(Storage storage, string? expected = null)
@@ -100,7 +108,7 @@ sealed class ReportFiles
         int count = Rows.GetArrayLength();
         var hasBootstrap = Summary.TryGetProperty("bootstrap", out var hash);
         if (Summary.GetProperty("dataset").GetString() != dataset ||
-            Summary.GetProperty("spec").Deserialize<Spec>(Study.Format) != spec ||
+            Study.StoredSpec(Summary.GetProperty("spec")) != spec ||
             !Storage.IsDigest(Fingerprint) ||
             Summary.GetProperty("protocol").GetString() != StudyApi.ProtocolSha256 ||
             (spec.Mode == "validation") != hasBootstrap ||
@@ -177,7 +185,7 @@ static partial class StudyApi
             // A registry restore may have lost the immutable description. Recover
             // only the original bytes for this specific study and idempotency key.
             if (info == null) return Error(404, "STUDY_NOT_FOUND");
-            var spec = info.Spec.Deserialize<Spec>(Study.Format);
+            var spec = Study.StoredSpec(info.Spec);
             if (spec == null || !spec.Valid() || !Storage.IsDigest(info.Dataset))
                 return Error(409, "RUN_CONFLICT");
             study = new Study(spec, info.Dataset, spec.VariantCount());
@@ -192,7 +200,7 @@ static partial class StudyApi
                 return Error(409, "BUSY");
             info = await db.Find(run);
         }
-        if (info == null || info.Dataset != study.Dataset || info.Spec.Deserialize<Spec>(Study.Format) != study.Passport)
+        if (info == null || info.Dataset != study.Dataset || Study.StoredSpec(info.Spec) != study.Passport)
             return Error(409, "RUN_CONFLICT");
         return Results.Ok(new { id = run, studyId = id, info.State, status = $"/runs/{run}" });
     }
@@ -222,7 +230,7 @@ static partial class StudyApi
     {
         var id = run.Id;
         var digest = run.Digest ?? throw new InvalidDataException();
-        var spec = run.Spec.Deserialize<Spec>(Study.Format) ?? throw new InvalidDataException();
+        var spec = Study.StoredSpec(run.Spec) ?? throw new InvalidDataException();
         var report = new ReportFiles(storage, digest, run.Dataset, spec);
         if (report.Fingerprint != run.Fingerprint || report.Rows.GetArrayLength() != run.Variants)
             throw new InvalidDataException();

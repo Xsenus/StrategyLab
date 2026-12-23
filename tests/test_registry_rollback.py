@@ -98,6 +98,9 @@ class RegistryRollback(unittest.TestCase):
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
         runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
+        acquire = "var acquired = await AcquireInputs("
+        assert runner.count(acquire) == 1
+        runner = runner.replace(acquire, "Probe.InputsRequested = true; " + acquire)
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
@@ -304,6 +307,8 @@ class RegistryRollback(unittest.TestCase):
             ("explore", 'report["protocol"] = "0"*64'),
             ("explore", 'report["fingerprint"] = "z"*64'),
             ("explore", 'report["spec"]["extra"] = True'),
+            ("explore", 'report["spec"]["day"] = None'),
+            ("validation", 'report["spec"]["day"] = None'),
             ("explore", 'report["rows"] = []'),
             ("explore", 'report["bootstrap"] = sha256(b"{}").hexdigest(); files["bootstrap"] = b"{}"'),
             ("explore", 'files["BTC-momentum-10"] = files[keys[0]]; rows[0]["id"] = "BTC-momentum-10"'),
@@ -350,6 +355,11 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("extra-field", "numeric-string", "invalid-grid"):
             with self.subTest(cause=cause):
                 self.check_attempt("snapshot", cause, "failed ARTIFACT 0 0")
+
+    def test_null_day_cannot_reach_inputs_in_either_grid_mode(self):
+        for mode in ("explore", "validation"):
+            with self.subTest(mode=mode):
+                self.check_attempt("snapshot", "null-day", "failed ARTIFACT 0 0", mode)
 
     def test_conflicting_registered_variant_count_rolls_back(self):
         self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")

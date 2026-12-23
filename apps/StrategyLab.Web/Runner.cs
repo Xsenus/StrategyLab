@@ -97,7 +97,8 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         var token = timeout.Token;
         try
         {
-            var spec = JsonSerializer.Deserialize<Spec>(job.Spec, Study.Format) ?? throw new InvalidDataException();
+            var stored = JsonSerializer.Deserialize<JsonElement>(job.Spec, Study.Format);
+            var spec = Study.StoredSpec(stored) ?? throw new InvalidDataException();
             var previous = Array.Empty<string>();
             if (spec.Mode == "research")
             {
@@ -118,12 +119,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             await using var profiles = ModelProfiles.Prepare(start, grid: spec.Mode != "research");
             await using var research = spec.Mode == "research" ? ModelProfiles.PrepareResearch(start) : null;
             using var budget = WorkerBudget.Prepare(start);
-            var request = JsonSerializer.Serialize(new
-            {
-                spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
-                previous,
-                dataset = job.Dataset
-            });
+            var request = JsonSerializer.Serialize(new { spec, previous, dataset = job.Dataset }, Study.Format);
             if (!await WorkerPipe.CheckLease(ct => db.Pulse(job, 1, ct), token)) return;
             token.ThrowIfCancellationRequested();
             using var worker = Process.Start(start) ?? throw new IOException();
