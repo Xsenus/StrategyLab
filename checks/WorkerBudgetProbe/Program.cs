@@ -1,0 +1,72 @@
+using System.Diagnostics;
+
+// Test host only. Production always uses the fixed four-GiB limit.
+var argsIn = await Console.In.ReadToEndAsync();
+var start = new ProcessStartInfo(args[0])
+{
+    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+    UseShellExecute = false, CreateNoWindow = true,
+    ArgumentList = { "-B", "-E", "-s", "-X", "utf8", "src/search.py", "worker", "--root", args[1] }
+};
+start.Environment.Clear();
+foreach (var key in new[] { "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR" })
+    if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+start.Environment["OPENBLAS_NUM_THREADS"] = "1";
+long bytes = args.Length > 2 ? long.Parse(args[2]) << 20 : WorkerBudget.DefaultBytes;
+using var budget = WorkerBudget.Prepare(start, bytes);
+using var worker = Process.Start(start) ?? throw new IOException();
+using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+try
+{
+    var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
+    if (args.Length == 4 && args[3] is "timeout" or "revoke" or "slow-pulse" or "late-ack")
+    {
+        if (await worker.StandardOutput.ReadLineAsync(timeout.Token) != "ready") return 2;
+        int pulses = 0;
+        async Task<bool> Pulse(CancellationToken cancellation)
+        {
+            if (cancellation != timeout.Token) throw new InvalidOperationException("Missing attempt token");
+            pulses++;
+            if (args[3] == "slow-pulse") await Task.Delay(TimeSpan.FromSeconds(15), cancellation);
+            if (args[3] == "late-ack") await Task.Delay(TimeSpan.FromSeconds(15));
+            return pulses < 2 || args[3] != "revoke";
+        }
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        Task pending = args[1] == "stall-exit" ? worker.WaitForExitAsync()
+            : WorkerPipe.Send(worker, new string('x', 1024 * 1024));
+        try
+        {
+            if (await WorkerPipe.Wait(pending, Pulse, timeout.Token)) return 2;
+            Console.WriteLine($"revoked {pulses}");
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            if (pulses == 0) return 2;
+            if (args[3] is "slow-pulse" or "late-ack") Console.WriteLine($"interrupted {pulses}");
+            else Console.WriteLine("timeout");
+        }
+        return 0;
+    }
+    if (!await WorkerPipe.Send(worker, argsIn)) return 2;
+    if (args.Length == 4 && args[3] == "abandon")
+    {
+        if (await worker.StandardOutput.ReadLineAsync(timeout.Token) != "child-ready") return 2;
+        // Exit this host without disposing the job or killing any worker explicitly.
+        Environment.Exit(0);
+    }
+    var stdout = worker.StandardOutput.ReadToEndAsync(timeout.Token);
+    await worker.WaitForExitAsync(timeout.Token);
+    string? failure = budget?.Failure(worker.ExitCode);
+    Console.Write(await stdout);
+    if (failure != null)
+    {
+        Console.Error.WriteLine(failure);
+        return 3;
+    }
+    Console.Error.Write(await stderr);
+    return worker.ExitCode;
+}
+finally
+{
+    if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+}
