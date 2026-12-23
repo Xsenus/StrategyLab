@@ -15,8 +15,14 @@ internal static class ReportReplay
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             var token = timeout.Token;
-            var input = await Console.In.ReadToEndAsync(token);
-            if (input.Length > 512 * 1024) return 2;
+            // The producer limits the UTF-8 request to 512 KiB. Enforce that
+            // independently, before decoding and without waiting for EOF on overflow.
+            var bytes = new byte[512 * 1024 + 1];
+            using var source = Console.OpenStandardInput();
+            int length = await source.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false,
+                cancellationToken: token).AsTask().WaitAsync(token);
+            if (length == bytes.Length) return 2;
+            var input = new System.Text.UTF8Encoding(false, true).GetString(bytes, 0, length);
             using var job = JsonDocument.Parse(input);
             var spec = job.RootElement.GetProperty("spec").Deserialize<Spec>(JsonSerializerOptions.Web);
             if (spec?.Day == null || spec != Nightly.ForDay(spec.Day).Spec) return 2;

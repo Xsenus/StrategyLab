@@ -155,6 +155,35 @@ class QueueRecovery(QueueFixture, unittest.TestCase):
     def test_model_and_exclusions_rebuild_every_byte(self):
         self.run_recovery(True)
 
+    def test_request_limit_counts_bytes_and_rejects_before_end_of_input(self):
+        # A valid request reaches the missing snapshot (3). Oversized input
+        # must stop earlier (2), even when it would fit as decoded characters.
+        stage = self.home / ".restore-empty"
+        stage.mkdir()
+        args = [isolated.dotnet(), isolated.HOST, "--recover-research", stage]
+        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP") if k in os.environ}
+        limit = 512 * 1024
+        job = dict(spec=SPEC, dataset=self.version, previous=["\u00e9" * 16])
+        payload = json.dumps(job, ensure_ascii=False).encode("utf-8")
+        for size in (limit - 1, limit, limit + 1, limit + 16):
+            with self.subTest(size=size):
+                data = payload.ljust(size, b" ")
+                self.assertLessEqual(len(data.decode("utf-8")), limit)
+                result = subprocess.run(args, cwd=self.home, env=env, input=data, capture_output=True, timeout=15)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (3 if size <= limit else 2, b"", b""))
+        with subprocess.Popen(args, cwd=self.home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as process:
+            try:
+                process.stdin.write(b" " * (limit + 1))
+                process.stdin.flush()
+                self.assertEqual(process.wait(timeout=10), 2)
+                self.assertEqual((process.stdout.read(), process.stderr.read()), (b"", b""))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        self.assertEqual(list(stage.iterdir()), [])
+
     def test_zero_exit_with_digest_without_profile_handshakes_is_rejected(self):
         (self.home / "src/research_windows.py").write_text(
             'import sys\nsys.stdin.read()\nprint("0"*64)\n', encoding="ascii")
