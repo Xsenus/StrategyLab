@@ -3,12 +3,26 @@
 import errno
 import os
 import shutil
+import time
 from contextlib import contextmanager
 
 from dataset import publish
 from vision import DataError
 
 MIB = 1024 * 1024
+LOCK_TIMEOUT = 30.0
+
+
+def try_lock(lock):
+    if os.name == "nt":
+        import msvcrt
+
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def limit(name, default):
@@ -26,15 +40,18 @@ def publication_lock(path):
     a third process to acquire a different lock. The OS releases it on exit.
     """
     with path.open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                try_lock(lock)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise DataError("DISK_BUSY") from error
+                time.sleep(min(left, 0.1))
         yield
 
 

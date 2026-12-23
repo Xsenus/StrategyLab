@@ -84,10 +84,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 var stderr = await errors;
                 if (worker.ExitCode != 0 || digest == null)
                 {
-                    await db.Fail(job, stderr.Trim() is "DISK_LIMIT" or "DISK_CONFIG" ? stderr.Trim() :
-                        stderr.Contains("DIGEST_MISMATCH") ? "DATA_CHANGED" :
-                        stderr.Contains("POOL_EXHAUSTED") ? "POOL_EXHAUSTED" :
-                        stderr.Contains("AUDIT_") ? "AUDIT_FAILED" : "CALCULATION");
+                    await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr));
                     return;
                 }
                 using var doc = JsonDocument.Parse(storage.Summary(digest));
