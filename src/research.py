@@ -7,7 +7,7 @@ import random
 from idea_catalog import catalog, passport
 from indicators import COMBOS, FAMILIES, strategy
 from verify_research import verify
-from vision import SCORE, START, SYMBOLS, DataError, encode, sha
+from vision import DAY, SCORE, START, STOP, SYMBOLS, DataError, encode, sha
 
 BUDGET = 3
 TEST = date(2020, 1, 1)
@@ -116,6 +116,8 @@ def select_candidates(pool, training, seed):
 
 
 def plan_night(series, spec, previous, replay, progress, *, dataset):
+    if set(series) != set(SYMBOLS) or any(len(bars) != TRAIN_END for bars in series.values()):
+        raise DataError("AUDIT_TRAINING_LEAK")
     if set(spec) != set(NIGHT) | {"day"} or spec != {**NIGHT, "day": spec["day"]}:
         raise DataError("RESEARCH_SPEC")
     day = date.fromisoformat(spec["day"])
@@ -176,6 +178,15 @@ def review(row, daily, seed):
     ):
         raise DataError("INVALID_CRITIQUE")
     return result
+
+
+def leakage_note():
+    return dict(
+        trainingThrough=str(TEST - DAY), diagnosticDays=(STOP - TEST).days,
+        signalCheck="prefix-replay", independentPeriod=False,
+        warning="Повторная диагностика на 2020 годе. Подбор по этим выводам "
+        "переносит информацию о проверочном годе в выбор следующей идеи.",
+    )
 
 
 def compare_arms(rows):
