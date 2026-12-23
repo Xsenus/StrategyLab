@@ -71,6 +71,8 @@ static object[] Replay(Request request, Rule rule, int first)
     var momentum = rule.Family == "momentum" ? new Momentum(rule.Period) : null;
     var rows = new List<object>();
     bool previous = false;
+    bool smaPrecisionLoss = false;
+    Int128 tickSum = 0;
     for (var i = 0; i < request.Bars.Length; i++)
     {
         var bar = request.Bars[i];
@@ -101,7 +103,7 @@ static object[] Replay(Request request, Rule rule, int first)
             rows.Add(new
             {
                 bar.Day, signalDay = request.Bars[i - 1].Day, signal = previous ? 1 : 0,
-                action, cost, cash = quote.Amount, quantity = asset.Amount,
+                action, cost, cash = quote.Amount, quantity = asset.Amount, smaPrecisionLoss,
                 equity = quote.Amount + asset.Amount * bar.Close
             });
         }
@@ -116,6 +118,17 @@ static object[] Replay(Request request, Rule rule, int first)
             "fixture" => i is 0 or 2,
             _ => false
         };
+        if (sma is not null)
+        {
+            // daily-v1 has at most 28 digits per tick count. A 150-day sum fits
+            // in Int128, even where System.Decimal has to round its mean.
+            Int128 ticks = bar.Ticks;
+            tickSum += ticks;
+            if (i >= rule.Period) tickSum -= request.Bars[i - rule.Period].Ticks;
+            bool exact = i + 1 >= rule.Period && ticks * rule.Period > tickSum;
+            // Preserve the actual LEAN signal and flag a divergent observation.
+            smaPrecisionLoss = previous != exact;
+        }
     }
     return rows.ToArray();
 }
@@ -123,6 +136,8 @@ static object[] Replay(Request request, Rule rule, int first)
 record Bar(DateOnly Day, decimal Close, decimal Volume)
 {
     public DateTime End => Day.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+    [JsonIgnore]
+    public Int128 Ticks => (Int128)(Close * 1_000_000_000_000m);
 }
 
 record Rule(string Family, int Period, int Bps);
@@ -155,7 +170,8 @@ record Request(string Dataset, string Symbol, string Mode, Bar[] Bars, Rule[] Ru
         for (int i = 0; i < Bars.Length; i++)
         {
             var bar = Bars[i];
-            if (bar is null || bar.Day != start.AddDays(i) || bar.Close <= 0 || bar.Volume < 0)
+            if (bar is null || bar.Day != start.AddDays(i) || bar.Close <= 0 || bar.Volume < 0 ||
+                bar.Close >= 10_000_000_000_000_000m || decimal.Round(bar.Close, 12) != bar.Close)
                 throw new InvalidDataException();
         }
         return score.DayNumber - start.DayNumber;
