@@ -156,9 +156,11 @@ sealed class ReportFiles
         return spec;
     }
 
-    public static ReportFiles Published(Storage storage, RunInfo run)
+    public static ReportFiles Published(Storage storage, RunInfo run) =>
+        Published(storage, run, PublishedSpec(run));
+
+    static ReportFiles Published(Storage storage, RunInfo run, Spec spec)
     {
-        var spec = PublishedSpec(run);
         var report = new ReportFiles(storage, run.Digest ?? throw new InvalidDataException(), run.Dataset, spec);
         if (report.Fingerprint != run.Fingerprint || report.Rows.GetArrayLength() != run.Variants)
             throw new InvalidDataException();
@@ -170,11 +172,20 @@ sealed class ReportFiles
         // Compare only canonical dates. Exclusions span snapshots, and a
         // repeated or incomplete night must not silently change the pool.
         var nights = new SortedDictionary<string, RunInfo>(StringComparer.Ordinal);
+        var grids = new HashSet<(string? Digest, string? Fingerprint, string Dataset, Spec Passport)>();
         foreach (var run in runs)
         {
             token.ThrowIfCancellationRequested();
             var spec = PublishedSpec(run);
-            if (spec.Mode != "research") continue;
+            if (spec.Mode != "research")
+            {
+                // A valid grid of the same size can mask a research job if
+                // only the stored passport changed. Bind it to the summary.
+                // Repeated jobs may share a result, but not different metadata.
+                if (grids.Add((run.Digest, run.Fingerprint, run.Dataset, spec)))
+                    Published(storage, run, spec);
+                continue;
+            }
             var date = spec.Day!;
             if (string.CompareOrdinal(date, day) < 0 && !nights.TryAdd(date, run))
                 throw new InvalidDataException();

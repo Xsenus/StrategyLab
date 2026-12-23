@@ -176,11 +176,24 @@ async Task ProbeHistory(string protocol)
         try { History("2020-03-01", jobs); throw new Exception("Invalid history accepted"); }
         catch (InvalidDataException) { }
     }
-    // A valid grid does not add ideas, but a broken last job must not vanish
-    // because both "mode" and "day" are absent or unusable.
+    // An equally sized grid passport alone must not hide a night. A real
+    // grid has a matching summary and contributes no exclusions. Its variant
+    // files are intentionally absent in this probe.
     var grid = new Spec("explore", "BTC", "sma", 5, 7, 1);
-    var gridRun = next with { Id = Guid.NewGuid(), Spec = JsonSerializer.SerializeToElement(grid, Study.Format) };
-    Check(History("2020-03-01", [first, gridRun]).SequenceEqual(earlier));
+    var passport = JsonSerializer.SerializeToElement(grid, Study.Format);
+    RejectHistory(first, next with { Spec = passport });
+    var gridBytes = JsonSerializer.SerializeToUtf8Bytes(new {
+        dataset = next.Dataset, spec = grid, protocol, fingerprint = next.Fingerprint,
+        rows = Enumerable.Range(5, 3).Select(n => new { id = $"BTC-sma-{n}", hash = Hash([(byte)n]) })
+    }, Study.Format);
+    var gridRun = next with { Id = Guid.NewGuid(), Spec = passport, Digest = Hash(gridBytes) };
+    var gridDir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", gridRun.Digest!));
+    File.WriteAllBytes(Path.Combine(gridDir.FullName, "summary.json"), gridBytes);
+    Check(History("2020-03-01", [first, gridRun, gridRun with { Id = Guid.NewGuid() }]).SequenceEqual(earlier));
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(), Dataset = first.Dataset });
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(), Fingerprint = first.Fingerprint });
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(),
+        Spec = JsonSerializer.SerializeToElement(grid with { Symbol = "ETH" }, Study.Format) });
     foreach (var bad in new[] {
         "{}", "null", "[]", "false", """{"mode":"unknown"}""", """{"mode":"explore","day":null}""",
         """{"mode":"explore","symbol":"ALL","family":"all","min":5,"max":44,"step":1,"day":null}""",
