@@ -135,6 +135,28 @@ class QueuedGrid(unittest.TestCase):
         self.assertFalse(list(self.output.glob(".resume-*")))
         self.assertEqual(result.stdout.decode().splitlines()[-1], search.search(self.reference, EXPLORE, self.dev))
 
+    def test_rehashed_fee_from_container_cannot_reach_checkpoint_or_report(self):
+        # Alter the serialized block after calculation inside the disposable
+        # AppContainer. Recompute both hashes so only the ledger exposes it.
+        self.inject("grid_exchange.py", '        frame(b"B", raw)', r"""
+        block = json.loads(raw[65:])
+        record = block[2][0]
+        detail = json.loads(record[1])
+        assert detail["trades"][0]["fee"] > 0
+        detail["trades"][0]["fee"] = 0.0
+        record[1] = compact(detail).decode()
+        record[0]["hash"] = sha(record[1].encode())
+        payload = compact(block)
+        raw = sha(payload).encode() + b"\n" + payload
+""")
+        result = self.run_host(EXPLORE)
+        self.assertEqual((result.returncode, result.stderr.strip()), (3, b"AUDIT_GRID_ISOLATION"))
+        self.assertFalse(list(self.output.glob(".resume-*")))
+        self.assertFalse(list(self.output.glob("*/summary.json")))
+        self.assertFalse(list(self.home.glob("sl-model-*")))
+        shutil.copyfile(ROOT / "src/grid_exchange.py", self.src / "grid_exchange.py")
+        self.compare(EXPLORE)
+
     def test_quota_zero_blocks_only_new_publication(self):
         result = self.run_host(EXPLORE, STRATEGYLAB_SEARCH_MIB="0")
         self.assertEqual((result.returncode, result.stderr.strip()), (3, b"DISK_LIMIT"))

@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from dataset import ROOT, require_id
+from dataset import ROOT, read_dataset, require_id
 from grid_exchange import Receiver
 import model_windows as sandbox
 from vision import DataError, SYMBOLS, sha
@@ -75,12 +75,18 @@ def run(root, job):
             or not os.getenv("STRATEGYLAB_MODEL_PIPE") or job.get("previous")
             or job["spec"]["mode"] not in ("explore", "validation")):
         raise DataError("AUDIT_GRID_REQUEST")
-    receiver = Receiver(root, job["spec"], job["dataset"], lambda n: print(n, flush=True))
+    validation = job["spec"]["mode"] == "validation"
+    version = require_id(job["dataset"])
     with sandbox._workspace() as (tmp, hosted):
         folder = tmp / "runtime"
         with sandbox.container(folder, hosted) as sid:
             stage_runtime(folder)
-            stage_dataset(root, folder, receiver.version, receiver.validation)
+            stage_dataset(root, folder, version, validation)
+            # Use only the exact, checked copies prepared by the host. A
+            # checkpoint must pass the same checks as a newly received block.
+            data = folder / "study/validation" if validation else folder / "study"
+            series = read_dataset(data, version, validation=validation)
+            receiver = Receiver(root, job["spec"], version, lambda n: print(n, flush=True), series=series)
             request = tmp / "request.json"
             request.write_bytes(receiver.request())
             with request.open("rb") as source:

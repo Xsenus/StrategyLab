@@ -43,7 +43,8 @@ class GridExchange(unittest.TestCase):
         self.progress = []
 
     def receiver(self, spec=EXPLORE, directory="store"):
-        return exchange.Receiver(self.home / directory, spec, VERSION, self.progress.append)
+        return exchange.Receiver(self.home / directory, spec, VERSION, self.progress.append,
+                                 series=self.data.return_value)
 
     def test_fragmented_frames_and_cached_retry_match_independent_rerun(self):
         for spec, end in ((EXPLORE, STOP), (FIXED, VALIDATION_END)):
@@ -136,6 +137,94 @@ class GridExchange(unittest.TestCase):
                 receiver.cache.path(0).write_bytes(data)
                 with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
                     self.receiver(directory=str(i))
+
+    def test_account_rejected_before_save_and_on_both_resume_paths(self):
+        spec = dict(EXPLORE, min=20, max=20)
+        _, frames = run_child(self.receiver(spec).request())
+        original = next(data for kind, data in frames if kind == b"B")
+        for field in ("fee", "sell_fee", "quantity", "cash", "action", "duplicate_buy", "curve", "price",
+                      "hold", "delta", "counts", "turnover", "spark", "sham_blocked", "last_day"):
+            block = json.loads(original[65:])
+            row, text, delta = record = block[2][0]
+            detail = json.loads(text)
+            first, second = detail["trades"][:2]
+            self.assertEqual((first["action"], second["action"]), ("BUY", "SELL"))
+            if field == "sell_fee":
+                second["fee"] = 0.0
+            elif field == "duplicate_buy":
+                second["action"] = "BUY"
+            elif field == "curve":
+                detail["curve"][2] -= 0.01
+            elif field == "price":
+                # A non-trading flat day. Only the pinned candles expose this.
+                detail["prices"][0] += 1
+            elif field == "hold":
+                detail["hold"][2] -= 0.01
+            elif field == "delta":
+                delta[0], delta[1] = delta[1], delta[0]
+                row["edge"] = float(exchange.np.mean(delta) * 10_000)
+            elif field == "counts":
+                row["fills"] += 1
+                detail["metrics"]["fills"] += 1
+            elif field == "turnover":
+                row["turnover"] = detail["metrics"]["turnover"] = 0.0
+            elif field == "spark":
+                row["spark"][1] += 0.01
+            elif field == "sham_blocked":
+                detail["trades"].insert(0, dict(first, day="2019-01-01", signal="2018-12-31", action="BLOCKED",
+                                                close=detail["prices"][0], cash=10000, quantity=0, fee=0,
+                                                equity=10000))
+            elif field == "last_day":
+                detail["trades"].append(dict(first, day="2020-12-31", signal="2020-12-30"))
+            else:
+                first[field] = dict(fee=0.0, quantity=0.0, cash=999.0, action="BLOCKED")[field]
+            record[1] = compact(detail).decode()
+            row["hash"] = sha(record[1].encode())
+            payload = compact(block)
+            data = sha(payload).encode() + b"\n" + payload
+            receiver = self.receiver(spec, directory=field)
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                    receiver.feed(packet(b"B", data))
+                path = receiver.cache.path(0)
+                self.assertFalse(path.exists())
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                    self.receiver(spec, directory=field)
+                with self.assertRaisesRegex(DataError, "CHECKPOINT_INVALID"):
+                    search(self.home / field, spec, VERSION, resume=True)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertFalse(list(path.parent.glob("*/summary.json")))
+
+    def test_validation_window_must_agree_with_daily_returns(self):
+        self.data.return_value = candles(VALIDATION_END)
+        receiver = self.receiver(FIXED)
+        _, frames = run_child(receiver.request())
+        first = next(data for kind, data in frames if kind == b"B")
+        values = json.loads(first[65:])
+        row = values[2][0][0]
+        row["windows"][0] += 1.0
+        row["wins"] = sum(x > 0 for x in row["windows"])
+        payload = compact(values)
+        data = sha(payload).encode() + b"\n" + payload
+        with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+            receiver.block(0, data)
+        self.assertFalse(receiver.cache.path(0).exists())
+
+    def test_valid_blocked_events_keep_the_old_position_until_a_fill(self):
+        spec = dict(EXPLORE, min=20, max=20)
+        bars = self.data.return_value["BTC/USDT"]
+        for bar in bars:
+            if bar["day_utc"] in ("2019-01-01", "2019-01-02", "2019-01-06"):
+                bar["tradable"] = "false"
+        receiver = self.receiver(spec)
+        digest, frames = run_child(receiver.request())
+        receiver.feed(b"".join(packet(*frame) for frame in frames))
+        detail = json.loads(receiver.records[0][1])
+        self.assertIn("BLOCKED", [t["action"] for t in detail["trades"]])
+        self.assertEqual(receiver.publish(), digest)
+        self.assertEqual(search(self.home / "other", spec, VERSION), digest)
 
     def test_corrupt_missing_duplicate_and_out_of_order_frames_are_rejected(self):
         _, messages = run_child(self.receiver().request())

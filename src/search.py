@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from dataset import ROOT, latest, read_dataset, sync
-from search_checkpoint import Checkpoints
+from search_checkpoint import Checkpoints, verify_account
 from search_storage import publish_report
 from history import default_root
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
@@ -315,6 +315,8 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
     for index, (symbol, family, n, core) in enumerate(choices):
         if index in saved:
             row, body, delta = saved.pop(index)
+            verify_account(row, json.loads(body), begin, output["days"], bars=series[symbol],
+                           delta=delta, windows=windows)
             details[row["id"] + ".json"] = body.encode()
             deltas.append(np.asarray(delta, dtype=float))
             output["rows"].append(row)
@@ -411,6 +413,9 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
             )
             progress(68 + int(25 * (index + 1) / len(choices)))
         else:
+            if sink is None:
+                verify_account(output["rows"][-1], json.loads(body), begin, output["days"],
+                               bars=bars, delta=delta.tolist(), windows=windows, code="AUDIT_ACCOUNT")
             if cache:
                 cache.add(index, output["rows"][-1], body, delta)
             progress(3 + int(85 * (index + 1) / len(choices)))
