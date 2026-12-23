@@ -8,6 +8,16 @@ var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strate
 var database = test ? "strategylab_test" : "strategylab_dev";
 var port = test ? 5189 : 5188;
 var origin = $"http://127.0.0.1:{port}";
+var copy = args.Contains("--registry-copy");
+if (copy && (args.Length != 2 || args[0] != "--registry-copy" ||
+             args[1] != (test ? "drill" : "export") ||
+             Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != database ||
+             string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRATEGYLAB_PASSWORD"))))
+{
+    Console.Error.WriteLine("REGISTRY_COPY_CONFIGURATION");
+    Environment.ExitCode = 2;
+    return;
+}
 var config = new NpgsqlConnectionStringBuilder
 {
     Host = "127.0.0.1",
@@ -21,6 +31,11 @@ var config = new NpgsqlConnectionStringBuilder
     MaxPoolSize = 10
 };
 Environment.SetEnvironmentVariable("STRATEGYLAB_PASSWORD", null);
+if (copy)
+{
+    Environment.ExitCode = await RegistryCopy.Run(config, test);
+    return;
+}
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     ContentRootPath = Directory.GetCurrentDirectory(),
