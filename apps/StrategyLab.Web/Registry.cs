@@ -3,7 +3,7 @@ using System.Text.Json;
 
 record Work(Guid Id, Guid Lease, string Spec, string Dataset);
 
-sealed class Registry(NpgsqlDataSource pool)
+sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
 {
     NpgsqlCommand Query(string sql, params object[] values)
     {
@@ -51,6 +51,8 @@ sealed class Registry(NpgsqlDataSource pool)
     }
     public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null)
     {
+        using var admission = await gate.Enter();
+        if (admission.Length != 0) return false;
         var json = JsonSerializer.Serialize(request.Spec, JsonSerializerOptions.Web);
         await using var add = Query("""
             insert into search_job(id,spec,dataset) values ($1,$2::jsonb,$3)
@@ -104,6 +106,8 @@ sealed class Registry(NpgsqlDataSource pool)
     }
     public async Task<Work?> Claim()
     {
+        using var admission = await gate.Enter();
+        if (admission.Length != 0) return null;
         await using var recover = Query("""
             update search_job set state=case when attempts>=3 then 'failed' else 'queued' end,
             updated_at=now(),lease=null,error=case when attempts>=3 then 'INTERRUPTED' end

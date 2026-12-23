@@ -36,17 +36,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
                 previous = await db.Previous(storage, spec.Day);
             }
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                ArgumentList = { "-B", "src/search.py", "worker", "--root", storage.Root }
-            };
-            start.Environment.Remove("STRATEGYLAB_PASSWORD");
-            start.Environment["OPENBLAS_NUM_THREADS"] = "1";
+            var start = WorkerProcess.Create(storage.Root);
             using var budget = WorkerBudget.Prepare(start);
             using var worker = Process.Start(start) ?? throw new IOException();
             var errors = worker.StandardError.ReadToEndAsync(token);
