@@ -53,10 +53,10 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             try
             {
                 int progress = 1;
-                async Task<bool> Pulse()
+                async Task<bool> Pulse(CancellationToken cancellation)
                 {
-                    if (!WorkerBudget.Exceeded(budget, worker)) return await db.Pulse(job, progress);
-                    await db.Fail(job, "MEMORY_LIMIT");
+                    if (!WorkerBudget.Exceeded(budget, worker)) return await db.Pulse(job, progress, cancellation);
+                    await db.Fail(job, "MEMORY_LIMIT", cancellation);
                     return false;
                 }
                 var input = WorkerPipe.Send(worker, JsonSerializer.Serialize(new
@@ -75,19 +75,19 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     if (message == null) break;
                     if (Storage.IsDigest(message)) digest = message;
                     else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
-                    if (!await Pulse()) return;
+                    if (!await WorkerPipe.CheckLease(Pulse, token)) return;
                 }
                 var finished = Task.WhenAll(worker.WaitForExitAsync(token), errors);
                 if (!await WorkerPipe.Wait(finished, Pulse, token)) return;
                 var stderr = await errors;
                 if (budget?.Failure(worker.ExitCode) is { } limit)
                 {
-                    await db.Fail(job, limit);
+                    await db.Fail(job, limit, stop);
                     return;
                 }
                 if (worker.ExitCode != 0 || digest == null || !await input)
                 {
-                    await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr));
+                    await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr), stop);
                     return;
                 }
                 using var doc = JsonDocument.Parse(storage.Summary(digest));
@@ -121,12 +121,13 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         catch (System.ComponentModel.Win32Exception e)
         {
             log.LogWarning("Worker unavailable ({Code})", e.NativeErrorCode);
-            await db.Fail(job, "WORKER_UNAVAILABLE");
+            await db.Fail(job, "WORKER_UNAVAILABLE", stop);
         }
         catch (Exception e)
         {
             log.LogWarning("Search stopped ({Kind})", e.GetType().Name);
-            await db.Fail(job, token.IsCancellationRequested ? "TIME_LIMIT" : "ARTIFACT");
+            // The attempt deadline has expired on TIME_LIMIT. Only host shutdown cancels this write.
+            await db.Fail(job, token.IsCancellationRequested ? "TIME_LIMIT" : "ARTIFACT", stop);
         }
     }
 }
