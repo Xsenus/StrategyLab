@@ -1,8 +1,10 @@
-"""Rebuild one pinned local report in a new directory without a registry or a network."""
+"""Rebuild or verify one pinned local report without a registry or a network."""
 
 import argparse
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -25,28 +27,84 @@ def copy_input(source, target, relative, digest):
     return data
 
 
+def read_report(root, digest):
+    protocol()
+    folder = Path("search") / require_id(digest)
+    raw = copy_input(root, None, folder / "summary.json", digest)
+    summary = json.loads(raw)
+    if summary["protocol"] != PLAN_SHA:
+        raise DataError("PROTOCOL_CHANGED")
+    mode = summary["spec"]["mode"]
+    if mode not in ("explore", "validation", "research"):
+        raise DataError("REPORT_MODE")
+    version = require_id(summary["dataset"])
+    prefix = Path("validation") if mode == "validation" else Path()
+    return summary, mode, version, prefix, folder
+
+
+def check_directory(path, names):
+    # Do not follow links to files left behind on the source machine.
+    entries = list(path.iterdir())
+    if {p.name for p in entries} != set(names):
+        raise DataError("RESTORE_CONTENTS")
+    if any(p.is_symlink() or p.resolve(strict=True) != p for p in entries):
+        raise DataError("BACKUP_PATH")
+
+
+def verify_restored(root, digest):
+    """Check a standalone export against an independently saved report digest."""
+    root = root.resolve(strict=True)
+    summary, mode, version, prefix, folder = read_report(root, digest)
+    if mode == "validation":
+        check_directory(root, {"search", "validation"})
+        check_directory(root / prefix, {"versions", "snapshots"})
+    else:
+        check_directory(root, {"search", "versions", "snapshots"})
+    check_directory(root / "search", {digest})
+    check_directory(root / prefix / "versions", {version})
+    release = root / prefix / "versions" / version
+    check_directory(release, {"manifest.json", "quality.json"})
+    manifest = json.loads(verified(release / "manifest.json", version))
+    snapshots = {require_id(item["id"]) for item in manifest["series"].values()}
+    check_directory(root / prefix / "snapshots", snapshots)
+    for snapshot in snapshots:
+        check_directory(root / prefix / "snapshots" / snapshot, {"manifest.json", "source.csv", "bars.csv"})
+    read_dataset(root / prefix, version, validation=mode == "validation")
+
+    files = {"summary.json": digest}
+    if mode == "validation":
+        files["bootstrap.json"] = summary["bootstrap"]
+    rows = summary["rows"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 160:
+        raise DataError("RESTORE_CONTENTS")
+    for row in rows:
+        key = row["id"]
+        if not re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}", key):
+            raise DataError("RESTORE_CONTENTS")
+        name = key + ".json"
+        if name in files:
+            raise DataError("RESTORE_CONTENTS")
+        files[name] = row["hash"]
+    check_directory(root / folder, files)
+    for name, checksum in files.items():
+        verified(root / folder / name, checksum)
+    return dict(status="VERIFIED", mode=mode, dataset=version, digest=digest, variants=len(rows))
+
+
 def restore(backup, digest, destination):
     """The trusted report ID comes from the operator's independent inventory."""
     digest = require_id(digest)
     backup = backup.resolve(strict=True)
-    destination = destination.resolve()
-    if destination.exists() or destination.is_relative_to(backup):
+    if os.path.lexists(destination):
         raise DataError("DESTINATION")
-    protocol()
-    folder = Path("search") / digest
-    raw = copy_input(backup, None, folder / "summary.json", digest)
-    summary = json.loads(raw)
-    if summary["protocol"] != PLAN_SHA:
-        raise DataError("PROTOCOL_CHANGED")
+    destination = destination.resolve()
+    if destination.is_relative_to(backup):
+        raise DataError("DESTINATION")
+    summary, mode, version, prefix, folder = read_report(backup, digest)
     spec = summary["spec"]
-    mode = spec["mode"]
-    if mode not in ("explore", "validation", "research"):
-        raise DataError("REPORT_MODE")
     previous = summary["research"]["previous"] if mode == "research" else []
-    version = require_id(summary["dataset"])
-    prefix = Path("validation") if mode == "validation" else Path()
     release = prefix / "versions" / version
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".restore-") as temp:
         stage = Path(temp)
         manifest = json.loads(copy_input(backup, stage, release / "manifest.json", version))
         copy_input(backup, stage, release / "quality.json", manifest["quality_sha256"])
@@ -64,29 +122,39 @@ def restore(backup, digest, destination):
                 raise DataError("REPLAY_ENVIRONMENT_CHANGED")
             raise DataError("REPLAY_RESULT_CHANGED")
         # Export only the reconstructed files, never any previous report, lock or latest pointer.
-        destination.mkdir()
-        shutil.copytree(stage / prefix / "versions", destination / prefix / "versions")
-        shutil.copytree(stage / prefix / "snapshots", destination / prefix / "snapshots")
-        shutil.copytree(stage / folder, destination / folder)
-        # A successful replay verified the staging inputs, not the exported copy.
-        read_dataset(destination / prefix, version, validation=mode == "validation")
-        verified(destination / folder / "summary.json", digest)
-        for row in summary["rows"]:
-            verified(destination / folder / (row["id"] + ".json"), row["hash"])
-        if "bootstrap" in summary:
-            verified(destination / folder / "bootstrap.json", summary["bootstrap"])
-    return dict(status="RESTORED", mode=mode, dataset=version, digest=digest,
-                variants=len(summary["rows"]))
+        export = stage / "export"
+        shutil.copytree(stage / prefix / "versions", export / prefix / "versions")
+        shutil.copytree(stage / prefix / "snapshots", export / prefix / "snapshots")
+        shutil.copytree(stage / folder, export / folder)
+        result = verify_restored(export, digest)
+        # Competing recoveries may have finished during replay. Publish only a
+        # complete, nonempty directory on the same volume, never merge trees.
+        if os.path.lexists(destination):
+            raise DataError("DESTINATION")
+        try:
+            export.rename(destination)
+        except OSError as error:
+            if os.path.lexists(destination):
+                raise DataError("DESTINATION") from error
+            raise
+    return dict(result, status="RESTORED")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backup", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--backup", type=Path)
+    mode.add_argument("--verify-restored", type=Path, help="Check a standalone restored directory in place")
     parser.add_argument("--digest", required=True)
-    parser.add_argument("--destination", required=True, type=Path)
+    parser.add_argument("--destination", type=Path)
     args = parser.parse_args()
+    if (args.backup is None) != (args.destination is None):
+        parser.error("--destination must be used together with --backup")
     try:
-        result = restore(args.backup, args.digest, args.destination)
+        if args.verify_restored is not None:
+            result = verify_restored(args.verify_restored, args.digest)
+        else:
+            result = restore(args.backup, args.digest, args.destination)
     except DataError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
     except (OSError, ValueError, TypeError, ArithmeticError, KeyError, AttributeError):
