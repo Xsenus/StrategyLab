@@ -33,7 +33,10 @@ try {
         $env:STRATEGYLAB_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
     }
     $mode = @(if ($Nightly) { '--nightly' })
+    # Keep the scheduler's exit status even when the caller uses strict native errors.
+    if ($Nightly) { $PSNativeCommandUseErrorActionPreference = $false }
     dotnet apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll @mode
+    if ($Nightly) { exit $LASTEXITCODE }
     if ($LASTEXITCODE -ne 0) { throw 'StrategyLab.Web failed to start' }
 } finally {
     $env:STRATEGYLAB_PASSWORD = $null
