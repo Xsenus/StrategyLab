@@ -27,7 +27,7 @@ def rules_for(symbol, validation):
             for family, windows in WINDOWS.items() for n in windows for bps in COSTS]
 
 
-def invoke(request):
+def invoke(request, *, raw=False):
     if not DLL.is_file():
         raise DataError("BUILD_LEAN_RELEASE")
     # Keep local project configurations and credentials out of the replay process.
@@ -47,7 +47,8 @@ def invoke(request):
             or any(data[k] != request[k] for k in ("symbol", "mode", "dataset"))
             or [s["rule"] for s in data["scenarios"]] != request["rules"]):
         raise DataError("LEAN_CONTRACT")
-    return data
+    # Keep the CLR decimal literals instead of round-tripping them through float.
+    return result.stdout.rstrip(b"\r\n") + b"\n" if raw else data
 
 
 def replay(root, version, validation=False):
@@ -61,7 +62,7 @@ def replay(root, version, validation=False):
                    for b in pairs[symbol]]
         request = dict(dataset=version, mode=mode, symbol=symbol, bars=candles,
                        rules=rules_for(symbol, validation))
-        files[symbol[:3] + ".json"] = encode(invoke(request))
+        files[symbol[:3] + ".json"] = invoke(request, raw=True)
     binaries = [DLL, *(DLL.parent / ("QuantConnect." + name + ".dll")
                        for name in ("Common", "Indicators"))]
     body = encode(dict(dataset=version, mode=mode, engine="LEAN portfolio",
