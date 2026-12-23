@@ -43,6 +43,7 @@ class AuditTests(unittest.TestCase):
             data = json.dumps(dict(id=key, prices=["private"])).encode()
             self.files[self.path + "/variants/" + key] = data
             self.rows.append(dict(id=key, hash=sha256(data).hexdigest(),
+                                  symbol="BTC/USDT", family="sma-and-momentum", period=i + 5, core=True,
                                   proposal=dict(id=key, day=day, arm="baseline" if i < 3 else "researcher")))
         self.publish()
 
@@ -103,6 +104,20 @@ class AuditTests(unittest.TestCase):
             with self.subTest(field=field), patch.dict(self.rows[0]["proposal"], {field: value}):
                 self.publish()
                 self.check("PROPOSAL_MISMATCH")
+
+    def test_night_pool_and_rule_fields_are_checked_independently_of_digests(self):
+        self.assertEqual(len(night.RULES), 4872)
+        self.assertEqual(night.RULES["ETH-atr-and-breakout-120"], ("ETH/USDT", "atr-and-breakout", 120))
+        for key in ("BTC-sma-and-momentum-4", "BTC-sma-and-momentum-121", "BTC-sma-and-sma-20",
+                    "BTC-momentum-and-sma-5", "BTC-sma-and-unknown-10"):
+            with self.subTest(key=key), patch.dict(self.rows[0], id=key):
+                self.publish()
+                self.check("VARIANT_ID")
+        for field, value in (("core", False), ("core", 1), ("period", 5.0), ("period", 121),
+                             ("symbol", "ETH/USDT"), ("family", "sma-and-rsi")):
+            with self.subTest(field=field, value=value), patch.dict(self.rows[0], {field: value}):
+                self.publish()
+                self.check("RULE_MISMATCH")
 
     def test_ambiguous_documents_are_rejected_before_acceptance(self):
         data = json.dumps(self.state).encode().replace(b'"test": false', b'"test": true, "test": false')

@@ -60,7 +60,7 @@ def review_one(root, record):
     require(report["status"] == "MATCH", report["status"])
     data = parse(summary)
     previous = data["research"]["previous"]
-    require(isinstance(previous, list) and all(isinstance(k, str) for k in previous)
+    require(isinstance(previous, list) and all(isinstance(k, str) and k in night.RULES for k in previous)
             and len(previous) == len(set(previous)), "INVALID_HISTORY")
     selected = {row["id"] for row in data["rows"]}
     require(selected.isdisjoint(previous), "REPEATED_IDEA")
