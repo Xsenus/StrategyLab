@@ -1,7 +1,7 @@
 """Launch the offline proposal or critique model in a fresh Windows AppContainer.
 
-Only the trusted queue calls this adapter. Each request gets a read-only runtime,
-an explicit standard-handle list, no network capabilities and a separate profile.
+Each request gets a read-only runtime, an explicit standard-handle list,
+no network capabilities, a child-process restriction and a separate profile.
 The trusted coordinator still needs its own OS-level access restrictions.
 """
 
@@ -11,13 +11,14 @@ from contextlib import contextmanager, ExitStack
 import json
 import msvcrt
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
 import subprocess
-import time
 import sys
 import tempfile
+import time
 import uuid
 import zipfile
 
@@ -63,6 +64,7 @@ close = api(kernel, "CloseHandle", w.BOOL, P)
 free = api(kernel, "LocalFree", P, P)
 create_profile = api(userenv, "CreateAppContainerProfile", c.c_long,
                      w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, P, D, P)
+derive_sid = api(userenv, "DeriveAppContainerSidFromAppContainerName", c.c_long, w.LPCWSTR, P)
 delete_profile = api(userenv, "DeleteAppContainerProfile", c.c_long, w.LPCWSTR)
 sid_text = api(advapi, "ConvertSidToStringSidW", w.BOOL, P, P)
 to_descriptor = api(advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
@@ -97,11 +99,13 @@ def user_sid():
 
 
 @contextmanager
-def container(folder):
-    # Only delete profiles created by this invocation, never reuse existing ones.
-    name = "StrategyLab." + uuid.uuid4().hex
+def container(folder, hosted=None):
+    name = hosted or ("StrategyLab." + uuid.uuid4().hex)
     sid = P()
-    hr = create_profile(name, name, "Temporary StrategyLab proposal", None, 0, ref(sid))
+    if hosted:
+        hr = derive_sid(name, ref(sid))
+    else:
+        hr = create_profile(name, name, "Temporary StrategyLab proposal", None, 0, ref(sid))
     if hr != 0:
         raise OSError(hr)
     with ExitStack() as stack:
@@ -110,7 +114,8 @@ def container(folder):
             if result != 0:
                 raise OSError(result, name)
 
-        stack.callback(cleanup)
+        if not hosted:
+            stack.callback(cleanup)
         stack.callback(api(advapi, "FreeSid", P, P), sid)
         text = w.LPWSTR()
         check(sid_text(sid, ref(text)))
@@ -166,7 +171,9 @@ def _launch(folder, sid, source, answer, error, reader):
     handles = (P * 3)(*(msvcrt.get_osfhandle(f.fileno()) for f in (source, answer, error)))
     capabilities = Capabilities(sid, None, 0, 0)
     size = Size()
-    init(None, 2, 0, ref(size))
+    no_children = D(1)  # PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+    attributes = ((0x20009, capabilities), (0x20002, handles), (0x2000E, no_children))
+    init(None, len(attributes), 0, ref(size))
     buf = c.create_string_buffer(size.value)
     info = Startup(cb=c.sizeof(Startup), flags=0x100, stdin=handles[0], stdout=handles[1],
                    stderr=handles[2], attributes=c.addressof(buf))
@@ -179,16 +186,16 @@ def _launch(folder, sid, source, answer, error, reader):
     envpaths["OPENBLAS_NUM_THREADS"] = "1"
     env = c.create_unicode_buffer("".join(f"{k}={envpaths[k]}\0" for k in sorted(envpaths, key=str.upper)))
     with ExitStack() as stack:
-        check(init(buf, 2, 0, ref(size)))
+        check(init(buf, len(attributes), 0, ref(size)))
         stack.callback(destroy, buf)
-        # PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES and ..._HANDLE_LIST
-        for key, value in ((0x20009, capabilities), (0x20002, handles)):
+        # Security capabilities, inherited handles and child process policy.
+        for key, value in attributes:
             check(update(buf, 0, key, ref(value), c.sizeof(value), None, None))
         for h in handles:
             os.set_handle_inheritable(h, True)
             stack.callback(os.set_handle_inheritable, h, False)
-        # CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-        check(create(exe, command, None, None, True, 0x08080400, env, str(folder),
+        # DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+        check(create(exe, command, None, None, True, 0x00080408, env, str(folder),
                      ref(info), ref(process)))
         close(process.thread)
         stack.callback(close, process.process)
@@ -283,14 +290,56 @@ def _unique(items):
     return values
 
 
+def _connect(name):
+    if not re.fullmatch(r"StrategyLab\.Model\.[a-f0-9]{32}", name):
+        raise ValueError("AUDIT_MODEL_PIPE")
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return open(r"\\.\pipe" + "\\" + name, "r+b", buffering=0)
+        except OSError as exc:
+            # The previous call may still be closing its connection.
+            if time.monotonic() >= deadline or getattr(exc, "winerror", None) not in (None, 231):
+                raise
+            time.sleep(.025)
+
+
+@contextmanager
+def _workspace():
+    name = os.environ.get("STRATEGYLAB_MODEL_PIPE")
+    if name is None:
+        # Standalone probes only. A queue job must always have a host.
+        if "STRATEGYLAB_WINDOWS_QUEUE" in os.environ:
+            raise ValueError("AUDIT_MODEL_PIPE")
+        with tempfile.TemporaryDirectory(prefix="sl-model-") as tmp:
+            root = Path(tmp).resolve()
+            yield root, None
+        return
+
+    with _connect(name) as pipe:
+        if pipe.write(b"\x01") != 1:
+            raise OSError()
+        line = pipe.readline(4096)
+        profile, path = json.loads(line)
+        if not re.fullmatch(r"StrategyLab\.[a-f0-9]{32}", profile):
+            raise ValueError("AUDIT_MODEL_PROFILE")
+        root = _direct(Path(path))
+        if (not root.is_absolute() or root.parent != Path(tempfile.gettempdir()).resolve()
+                or not root.name.startswith("sl-model-") or not root.is_dir() or any(root.iterdir())):
+            raise ValueError("AUDIT_MODEL_DIRECTORY")
+        yield root, profile
+        if pipe.write(b"\x02") != 1 or pipe.read(1) != b"\x01":
+            raise ValueError("AUDIT_MODEL_CLEANUP")
+
+
 def _request(operation, arguments):
     try:
         body = _encode([operation, arguments])
         if len(body) > MAX_INPUT:
             raise ValueError()
-        with tempfile.TemporaryDirectory(prefix="sl-model-") as tmp, ExitStack() as stack:
-            folder = Path(tmp).resolve() / "runtime"
-            sid = stack.enter_context(container(folder))
+        with _workspace() as (tmp, hosted), ExitStack() as stack:
+            folder = tmp / "runtime"
+            sid = stack.enter_context(container(folder, hosted))
             runtime(folder)
             request = folder.parent / "request.json"
             request.write_bytes(body)
@@ -307,6 +356,11 @@ def _request(operation, arguments):
 
 
 def _verify_container():
+    child_policy = D()
+    check(api(kernel, "GetProcessMitigationPolicy", w.BOOL, P, D, P, Size)(
+        -1, 13, ref(child_policy), c.sizeof(child_policy)))
+    if not child_policy.value & 1:
+        raise ValueError("AUDIT_MODEL_CHILD_POLICY")
     token = P()
     check(api(advapi, "OpenProcessToken", w.BOOL, P, D, P)(-1, 8, ref(token)))
     try:
