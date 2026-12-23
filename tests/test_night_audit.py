@@ -43,12 +43,14 @@ class AuditTests(unittest.TestCase):
             data = json.dumps(dict(id=key, prices=["private"])).encode()
             self.files[self.path + "/variants/" + key] = data
             self.rows.append(dict(id=key, hash=sha256(data).hexdigest(),
-                                  proposal=dict(arm="baseline" if i < 3 else "researcher")))
+                                  proposal=dict(id=key, day=day, arm="baseline" if i < 3 else "researcher")))
         self.publish()
 
     def publish(self, model=True):
+        protocol = Path(__file__).resolve().parents[1] / "protocol/search-v1.json"
         report = dict(spec=self.job["spec"], dataset=self.job["dataset"],
-                      rows=self.rows, research=dict(model=model))
+                      protocol=sha256(protocol.read_bytes()).hexdigest(),
+                      rows=self.rows, research=dict(model=model, budget=3, paidCalls=0))
         self.files[self.path] = data = json.dumps(report).encode()
         self.job["digest"] = sha256(data).hexdigest()
 
@@ -76,6 +78,31 @@ class AuditTests(unittest.TestCase):
     def test_error_field_cannot_report_success(self):
         for value in ("MATCH", "private", None):
             self.assertEqual(night.audit({"error": value})["status"], "INVALID_DATA")
+
+    def test_rehashed_summary_needs_pinned_protocol_and_budget(self):
+        raw = self.files[self.path]
+        for field, value, code in (("protocol", "a" * 64, "PROTOCOL_MISMATCH"),
+                                   ("protocol", None, "PROTOCOL_MISMATCH"),
+                                   ("budget", 3.0, "RESEARCH_BUDGET"),
+                                   ("budget", 4, "RESEARCH_BUDGET"),
+                                   ("paidCalls", 1, "RESEARCH_BUDGET"),
+                                   ("paidCalls", False, "RESEARCH_BUDGET")):
+            with self.subTest(field=field, value=value):
+                summary = json.loads(raw)
+                target = summary if field == "protocol" else summary["research"]
+                if value is None:
+                    del target[field]
+                else:
+                    target[field] = value
+                self.files[self.path] = changed = json.dumps(summary).encode()
+                self.job["digest"] = sha256(changed).hexdigest()
+                self.check(code)
+
+    def test_proposal_must_identify_the_same_variant_and_day(self):
+        for field, value in (("id", self.rows[1]["id"]), ("day", "2020-02-28")):
+            with self.subTest(field=field), patch.dict(self.rows[0]["proposal"], {field: value}):
+                self.publish()
+                self.check("PROPOSAL_MISMATCH")
 
     def test_ambiguous_documents_are_rejected_before_acceptance(self):
         data = json.dumps(self.state).encode().replace(b'"test": false', b'"test": true, "test": false')
