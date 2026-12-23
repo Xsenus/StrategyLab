@@ -17,6 +17,16 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "checks" / "WorkerBudgetProbe"
 
 
+def parse(raw):
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Duplicate observation")
+        return values
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def verify(report, *, arrivals):
     if arrivals:
         raise ValueError("Unexpected loopback connection or datagram")
@@ -36,6 +46,16 @@ def verify(report, *, arrivals):
 
 
 class ObservationChecks(unittest.TestCase):
+    def test_duplicate_fields_cannot_hide_a_failure(self):
+        record = dict(exempt=[False, False], proposal=["timeout", "submitted"] * 2,
+                      critique=["denied", "denied"] * 2)
+        valid = json.dumps(record)
+        verify(parse(valid), arrivals=False)
+        for key in record:
+            bad = [True, False] if key == "exempt" else ["connected", "submitted"] * 2
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Duplicate"):
+                parse(json.dumps({key: bad})[:-1] + "," + valid[1:])
+
     def test_connections_datagrams_exemptions_and_missing_evidence_are_rejected(self):
         record = dict(exempt=[False, False], proposal=["timeout", "submitted"] * 2,
                       critique=["denied", "denied"] * 2)
@@ -100,7 +120,7 @@ class ModelLoopback(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         self.assertEqual(list(root.glob("sl-model-*")), [])
-        report = json.loads(result.stdout)
+        report = parse(result.stdout)
         verify(report, arrivals=bool(select.select(receivers, [], [], .5)[0]))
         control(b"B")
         # A timeout and a successful sendto are not explicit policy denials.
