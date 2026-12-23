@@ -227,13 +227,18 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
         "indicators",
     ]
     if night:
-        from research import TEST, checked_replay, plan_night, review, compare_arms
+        from research import (
+            TEST, TRAIN_END, checked_replay, plan_night, review, compare_arms, leakage_note,
+        )
+        from night_verifier import check_before_publish, freeze
 
         begin = TEST
+        request = freeze(series, spec, previous, version)
+        history = {s: rows[:TRAIN_END] for s, rows in series.items()}
         choices, book, study = plan_night(
-            series, spec, previous, replay, progress, dataset=version
+            history, spec, previous, replay, progress, dataset=version
         )
-        sources.extend(["research", "verify_research", "idea_catalog"])
+        sources.extend(["research", "verify_research", "idea_catalog", "night_verifier"])
         if study["model"]:
             sources.append("agents_lab")
     first = (begin - START).days
@@ -365,6 +370,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
         if night:
             row = output["rows"][-1]
             audit = review(row, delta * 10000, study["seed"])
+            audit["leakage"] = leakage_note()
             row.update(
                 proposal=book[key],
                 critic=audit,
@@ -401,6 +407,8 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *, resume=
     )
     progress(95)
     summary = compact(output)
+    if night:
+        check_before_publish(request, spec_hash, summary, details)
     digest = sha(summary)
     publish_report(root / "search" / digest, {**details, "summary.json": summary},
                    blocks=cache.blocks if cache else None)

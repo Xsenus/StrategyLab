@@ -116,6 +116,8 @@ class NightTests(unittest.TestCase):
                 self.assertEqual(passport["period"], r["period"])
                 self.assertEqual(passport["symbol"], r["symbol"])
                 self.assertEqual(r["status"], r["critic"]["verdict"])
+                self.assertFalse(r["critic"]["leakage"]["independentPeriod"])
+                self.assertEqual(r["critic"]["leakage"]["signalCheck"], "prefix-replay")
                 self.assertIn(r["status"], {"REJECT", "INVESTIGATE", "INSUFFICIENT"})
             if not seen:
                 self.assertEqual(report, self.simulate(day))
