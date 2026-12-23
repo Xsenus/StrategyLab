@@ -129,6 +129,11 @@ class ObservationTests(unittest.TestCase):
 
     def test_missing_deadlines_and_deleted_tail(self):
         self.move(29, 160)
+        current = obs.report(self.root)
+        self.assertEqual(current["status"], "TIMING_FAILED")
+        self.assertEqual(len(current["missing_first_30"]), 29)
+        self.assertEqual(current["calendar"][-1]["status"], "PENDING")
+        self.time.return_value += timedelta(microseconds=1)
         missing = obs.report(self.root)
         self.assertEqual((missing["status"], len(missing["missing_first_30"])), ("TIMING_FAILED", 30))
         obs.observe(self.root)
@@ -210,14 +215,37 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaises(DataError):
                 obs.validate_batch("local", self.first, batch)
 
+    def test_open_day_is_pending_while_a_timely_retry_is_possible(self):
+        self.move(0, -1)
+        self.assertEqual(obs.report(self.root)["calendar"], [])
+        self.move()
+        self.assertEqual(obs.report(self.root)["calendar"][0]["status"], "PENDING")
+        with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+            for attempt in (1, 2):
+                obs.observe(self.root)
+                pending = obs.report(self.root)
+                self.assertEqual(pending["missing_first_30"], [])
+                self.assertEqual(pending["calendar"][0]["status"], "PENDING")
+                self.assertEqual(pending["calendar"][0]["errors"], ["OBS_MISSING"] * attempt)
+            obs.observe(self.root)
+        failed = obs.report(self.root)
+        self.assertEqual(failed["missing_first_30"], ["2026-12-20"])
+        self.assertEqual(failed["calendar"][0]["status"], "OBS_MISSING")
+
     def test_deadline_is_inclusive_for_both_report_and_observe(self):
         for i in range(28):
             self.move(i)
             obs.observe(self.root)
         self.move(29, 160)
-        self.assertEqual(obs.report(self.root)["status"], "IN_PROGRESS")
+        pending = obs.report(self.root)
+        self.assertEqual(pending["status"], "IN_PROGRESS")
+        self.assertEqual(pending["calendar"][-1]["status"], "PENDING")
+        self.assertEqual(pending["missing_first_30"], ["2027-01-17"])
         self.time.return_value += timedelta(microseconds=1)
-        self.assertEqual(obs.report(self.root)["status"], "TIMING_FAILED")
+        missed = obs.report(self.root)
+        self.assertEqual(missed["status"], "TIMING_FAILED")
+        self.assertEqual(missed["calendar"][-1]["status"], "MISSING_RUN")
+        self.assertEqual(missed["missing_first_30"], ["2027-01-17", "2027-01-18"])
         self.move(29, 160)
         self.assertTrue(obs.observe(self.root)["timely"])
         self.assertEqual(obs.report(self.root)["status"], "DEMO_ONLY")

@@ -293,13 +293,19 @@ def report(root, detail=None):
         ensure(first <= detail <= now.date(), "OBS_DATE")
         return dict(spec=spec, head=head, day=str(detail), attempts=by_date.get(str(detail), []))
     elapsed = (now.date() - first).days
-    due = max(0, elapsed + int(now.time() >= DEADLINE or str(now.date()) in by_date))
+    due = max(0, elapsed + int(now.time() >= OPEN))
     for index in range(due):
         day = str(first + index * DAY)
         attempts = by_date.get(day, [])
         row = dict(day=day, attempts=len(attempts), timely=False, status="MISSING_RUN",
                    errors=[e["status"] for e in attempts if e["status"] != "READY"])
         days.append(row)
+        if (index == elapsed and now.time() <= DEADLINE and len(attempts) < 3
+                and (not attempts or attempts[-1]["status"] != "READY")):
+            row["status"] = "PENDING"
+            if attempts:
+                row["recorded"] = attempts[-1]["recorded"]
+            continue
         if not attempts:
             continue
         last = attempts[-1]
@@ -325,11 +331,10 @@ def report(root, detail=None):
         total["last"] = balances[key]
     pilot = days[:30]
     timely = sum(day["timely"] for day in pilot)
-    gaps = [day["day"] for day in pilot if day["status"] != "READY"]
+    gaps = [day["day"] for day in pilot if day["status"] not in ("READY", "PENDING")]
     late = [day["day"] for day in pilot if day["status"] == "READY" and not day["timely"]]
     # At exactly 03:00 a timely 29th success is still possible.
-    if len(pilot) < 30 or (elapsed == 29 and now.time() <= DEADLINE and timely >= 28
-                           and pilot[-1]["status"] != "READY" and pilot[-1]["attempts"] < 3):
+    if len(pilot) < 30 or (timely >= 28 and pilot[-1]["status"] == "PENDING"):
         status = "IN_PROGRESS"
     elif timely < 29:
         status = "TIMING_FAILED"
