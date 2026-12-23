@@ -113,8 +113,13 @@ sealed class ReportFiles
         }
     }
 
-    public byte[]? ReadBootstrap() => BootstrapHash == null ? null :
-        storage.Artifact(digest, "bootstrap", BootstrapHash);
+    public byte[]? ReadBootstrap()
+    {
+        if (BootstrapHash == null) return null;
+        var bytes = storage.Artifact(digest, "bootstrap", BootstrapHash);
+        ReviewEvidence.CheckBootstrap(StudyApi.ProtocolSha256, bytes);
+        return bytes;
+    }
 
     public void CheckVariants(CancellationToken token, Action<string, string>? onFile = null)
     {

@@ -60,7 +60,7 @@ rows = [dict(id=key, hash=sha256(content).hexdigest()) for key, content in files
 report = dict(spec=spec, dataset=request["dataset"], fingerprint="a" * 64, rows=rows,
               protocol="cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49")
 if spec["mode"] == "validation":
-    files["bootstrap"] = b"{}"
+    files["bootstrap"] = json.dumps({str(k): [0.] * 1999 for k in (7, 14, 28)}).encode()
     report["bootstrap"] = sha256(files["bootstrap"]).hexdigest()
 summary = json.dumps(report).encode()
 digest = sha256(summary).hexdigest()
@@ -85,7 +85,11 @@ class RegistryRollback(unittest.TestCase):
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="search-v1.json" LogicalName="search-v1.json" />
+  </ItemGroup>
 </Project>""", encoding="ascii")
+        shutil.copyfile(ROOT / "protocol/search-v1.json", cls.work / "search-v1.json")
         for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
@@ -321,6 +325,26 @@ class RegistryRollback(unittest.TestCase):
                     self.check_attempt("snapshot", "response", "failed ARTIFACT 0 0", mode)
         finally:
             target.write_bytes(original)
+
+    def test_invalid_bootstrap_cannot_complete_after_rehashing(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        marker = b'    report["bootstrap"] = sha256(files["bootstrap"]).hexdigest()'
+        self.assertEqual(original.count(marker), 1)
+        for replacement in [
+            b'files["bootstrap"] = b"{"',
+            b'files["bootstrap"] = b"[]"',
+            b'files["bootstrap"] = b\'{"7":[],\' + files["bootstrap"][1:]',
+            b'files["bootstrap"] = files["bootstrap"].replace(b\'"28"\', b\'"29"\')',
+            b'files["bootstrap"] = files["bootstrap"].replace(b"0.0, ", b"", 1)',
+            b'files["bootstrap"] = files["bootstrap"].replace(b"0.0", b"1e999", 1)',
+        ]:
+            with self.subTest(replacement=replacement):
+                try:
+                    target.write_bytes(original.replace(marker, b"    " + replacement + b"\n" + marker))
+                    self.check_attempt("snapshot", "response", "failed ARTIFACT 0 0", "validation")
+                finally:
+                    target.write_bytes(original)
 
     def test_invalid_stored_spec_is_rejected_before_starting_the_worker(self):
         for cause in ("extra-field", "numeric-string", "invalid-grid"):

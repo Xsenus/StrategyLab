@@ -292,8 +292,21 @@ var controls = (from symbol in new[] { "BTC", "ETH" }
                 where validation.Passport.Includes(id)
                 select id).ToDictionary(id => id, id => JsonSerializer.SerializeToUtf8Bytes(new { id }));
 Check(controls.Count == 36);
-var bootstrap = "[]"u8.ToArray();
-foreach (var declared in new[] { protocol, Hash(bytes) })
+var samples = new[] { "7", "14", "28" }.ToDictionary(k => k, k => new double[1999]);
+var valid = JsonSerializer.SerializeToUtf8Bytes(samples);
+var text = Encoding.UTF8.GetString(valid);
+foreach (var (declared, bootstrap, status) in new[]
+{
+    (protocol, valid, 200),
+    (Hash(bytes), valid, 503),
+    (protocol, "{"u8.ToArray(), 503),
+    (protocol, "[]"u8.ToArray(), 503),
+    (protocol, Encoding.UTF8.GetBytes("{\"7\":[]," + text[1..]), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("\"28\"", "\"29\"")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,0,", "[0,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[1e999,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[\"0\",")), 503)
+})
 {
     var report = JsonSerializer.SerializeToUtf8Bytes(new {
         validation.Dataset, spec = validation.Passport, protocol = declared,
@@ -307,10 +320,7 @@ foreach (var declared in new[] { protocol, Hash(bytes) })
     db.Job = completed with { Digest = Hash(report), Variants = 36, Dataset = validation.Dataset,
         Spec = JsonSerializer.SerializeToElement(validation.Passport, Study.Format) };
     foreach (var route in new[] { artifacts, artifacts + "/bootstrap" })
-    {
-        try { await Call(route, 200, run); Check(declared == protocol); }
-        catch (InvalidDataException) when (declared != protocol) { }
-    }
+        await Call(route, status, run);
 }
 db.Job = completed;
 Check(validation.Passport.Includes("ETH-momentum-150") && validation.Passport.Includes("BTC-sma-125"));
