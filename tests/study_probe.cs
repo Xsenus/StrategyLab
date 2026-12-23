@@ -176,6 +176,21 @@ async Task ProbeHistory(string protocol)
         try { History("2020-03-01", jobs); throw new Exception("Invalid history accepted"); }
         catch (InvalidDataException) { }
     }
+    // A valid grid does not add ideas, but a broken last job must not vanish
+    // because both "mode" and "day" are absent or unusable.
+    var grid = new Spec("explore", "BTC", "sma", 5, 7, 1);
+    var gridRun = next with { Id = Guid.NewGuid(), Spec = JsonSerializer.SerializeToElement(grid, Study.Format) };
+    Check(History("2020-03-01", [first, gridRun]).SequenceEqual(earlier));
+    foreach (var bad in new[] {
+        "{}", "null", "[]", "false", """{"mode":"unknown"}""", """{"mode":"explore","day":null}""",
+        """{"mode":"explore","symbol":"ALL","family":"all","min":5,"max":44,"step":1,"day":null}""",
+        """{"mode":"unknown","symbol":"ALL","family":"combined","min":5,"max":120,"step":1}"""
+    })
+    {
+        try { RejectHistory(first, next with { Spec = JsonElement.Parse(bad) }); }
+        catch (JsonException) { }
+    }
+    RejectHistory(first, gridRun with { Variants = 2 });
     RejectHistory(next);
     RejectHistory(first, first);
     RejectHistory(first, next with { Id = Guid.NewGuid() });

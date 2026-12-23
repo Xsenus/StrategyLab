@@ -104,6 +104,9 @@ class RegistryRollback(unittest.TestCase):
         acquire = "var acquired = await AcquireInputs("
         assert runner.count(acquire) == 1
         runner = runner.replace(acquire, "Probe.InputsRequested = true; " + acquire)
+        opening = "return await Inputs("
+        assert runner.count(opening) == 1
+        runner = runner.replace(opening, "Probe.OpenedSnapshot = true; " + opening)
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
@@ -221,6 +224,12 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("lost", "late"):
             with self.subTest(cause=cause):
                 self.check_attempt("lease", cause, "running False False")
+
+    def test_history_lease_loss_cancels_the_query_and_releases_late_results(self):
+        for cause in ("history-lost", "history-late", "history-snapshot"):
+            with self.subTest(cause=cause):
+                state = "cancelled" if cause == "history-lost" else "running"
+                self.check_attempt("lease", cause, state + " False False")
 
     def test_lease_checked_before_launch_and_before_send(self):
         self.check_attempt("lease", "start", "running False False")

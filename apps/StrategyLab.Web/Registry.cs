@@ -105,12 +105,11 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
 
     public async Task<string[]> Previous(Storage storage, string day, CancellationToken cancellation)
     {
-        // Inspect every completed research job. Filtering malformed dates in
-        // SQL or using an inner join could silently drop past exclusions.
+        // A damaged last passport can lack both mode and day. Do not select
+        // by either field, or drop an orphaned job with an inner join.
         var runs = new List<RunInfo>();
         await using (var db = await OpenForAttempt(cancellation))
-        await using (var query = new NpgsqlCommand(Fields +
-            " where j.state='completed' and (j.spec->>'mode'='research' or j.spec->>'day' is not null)", db))
+        await using (var query = new NpgsqlCommand(Fields + " where j.state='completed'", db))
         await using (var reader = await query.ExecuteReaderAsync(cancellation))
         {
             while (await reader.ReadAsync(cancellation)) runs.Add(ReadRun(reader));

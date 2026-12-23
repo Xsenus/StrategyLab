@@ -144,9 +144,15 @@ sealed class ReportFiles
     static Spec PublishedSpec(RunInfo run)
     {
         if (run.State != "completed" || !Storage.IsDigest(run.Dataset) ||
-            Study.StoredSpec(run.Spec) is not Spec spec ||
-            (spec.Mode == "research" && Request.ResearchId(spec.Day!) != run.Id))
+            !Storage.IsDigest(run.Digest) || !Storage.IsDigest(run.Fingerprint) ||
+            Study.StoredSpec(run.Spec) is not Spec spec)
             throw new InvalidDataException();
+        if (spec.Mode == "research")
+        {
+            if (Request.ResearchId(spec.Day!) != run.Id || run.Variants is not (3 or 6))
+                throw new InvalidDataException();
+        }
+        else if (!spec.Valid() || spec.VariantCount() != run.Variants) throw new InvalidDataException();
         return spec;
     }
 
@@ -167,7 +173,9 @@ sealed class ReportFiles
         foreach (var run in runs)
         {
             token.ThrowIfCancellationRequested();
-            var date = PublishedSpec(run).Day ?? throw new InvalidDataException();
+            var spec = PublishedSpec(run);
+            if (spec.Mode != "research") continue;
+            var date = spec.Day!;
             if (string.CompareOrdinal(date, day) < 0 && !nights.TryAdd(date, run))
                 throw new InvalidDataException();
         }
