@@ -76,6 +76,39 @@ class AttemptLedgerTests(unittest.TestCase):
         self.assertEqual(sum(c["decisions"].values()), 7)
         self.assertEqual(len(record["pauses"]), 2)
 
+    def check_republished(self, report, code):
+        body = vision.encode(report)
+        digest = vision.sha(body)
+        path = self.root / "search" / digest
+        path.mkdir()
+        (path / "summary.json").write_bytes(body)
+        with self.assertRaisesRegex(vision.DataError, code):
+            ledger.published(self.root, dict(digest=digest, fingerprint=report["fingerprint"]))
+
+    def test_rehashed_night_counts_and_exclusions_are_checked(self):
+        path = self.root / "search" / self.results[1]["digest"] / "summary.json"
+        report = json.loads(path.read_bytes())
+        study = report["research"]
+        rule = next(row["id"] for row in study["training"] if "-and-" in row["id"])
+        overlap = dict(study, previous=[rule])
+        self.assertEqual(len(ledger.night_pool(overlap, study["training"])), study["available"])
+        picked = report["rows"][0]["id"]
+        repeat = dict(study, previous=[picked], available=study["available"] - 1,
+                      excluded=study["excluded"] + 1)
+        self.check_republished(dict(report, research=repeat), "TRIAL_NIGHT")
+        cases = [
+            ("TRIAL_BUDGET", dict(paidCalls=False)), ("TRIAL_BUDGET", dict(paidCalls=0.0)),
+            ("TRIAL_BUDGET", dict(budget=float(study["budget"]))),
+            ("TRIAL_PREVIOUS", dict(previous=rule)), ("TRIAL_PREVIOUS", dict(previous=[rule, rule])),
+            ("TRIAL_PREVIOUS", dict(previous=["BTC-sma-10"])),
+            ("TRIAL_PREVIOUS", dict(previous=[{}])),
+            ("TRIAL_POOL", dict(available=study["available"] + 1)),
+            ("TRIAL_POOL", dict(excluded=float(study["excluded"]))),
+        ]
+        for error, changes in cases:
+            with self.subTest(changes=changes):
+                self.check_republished(dict(report, research=dict(study, **changes)), error)
+
     def test_full_registry_includes_preregistered_long_neighbors(self):
         with patch.object(vision.Client, "get", side_effect=response):
             version = dataset.sync(self.root / "validation", validation=True)
@@ -90,6 +123,12 @@ class AttemptLedgerTests(unittest.TestCase):
         rows = record["results"][key]["rows"]
         self.assertEqual({row["id"] for row in rows if row["period"] > 120},
                          {f"{s}-{name}" for s in ("BTC", "ETH") for name in ("sma-125", "momentum-150")})
+        for core, status in ((True, "NEIGHBOR"), (False, "REVIEW")):
+            row = next(r for r in report["rows"] if r["core"] is core)
+            before, row["status"] = row["status"], status
+            with self.subTest(core=core):
+                self.check_republished(report, "TRIAL_DECISION")
+            row["status"] = before
         long_row = next(r for r in report["rows"] if r["period"] == 150)
         long_row.update(period=151, id=long_row["id"].replace("-150", "-151"))
         with patch.object(ledger, "verified", return_value=vision.encode(report)):

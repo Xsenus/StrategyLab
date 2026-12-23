@@ -77,6 +77,20 @@ def declarations(data, job_ids):
     return origins, outside, pauses
 
 
+def night_pool(study, training):
+    pool = {candidate(s, f, n)["id"] for s in SYMBOLS for f in COMBOS for n in range(5, 121)}
+    previous = study["previous"]
+    require(isinstance(previous, list) and all(isinstance(k, str) and k in pool for k in previous)
+            and len(previous) == len(set(previous)), "TRIAL_PREVIOUS")
+    # Training includes single indicators. Only combined rules count against
+    # the pool, and a previous pick can also occur in this night's training.
+    excluded = set(previous) | {r["id"] for r in training if r["family"] in COMBOS}
+    require(type(study["excluded"]) is int and study["excluded"] == len(excluded)
+            and type(study["available"]) is int and study["available"] == len(pool) - len(excluded),
+            "TRIAL_POOL")
+    return pool - excluded
+
+
 def published(root, result):
     folder = root / "search" / require_id(result["digest"])
     raw = verified(folder / "summary.json", result["digest"])
@@ -86,26 +100,29 @@ def published(root, result):
     rows, training = [], []
     if mode == "research":
         study = report["research"]
-        require(type(study["model"]) is bool and study["budget"] == BUDGET and
-                study["paidCalls"] == 0, "TRIAL_BUDGET")
+        require(type(study["model"]) is bool
+                and type(study["budget"]) is int and study["budget"] == BUDGET
+                and type(study["paidCalls"]) is int and study["paidCalls"] == 0, "TRIAL_BUDGET")
         training = [identity(row) for row in study["training"]]
         expected = {(s, f) for s in SYMBOLS for f in FAMILIES}
         require(len(training) == len(expected) and
                 {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
-        excluded = set(study["previous"]) | {r["id"] for r in training}
+        available = night_pool(study, training)
     else:
         expected = set(grid(spec))
     for row in report["rows"]:
         idea = identity(row, grid_rows=None if mode == "research" else expected)
         require(type(row["core"]) is bool and row["status"] in DECISIONS[mode]
+                and (row["status"] == "NEIGHBOR") == (not row["core"])
                 and isinstance(row["reasons"], list)
                 and all(isinstance(s, str) for s in row["reasons"]), "TRIAL_DECISION")
         if mode == "research":
             proposal = row["proposal"]
             arm = proposal["arm"]
-            require(row["core"] and row["family"] in COMBOS and idea["id"] not in excluded
+            require(row["core"] and idea["id"] in available
                     and arm in ("baseline", "researcher") and proposal["id"] == idea["id"]
                     and proposal["day"] == spec["day"], "TRIAL_NIGHT")
+            available.remove(idea["id"])
             if "passport" in proposal:
                 require(proposal["passport"]["semanticKey"] == idea["semanticKey"], "TRIAL_KEY")
         else:
