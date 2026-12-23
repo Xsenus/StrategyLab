@@ -82,3 +82,24 @@ class SearchStorageTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             self.assertCountEqual(pool.map(writer, "ab"), ["OK", "DISK_LIMIT"])
         self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+
+    def test_contention_expires_without_publishing_then_recovers(self):
+        self.root.mkdir()
+        with storage.publication_lock(self.root / ".publish.lock"), \
+                patch.object(storage, "LOCK_TIMEOUT", 0.12):
+            with self.assertRaisesRegex(DataError, "^DISK_BUSY$"):
+                storage.publish_report(self.dest, self.files)
+        self.assertFalse(self.dest.exists())
+        storage.publish_report(self.dest, self.files)
+        self.assertEqual((self.dest / "summary.json").read_bytes(), b"{}")
+
+    def test_transient_contention_and_permanent_io_error(self):
+        busy = OSError(errno.EACCES, "busy")
+        with patch.object(storage, "try_lock", side_effect=[busy, busy, None]) as lock, \
+                patch.object(storage.time, "sleep") as sleep:
+            storage.publish_report(self.dest, self.files)
+            self.assertEqual((lock.call_count, sleep.call_count), (3, 2))
+        with patch.object(storage, "try_lock", side_effect=OSError(errno.EIO, "disk")):
+            with self.assertRaises(OSError) as exc:
+                storage.publish_report(self.root / "other", self.files)
+            self.assertEqual(exc.exception.errno, errno.EIO)
