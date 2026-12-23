@@ -19,6 +19,8 @@ record Spec(string Mode, string Symbol, string Family, int Min, int Max, int Ste
         _ => []
     };
 
+    internal static Spec Research(string day) => new("research", "ALL", "combined", 5, 120, 1, day);
+
     public bool Valid() => VariantCount() is >= 1 and <= 160;
     public int VariantCount()
     {

@@ -12,7 +12,7 @@ static class Nightly
     public static Request ForDay(string day)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"StrategyLab/night-v1/{day}"));
-        return new Request(new Guid(hash.AsSpan(0, 16)), new Spec("research", "ALL", "combined", 5, 120, 1, day));
+        return new Request(new Guid(hash.AsSpan(0, 16)), Spec.Research(day));
     }
 
     // The console can finish this day's job even when the web server is down.

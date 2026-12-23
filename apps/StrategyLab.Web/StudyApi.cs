@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -27,7 +28,16 @@ record Study(Spec Passport, string Dataset, int Budget)
     internal static Spec? StoredSpec(JsonElement value)
     {
         var spec = value.Deserialize<Spec>(Format);
-        return spec is { Day: null } && value.TryGetProperty("day", out _) ? null : spec;
+        if (spec?.Mode == "research")
+        {
+            // A matching request ID proves only that the same text was hashed.
+            // Match Python's date.fromisoformat(day).isoformat() == day.
+            if (spec.Day is not { Length: 10 } day ||
+                !DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ||
+                spec != Spec.Research(day)) return null;
+        }
+        else if (spec != null && value.TryGetProperty("day", out _)) return null;
+        return spec;
     }
 
     public bool Valid() => Passport.Valid() && Storage.IsDigest(Dataset) && Passport.VariantCount() == Budget;

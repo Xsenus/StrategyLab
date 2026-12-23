@@ -24,8 +24,12 @@ internal static class ReportReplay
             if (length == bytes.Length) return 2;
             var input = new System.Text.UTF8Encoding(false, true).GetString(bytes, 0, length);
             using var job = JsonDocument.Parse(input);
-            var spec = job.RootElement.GetProperty("spec").Deserialize<Spec>(JsonSerializerOptions.Web);
-            if (spec?.Day == null || spec != Nightly.ForDay(spec.Day).Spec) return 2;
+            try
+            {
+                if (!job.RootElement.TryGetProperty("spec", out var passport) ||
+                    Study.StoredSpec(passport)?.Mode != "research") return 2;
+            }
+            catch (JsonException) { return 2; }
             var version = job.RootElement.GetProperty("dataset").GetString();
             if (!Storage.IsDigest(version) || (File.GetAttributes(stage) & FileAttributes.ReparsePoint) != 0 ||
                 Directory.EnumerateFileSystemEntries(stage).Any(p => Path.GetFileName(p) is not ("versions" or "snapshots")))
