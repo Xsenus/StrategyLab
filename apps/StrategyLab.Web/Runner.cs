@@ -174,7 +174,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 {
                     var study = m.GetProperty("research");
                     var enabled = study.GetProperty("model").GetBoolean();
-                    if (profiles != null && !profiles.Confirmed(enabled))
+                    if (profiles != null && !await profiles.ConfirmAsync(enabled, token))
                     {
                         await db.Fail(job, "AUDIT_FAILED", stop);
                         return;

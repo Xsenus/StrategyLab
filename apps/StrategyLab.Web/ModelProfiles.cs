@@ -8,23 +8,59 @@ using System.Text.Json;
 internal sealed class ModelProfiles : IAsyncDisposable
 {
     readonly CancellationTokenSource stop = new();
-    readonly Task serving;
+    readonly Task<bool> serving;
+    const int Calls = 14;
+    readonly bool expected;
+    int requested;
     int released;
 
-    internal bool Confirmed(bool enabled) => Volatile.Read(ref released) == (enabled ? 14 : 0);
+    // WorkerProcess uses src relative to the same working directory. Only a
+    // missing optional file permits controls. Access and path errors must fail.
+    static bool Installed()
+    {
+        try
+        {
+            var attributes = File.GetAttributes(Path.Combine("src", "agents_lab.py"));
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidDataException("Invalid model file");
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+    }
+
+    // Called after worker exit. Cancel an idle listener or an incomplete batch.
+    // Once all calls are released the loop can only finish its final handshake.
+    // No result may be published until Serve has closed the pipe successfully.
+    internal async Task<bool> ConfirmAsync(bool enabled, CancellationToken token)
+    {
+        if (Volatile.Read(ref released) != Calls) stop.Cancel();
+        try
+        {
+            if (!await serving.WaitAsync(TimeSpan.FromSeconds(5), token)) return false;
+        }
+        catch (TimeoutException)
+        {
+            stop.Cancel();
+            return false;
+        }
+        int count = expected ? Calls : 0;
+        return enabled == expected && Installed() == expected && requested == count && released == count;
+    }
 
     internal static ModelProfiles? Prepare(ProcessStartInfo start)
     {
         if (!OperatingSystem.IsWindows()) return null;
+        bool expected = Installed();
         var name = $"StrategyLab.Model.{Guid.NewGuid():N}";
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         start.Environment["STRATEGYLAB_MODEL_PIPE"] = name;
-        return new ModelProfiles(pipe);
+        return new ModelProfiles(pipe, expected);
     }
 
-    ModelProfiles(NamedPipeServerStream pipe)
+    ModelProfiles(NamedPipeServerStream pipe, bool expected)
     {
+        this.expected = expected;
         serving = Serve(pipe, stop.Token);
     }
 
@@ -33,12 +69,13 @@ internal sealed class ModelProfiles : IAsyncDisposable
         try
         {
             stop.Cancel();
-            await serving;
+            // Allow both bounded cleanup retries to finish after cancellation.
+            await serving.WaitAsync(TimeSpan.FromSeconds(15));
         }
         finally { stop.Dispose(); }
     }
 
-    async Task Serve(NamedPipeServerStream pipe, CancellationToken token)
+    async Task<bool> Serve(NamedPipeServerStream pipe, CancellationToken token)
     {
         using (pipe)
         {
@@ -46,20 +83,28 @@ internal sealed class ModelProfiles : IAsyncDisposable
             try
             {
                 // One proposal and six critiques, then a separate verification.
-                for (int i = 0; i < 14; i++)
+                for (int i = 0; i < Calls; i++)
                 {
-                    await pipe.WaitForConnectionAsync(token);
-                    if (await pipe.ReadAsync(signal, token) != 1 || signal[0] != 1) return;
-                    if (!await Lend(pipe, signal, token)) return;
+                    try { await pipe.WaitForConnectionAsync(token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        // Only the never-connected, model-free case may finish idle.
+                        return !expected && i == 0 && !pipe.IsConnected;
+                    }
+                    requested++;
+                    if (!expected || await pipe.ReadAsync(signal, token) != 1 || signal[0] != 1)
+                        return false;
+                    if (!await Lend(pipe, signal, token)) return false;
                     // Acknowledge only after both resources have been released.
                     Interlocked.Increment(ref released);
                     await pipe.WriteAsync(new byte[] { 1 }, token);
-                    if (await pipe.ReadAsync(signal, token) != 0) return;
+                    if (await pipe.ReadAsync(signal, token) != 0) return false;
                     pipe.Disconnect();
                 }
+                return true;
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            catch (IOException) when (!pipe.IsConnected || token.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+            catch (IOException) when (!pipe.IsConnected || token.IsCancellationRequested) { return false; }
         }
     }
 
