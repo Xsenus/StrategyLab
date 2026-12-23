@@ -1,7 +1,6 @@
 """Verify registry links offline, export from dev, or rehearse in test with rollback."""
 
 import argparse
-from collections import Counter
 from datetime import datetime
 import json
 import math
@@ -15,9 +14,9 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
 from indicators import COMBOS  # noqa: E402
-from research import BUDGET, NIGHT, candidate  # noqa: E402
+from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
-from vision import SYMBOLS, DataError, sha  # noqa: E402
+from vision import STOP, SYMBOLS, DataError, sha  # noqa: E402
 
 DLL = ROOT / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
 JOB_FIELDS = {"id", "spec", "dataset", "state", "progress", "attempts", "created_at",
@@ -44,13 +43,59 @@ def checked_spec(spec):
     return spec
 
 
-def check_groups(spec, study, rows):
+def finite_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def check_critic(row, days):
+    critic, reasons = row.get("critic"), row.get("reasons")
+    require(isinstance(critic, dict) and critic.get("verdict") == row["status"]
+            and isinstance(reasons, list) and reasons and reasons == critic.get("reasons")
+            and all(isinstance(reason, str) and reason.strip() for reason in reasons)
+            and type(row.get("cycles")) is int and row["cycles"] >= 0,
+            "REGISTRY_CRITIC")
+    # When the optional critic cannot load, review() has only a verdict and reasons.
+    if "nDays" not in critic and "nCycles" not in critic:
+        require(row["status"] == "INSUFFICIENT", "REGISTRY_CRITIC")
+    else:
+        require(type(critic.get("nDays")) is int and critic["nDays"] == days
+                and type(critic.get("nCycles")) is int and critic["nCycles"] == row["cycles"],
+                "REGISTRY_CRITIC")
+
+
+def check_totals(totals, group, size):
+    fields = ("count", "positive", "investigate")
+    require(isinstance(totals, dict) and all(type(totals.get(k)) is int for k in fields)
+            and totals["count"] == len(group) == size and "meanEdge" in totals,
+            "REGISTRY_GROUPS")
+    edges = [row.get("edge") for row in group]
+    require(all(finite_number(value) for value in edges)
+            and totals["positive"] == sum(value > 0 for value in edges)
+            and totals["investigate"] == sum(row["status"] == "INVESTIGATE" for row in group),
+            "REGISTRY_GROUPS")
+    if not group:
+        require(totals["meanEdge"] is None, "REGISTRY_GROUPS")
+        return
+    # search.py computes totals before sorting. Use the morning report's
+    # tolerance to allow a different summation order in the saved document.
+    try:
+        mean = math.fsum(edges) / size
+    except OverflowError as error:
+        raise DataError("REGISTRY_GROUPS") from error
+    require(finite_number(totals["meanEdge"]) and math.isclose(
+        totals["meanEdge"], mean, rel_tol=1e-12, abs_tol=1e-10), "REGISTRY_GROUPS")
+
+
+def check_groups(spec, study, rows, days):
     require(isinstance(study, dict) and type(study.get("model")) is bool
             and type(study.get("budget")) is int and study["budget"] == BUDGET
             and type(study.get("paidCalls")) is int and study["paidCalls"] == 0,
             "REGISTRY_GROUPS")
     expected = {"baseline": BUDGET, "researcher": BUDGET if study["model"] else 0}
-    counts = Counter()
+    groups = {arm: [] for arm in expected}
     for row in rows:
         proposal = row.get("proposal")
         require(row["core"] and row["family"] in COMBOS
@@ -61,14 +106,17 @@ def check_groups(spec, study, rows):
                 "REGISTRY_GROUPS")
         arm, prediction = proposal.get("arm"), proposal["prediction"]
         require((arm == "baseline" and prediction is None)
-                or (arm == "researcher" and type(prediction) in (int, float)
-                    and math.isfinite(prediction)), "REGISTRY_GROUPS")
-        counts[arm] += 1
+                or (arm == "researcher" and finite_number(prediction)), "REGISTRY_GROUPS")
+        groups[arm].append(row)
     arms = study.get("arms")
     require(isinstance(arms, dict) and arms.keys() == expected.keys(), "REGISTRY_GROUPS")
     for arm, size in expected.items():
-        require(isinstance(arms[arm], dict) and type(arms[arm].get("count")) is int
-                and arms[arm]["count"] == counts[arm] == size, "REGISTRY_GROUPS")
+        require(len(groups[arm]) == size, "REGISTRY_GROUPS")
+    require(type(days) is int and days == (STOP - TEST).days, "REGISTRY_CRITIC")
+    for row in rows:
+        check_critic(row, days)
+    for arm, size in expected.items():
+        check_totals(arms[arm], groups[arm], size)
 
 
 def check_rows(spec, summary, rows):
@@ -92,7 +140,7 @@ def check_rows(spec, summary, rows):
             else:
                 require(row.get("status") == "NEIGHBOR", "REGISTRY_GRID")
     if night:
-        check_groups(spec, summary.get("research"), rows)
+        check_groups(spec, summary.get("research"), rows, summary.get("days"))
     else:
         require(not expected, "REGISTRY_GRID")
 
@@ -115,6 +163,10 @@ def report(root, result):
         key = row["id"]
         body = json.loads(verified(folder / (key + ".json"), row["hash"]), object_pairs_hook=unique_fields)
         require(body["id"] == key, "REGISTRY_VARIANT")
+        if spec["mode"] == "research":
+            metrics = body.get("metrics")
+            require(isinstance(metrics, dict) and type(metrics.get("cycles")) is int
+                    and metrics["cycles"] == row["cycles"], "REGISTRY_CRITIC")
     if spec["mode"] == "validation":
         verified(folder / "bootstrap.json", summary["bootstrap"])
     return summary["dataset"], spec
