@@ -20,7 +20,7 @@ try {
         $secure = ConvertTo-SecureString (Get-Content -Raw -LiteralPath $secretFile).Trim()
         $env:STRATEGYLAB_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
     }
-    $mode = @(if ($Nightly) { '--nightly' })
+    $mode = @(if ($Nightly) { '--nightly'; '--launcher'; [string]$PID })
     dotnet apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll @mode
     if ($LASTEXITCODE -ne 0) { throw 'StrategyLab.Web failed to start' }
 } finally {

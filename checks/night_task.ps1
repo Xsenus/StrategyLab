@@ -16,19 +16,14 @@ if (!(Test-LabNightTask $task $root $exe $identity.Name $identity.User.Value)) {
 }
 $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $name
 $start = $info.LastRunTime
-$events = @()
+. (Join-Path $PSScriptRoot 'night_events.ps1')
+$history = @{events=@(); processes=@()}
 try {
     if ((Get-WinEvent -ListLog $log).IsEnabled) {
-        $filter = @{ LogName=$log; Id=100,102,107,110; StartTime=$start.AddSeconds(-30)
+        $filter = @{ LogName=$log; Id=100,102,107,110,129; StartTime=$start.AddSeconds(-30)
                      EndTime=$start.AddMinutes(41) }
-        $events = @(Get-WinEvent -FilterHashtable $filter | ForEach-Object {
-            $data = ([xml]$_.ToXml()).Event.EventData.Data
-            if (($data | Where-Object Name -EQ TaskName).'#text' -eq "\$name") {
-                @{ id=$_.Id; record=$_.RecordId; time=$_.TimeCreated.ToUniversalTime().ToString('o')
-                   instance=($data | Where-Object Name -EQ InstanceId).'#text' }
-            }
-        })
+        $history = ConvertTo-LabNightHistory @(Get-WinEvent -FilterHashtable $filter) $name $exe
     }
-} catch { $events = @() } # Missing/disabled/inaccessible history cannot prove a timer trigger.
+} catch { $history = @{events=@(); processes=@()} } # No proof from an incomplete history.
 @{ state=[string]$task.State; start=$start.ToUniversalTime().ToString('o')
-   result=$info.LastTaskResult; events=$events } | ConvertTo-Json -Compress -Depth 3
+   result=$info.LastTaskResult; events=$history.events; processes=$history.processes } | ConvertTo-Json -Compress -Depth 3

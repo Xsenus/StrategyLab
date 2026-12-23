@@ -107,7 +107,45 @@ def verify_report(job, read):
     return count
 
 
-def audit(task, read=get):
+def receipt(key):
+    root = Path(__file__).resolve().parents[1] / "runs" / "night-origin" / "strategylab_dev"
+    return json.loads((root / (key + ".json")).read_bytes())
+
+
+def origin(task, instance, job, launched, created, load):
+    """Tie the winning INSERT to the PowerShell process of this task execution."""
+    failure = "ORIGIN_UNCONFIRMED"
+    try:
+        # 129 carries ProcessID and Path, unlike the instance events. Require
+        # an unambiguous record interval even if activity metadata is absent.
+        events = task["events"]
+        timer, end = [next(e for e in events if e["instance"] == instance and e["id"] == i)
+                      for i in (107, 102)]
+        low, high = timer["record"], end["record"]
+        require(all(e["instance"] == instance or not low <= e["record"] <= high
+                    for e in events), failure)
+        processes = [p for p in task["processes"] if low < p["record"] < high]
+        require(len(processes) == 1, failure)
+        p = processes[0]
+        require(type(p["record"]) is int and all(e["record"] != p["record"] for e in events)
+                and p["launcher"] is True and p.get("activity") in (None, instance), failure)
+        pid = p["pid"]
+        require(type(pid) is int and 0 < pid <= 0xffffffff, failure)
+        recorded = timestamp(p["time"])
+        proof = load(job["id"])
+        require(proof["id"] == job["id"] and proof["dataset"] == job["dataset"]
+                and timestamp(proof["created"]) == created
+                and type(proof["pid"]) is int and proof["pid"] == pid, failure)
+        started = timestamp(proof["started"])
+        require(timestamp(timer["time"]) <= recorded <= created and started <= created
+                and abs(recorded - started) <= timedelta(seconds=2)
+                and abs(recorded - launched) <= timedelta(seconds=2), failure)
+        return pid
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, StopIteration):
+        raise AuditError(failure) from None
+
+
+def audit(task, read=get, load=receipt):
     facts = {}
     try:
         if "error" in task:
@@ -145,6 +183,7 @@ def audit(task, read=get):
         facts.update(instance=instance, launched=launched.isoformat(), finished=end.isoformat(),
                      jobCreated=created.isoformat(), jobUpdated=updated.isoformat())
         require(max(start, launched) <= created <= updated <= end, "JOB_OUTSIDE_RUN")
+        facts["launcherPid"] = origin(task, instance, job, launched, created, load)
         return dict(facts, status="MATCH")
     except AuditError as exc:
         return dict(facts, status=str(exc))
