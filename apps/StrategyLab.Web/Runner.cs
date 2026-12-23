@@ -52,43 +52,40 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             var errors = worker.StandardError.ReadToEndAsync(token);
             try
             {
-                await worker.StandardInput.WriteAsync(JsonSerializer.Serialize(new
+                int progress = 1;
+                async Task<bool> Pulse()
+                {
+                    if (!WorkerBudget.Exceeded(budget, worker)) return await db.Pulse(job, progress);
+                    await db.Fail(job, "MEMORY_LIMIT");
+                    return false;
+                }
+                var input = WorkerPipe.Send(worker, JsonSerializer.Serialize(new
                 {
                     spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
                     previous,
                     dataset = job.Dataset
                 }));
-                worker.StandardInput.Close();
+                if (!await WorkerPipe.Wait(input, Pulse, token)) return;
                 string? digest = null;
-                int progress = 1;
-                var line = worker.StandardOutput.ReadLineAsync(token).AsTask();
                 while (true)
                 {
-                    await Task.WhenAny(line, Task.Delay(500, token));
-                    token.ThrowIfCancellationRequested();
-                    if (WorkerBudget.Exceeded(budget, worker))
-                    {
-                        await db.Fail(job, "MEMORY_LIMIT");
-                        return;
-                    }
-                    if (line.IsCompleted)
-                    {
-                        var message = await line;
-                        if (message == null) break;
-                        if (Storage.IsDigest(message)) digest = message;
-                        else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
-                        line = worker.StandardOutput.ReadLineAsync(token).AsTask();
-                    }
-                    if (!await db.Pulse(job, progress)) return;
+                    var line = worker.StandardOutput.ReadLineAsync(token).AsTask();
+                    if (!await WorkerPipe.Wait(line, Pulse, token)) return;
+                    var message = await line;
+                    if (message == null) break;
+                    if (Storage.IsDigest(message)) digest = message;
+                    else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
+                    if (!await Pulse()) return;
                 }
-                await worker.WaitForExitAsync(token);
+                var finished = Task.WhenAll(worker.WaitForExitAsync(token), errors);
+                if (!await WorkerPipe.Wait(finished, Pulse, token)) return;
                 var stderr = await errors;
                 if (budget?.Failure(worker.ExitCode) is { } limit)
                 {
                     await db.Fail(job, limit);
                     return;
                 }
-                if (worker.ExitCode != 0 || digest == null)
+                if (worker.ExitCode != 0 || digest == null || !await input)
                 {
                     await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr));
                     return;

@@ -15,6 +15,11 @@ HOST = PROBE / "bin/Release/net10.0/WorkerBudgetProbe.dll"
 SCRIPT = """
 import subprocess, sys
 assert sys.argv[1:3] == ['worker', '--root']
+if sys.argv[3] in ("stall-input", "stall-exit"):
+    import time
+    print("ready", flush=True)
+    time.sleep(15)
+    sys.exit(0)
 mode = sys.stdin.read()
 if mode == "solo":
     space = bytearray(84 << 20)
@@ -59,6 +64,21 @@ class WorkerBudgetTests(unittest.TestCase):
     def test_worker_below_limit(self):
         run = self.launch("solo")
         self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, b"ok", b""))
+
+    def stalled(self, mode, action):
+        run = subprocess.run(["dotnet", str(HOST), sys.executable, mode, "160", action],
+                             cwd=self.work, input=b"", capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stderr), (0, b""))
+        return run.stdout.strip()
+
+    def test_deadline_while_worker_ignores_full_pipe(self):
+        self.assertEqual(self.stalled("stall-input", "timeout"), b"timeout")
+
+    def test_lost_lease_while_worker_ignores_full_pipe(self):
+        self.assertEqual(self.stalled("stall-input", "revoke"), b"revoked 2")
+
+    def test_lost_lease_while_waiting_for_worker_to_exit(self):
+        self.assertEqual(self.stalled("stall-exit", "revoke"), b"revoked 2")
 
     @unittest.skipUnless(sys.platform == "win32", "Windows job objects")
     def test_worker_and_audit_share_one_memory_limit(self):
