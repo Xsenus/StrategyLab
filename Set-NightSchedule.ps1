@@ -30,8 +30,8 @@ function Get-LabNightTask {
     # A scheduler query error is not evidence that the task is absent.
     $current = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -EQ $name
     if (!$current) { return }
-    if (!(Test-LabNightTask $current $PSScriptRoot $exe $identity.Name $identity.User.Value -AllowDisabled)) {
-        throw 'TASK_MISMATCH. Check the command, account and daily trigger in Task Scheduler.'
+    if (!(Test-LabNightTask $current $PSScriptRoot $exe $identity.Name $identity.User.Value -AllowDisabled -ForDisable:($Action -eq 'Disable'))) {
+        throw 'TASK_MISMATCH. Check the command, account, daily trigger and task settings in Task Scheduler.'
     }
     if ($Action -ne 'Disable' -and (Get-TimeZone).Id -ne 'N. Central Asia Standard Time') {
         throw 'Expected Asia/Novosibirsk.'
