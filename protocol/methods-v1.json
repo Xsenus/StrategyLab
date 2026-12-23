@@ -1,0 +1,21 @@
+{
+  "schema": "methods-v1",
+  "scope": "development-only",
+  "training": 2019,
+  "diagnostics": 2020,
+  "seeds": [32101, 32102, 32103, 32104],
+  "slotsPerArmPerSeed": 3,
+  "paidCalls": 0,
+  "checks": ["10bps", "20bps", "10bps-extra-day"],
+  "primary": "mean-daily-net-minus-hold-bps",
+  "executable": "base-buy-and-zero-blocks",
+  "duplicate": "symbol-unordered-components-period",
+  "equivalence": "same-symbol-and-targets-on-all-execution-days",
+  "repeat": "fresh-reverse-order-exact-except-timings",
+  "planned": [
+    ["BTC-sma-and-momentum-12", "ETH-rsi-and-macd-36", "BTC-bollinger-and-breakout-72"],
+    ["ETH-sma-and-momentum-12", "BTC-rsi-and-macd-36", "ETH-bollinger-and-breakout-72"],
+    ["BTC-sma-and-atr-24", "ETH-momentum-and-breakout-48", "BTC-macd-and-bollinger-96"],
+    ["ETH-sma-and-atr-24", "BTC-momentum-and-breakout-48", "ETH-macd-and-bollinger-96"]
+  ]
+}
