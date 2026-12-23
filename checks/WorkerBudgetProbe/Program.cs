@@ -1,5 +1,7 @@
 using System.Diagnostics;
 
+if (args is ["--model-owner"]) return await ModelProfiles.OwnAsync();
+
 // Test host only. Production always uses the fixed four-GiB limit.
 var argsIn = await Console.In.ReadToEndAsync();
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);

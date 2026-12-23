@@ -3,7 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
-// The host owns the names and directories. No path, profile name or cleanup
+// Only the owner creates names and directories. No path, profile name or cleanup
 // instruction is ever accepted from the worker. One connection per model call.
 internal sealed class ModelProfiles : IAsyncDisposable
 {
@@ -108,7 +108,79 @@ internal sealed class ModelProfiles : IAsyncDisposable
         }
     }
 
+    // The short-lived owner is outside the Python job. Only the server holds
+    // the write end of its stdin. Losing this server also releases the lease.
+    static ProcessStartInfo OwnerStart()
+    {
+        string exe = Environment.ProcessPath ?? throw new InvalidOperationException();
+        var start = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new System.Text.UTF8Encoding(false)
+        };
+        start.Environment.Clear();
+        if (Path.GetFileName(exe).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(ModelProfiles).Assembly.Location);
+        else
+        {
+            // An apphost can be using a portable runtime not installed globally.
+            // Reuse the loaded runtime's root, never an ambient search path.
+            var runtime = new DirectoryInfo(RuntimeEnvironment.GetRuntimeDirectory());
+            if (runtime.Parent is { Name: "Microsoft.NETCore.App", Parent.Name: "shared" } framework &&
+                framework.Parent.Parent is { } root)
+                start.Environment["DOTNET_ROOT_X64"] = root.FullName;
+        }
+        start.ArgumentList.Add("--model-owner");
+        foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP" })
+            if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+        return start;
+    }
+
     static async Task<bool> Lend(NamedPipeServerStream pipe, byte[] signal, CancellationToken token)
+    {
+        using var owner = Process.Start(OwnerStart()) ?? throw new IOException("Model owner unavailable");
+        var error = owner.StandardError.ReadToEndAsync();
+        bool finished = false;
+        try
+        {
+            owner.StandardInput.BaseStream.WriteByte(1);
+            owner.StandardInput.BaseStream.Flush();
+            string? offer = await owner.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10), token);
+            if (string.IsNullOrEmpty(offer) || offer.Length >= 4096) return false;
+            await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(offer + "\n"), token);
+            finished = await pipe.ReadAsync(signal, token) == 1 && signal[0] == 2;
+            if (finished) owner.StandardInput.BaseStream.WriteByte(2);
+        }
+        finally
+        {
+            // Do not cancel cleanup with the request. Never kill the owner
+            // while it may be releasing a profile after a worker crash.
+            owner.StandardInput.Close();
+            await Task.WhenAll(owner.WaitForExitAsync(), error).WaitAsync(TimeSpan.FromSeconds(13));
+        }
+        return finished && owner.ExitCode == 0 && (await error).Length == 0;
+    }
+
+    internal static async Task<int> OwnAsync()
+    {
+        if (!OperatingSystem.IsWindows() || !Console.IsInputRedirected || !Console.IsOutputRedirected)
+            return 2;
+        try
+        {
+            var control = Console.OpenStandardInput();
+            if (await Task.Run(control.ReadByte).WaitAsync(TimeSpan.FromSeconds(10)) != 1) return 2;
+            return await Allocate(control) ? 0 : 3;
+        }
+        catch (Exception)
+        {
+            // A failed cleanup or a lost parent must never produce a success
+            // code or leak profile names and temporary paths into logs.
+            return 3;
+        }
+    }
+
+    static async Task<bool> Allocate(Stream control)
     {
         string profile = $"StrategyLab.{Guid.NewGuid():N}";
         int hr = CreateAppContainerProfile(profile, profile, "Temporary StrategyLab model", 0, 0, out var sid);
@@ -119,9 +191,9 @@ internal sealed class ModelProfiles : IAsyncDisposable
             var folder = Directory.CreateTempSubdirectory("sl-model-");
             try
             {
-                var response = JsonSerializer.Serialize(new[] { profile, folder.FullName });
-                await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(response + "\n"), token);
-                return await pipe.ReadAsync(signal, token) == 1 && signal[0] == 2;
+                Console.WriteLine(JsonSerializer.Serialize(new[] { profile, folder.FullName }));
+                // Match the server's maximum lifetime for one calculation.
+                return await Task.Run(control.ReadByte).WaitAsync(TimeSpan.FromMinutes(15)) == 2;
             }
             finally
             {

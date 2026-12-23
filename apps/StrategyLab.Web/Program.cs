@@ -4,6 +4,12 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Npgsql;
 
+if (args.Contains("--model-owner"))
+{
+    Environment.ExitCode = args.Length == 1 ? await ModelProfiles.OwnAsync() : 2;
+    return;
+}
+
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);

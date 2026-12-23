@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -241,15 +242,17 @@ def wait_for_model(process, reader):
             raise RuntimeError("model exited")
     if os.read(reader.fileno(), available.value) != b"ready":
         raise RuntimeError("not running")
+    if mode == "host-exit":
+        Path("host-exit.ready").touch()
     print("model-ready", flush=True)
     time.sleep(40)
     raise RuntimeError("expected termination")
 
 model._workspace = observe
-if mode == "interrupt":
+if mode in ("interrupt", "host-exit"):
     model._receive = wait_for_model
 for i in range(2):
-    assert model.propose([], [], 1, 3 if mode != "interrupt" else 4) == [True, True]
+    assert model.propose([], [], 1, 4 if mode in ("interrupt", "host-exit") else 3) == [True, True]
 print("OK")
 """, encoding="ascii")
         (src / "agents_lab.py").write_text("""
@@ -292,6 +295,38 @@ def propose(options, training, seed, budget):
                     self.assertFalse(Path(path).exists())
                     self.assertFalse((Path(os.environ["LOCALAPPDATA"]) / "Packages" / name).exists())
                 self.assertTrue((sentinel / "unchanged").is_file())
+
+        # Kill only our test host. The budget should terminate the active
+        # model. No host finally can release this profile or delete its files.
+        records.unlink()
+        ready = root / "host-exit.ready"
+        args = [shutil.which("dotnet"), host / "bin/Release/net10.0/WorkerBudgetProbe.dll",
+                sys.executable, root, "4096", "model"]
+        with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as server:
+            try:
+                server.stdin.write(b"host-exit")
+                server.stdin.close()
+                deadline = time.monotonic() + 30
+                while not ready.exists() and server.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(ready.exists())
+                self.assertIsNone(server.poll())
+                path, profile = json.loads(records.read_text(encoding="utf-8"))
+                work = Path(path)
+                package = Path(os.environ["LOCALAPPDATA"]) / "Packages" / profile
+                self.assertTrue((work / "runtime/python.exe").is_file())
+                self.assertTrue(package.is_dir())
+            finally:
+                if server.poll() is None:
+                    server.kill()
+                server.wait(timeout=10)
+        deadline = time.monotonic() + 18
+        while (work.exists() or package.exists()) and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertFalse(work.exists())
+        self.assertFalse(package.exists())
+        self.assertTrue((sentinel / "unchanged").is_file())
 
     def test_runtime_prunes_unrelated_trees(self):
         for name in ("test", "tests", "site-packages", "__pycache__", "ensurepip"):
