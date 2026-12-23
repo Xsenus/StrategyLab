@@ -23,28 +23,32 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             return "REGISTRY_UNAVAILABLE";
         }
     }
+    const string Fields = """
+        select j.id,j.state,j.spec::text,j.created_at,j.updated_at,j.progress,j.attempts,
+               j.error,j.dataset,r.variants,r.digest,r.fingerprint
+        from search_job j left join search_result r using (fingerprint)
+        """;
+
+    static RunInfo ReadRun(System.Data.Common.DbDataReader reader) =>
+        new RunInfo(reader.GetGuid(0), reader.GetString(1),
+            JsonSerializer.Deserialize<JsonElement>(reader.GetString(2)),
+            reader.GetDateTime(3), reader.GetDateTime(4), reader.GetInt32(5), reader.GetInt32(6),
+            reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8),
+            reader.IsDBNull(9) ? 0 : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetString(10),
+            reader.IsDBNull(11) ? null : reader.GetString(11));
+
     public Task<List<RunInfo>> List() => ReadJobs(null);
     public async Task<RunInfo?> Find(Guid id) => (await ReadJobs(id)).SingleOrDefault();
 
     async Task<List<RunInfo>> ReadJobs(Guid? id)
     {
-        const string fields = """
-            select j.id,j.state,j.spec::text,j.created_at,j.updated_at,j.progress,j.attempts,
-                   j.error,j.dataset,r.variants,r.digest,r.fingerprint
-            from search_job j left join search_result r using (fingerprint)
-            """;
         await using var cmd = id.HasValue
-            ? Query(fields + " where j.id=$1", id.Value)
-            : Query(fields + " order by j.created_at desc limit 100");
+            ? Query(Fields + " where j.id=$1", id.Value)
+            : Query(Fields + " order by j.created_at desc limit 100");
         await using var reader = await cmd.ExecuteReaderAsync();
         var rows = new List<RunInfo>();
         while (await reader.ReadAsync())
-            rows.Add(new RunInfo(reader.GetGuid(0), reader.GetString(1),
-                JsonSerializer.Deserialize<JsonElement>(reader.GetString(2)),
-                reader.GetDateTime(3), reader.GetDateTime(4), reader.GetInt32(5), reader.GetInt32(6),
-                reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(8),
-                reader.IsDBNull(9) ? 0 : reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11)));
+            rows.Add(ReadRun(reader));
         return rows;
     }
     public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null)
@@ -101,31 +105,20 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
 
     public async Task<string[]> Previous(Storage storage, string day, CancellationToken cancellation)
     {
-        await using var db = await OpenForAttempt(cancellation);
-        await using var query = new NpgsqlCommand("""
-            select distinct r.digest from search_job j join search_result r using (fingerprint)
-            where j.state='completed' and j.spec->>'mode'='research' and j.spec->>'day'<$1
-            """, db);
-        query.Parameters.AddWithValue(day);
-        await using var reader = await query.ExecuteReaderAsync(cancellation);
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        while (await reader.ReadAsync(cancellation))
+        // Inspect every completed research job. Filtering malformed dates in
+        // SQL or using an inner join could silently drop past exclusions.
+        var runs = new List<RunInfo>();
+        await using (var db = await OpenForAttempt(cancellation))
+        await using (var query = new NpgsqlCommand(Fields +
+            " where j.state='completed' and (j.spec->>'mode'='research' or j.spec->>'day' is not null)", db))
+        await using (var reader = await query.ExecuteReaderAsync(cancellation))
         {
-            cancellation.ThrowIfCancellationRequested();
-            using var doc = JsonDocument.Parse(storage.Summary(reader.GetString(0)));
-            foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
-                keys.Add(row.GetProperty("id").GetString()!);
+            while (await reader.ReadAsync(cancellation)) runs.Add(ReadRun(reader));
         }
-        return keys.Order(StringComparer.Ordinal).ToArray();
+        // Release the connection before opening files or renewing the lease.
+        return ReportFiles.Previous(storage, runs, day, cancellation);
     }
-    public async Task<string?> Digest(Guid id)
-    {
-        await using var cmd = Query("""
-            select r.digest from search_job j join search_result r using (fingerprint)
-            where j.id=$1 and j.state='completed'
-            """, id);
-        return await cmd.ExecuteScalarAsync() as string;
-    }
+
     public async Task<Work?> Claim()
     {
         using var admission = await gate.Enter();

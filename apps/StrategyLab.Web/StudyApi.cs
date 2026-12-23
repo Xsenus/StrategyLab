@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 record RunInfo(Guid Id, string State, JsonElement Spec, DateTime Created, DateTime Updated,
     int Progress, int Attempts, string? Error, string Dataset, int Variants, string? Digest,
@@ -103,7 +104,9 @@ sealed class ReportFiles
     readonly Storage storage;
     readonly string digest;
     readonly Spec spec;
+    readonly HashSet<string> exclusions = new(StringComparer.Ordinal);
 
+    public byte[] SummaryBytes { get; }
     public JsonElement Summary { get; }
     public JsonElement Rows => Summary.GetProperty("rows");
     public string Fingerprint => Summary.GetProperty("fingerprint").GetString()!;
@@ -114,7 +117,8 @@ sealed class ReportFiles
         this.storage = storage;
         this.digest = digest;
         this.spec = spec;
-        Summary = JsonElement.Parse(storage.Summary(digest), Options);
+        SummaryBytes = storage.Summary(digest);
+        Summary = JsonElement.Parse(SummaryBytes, Options);
         int count = Rows.GetArrayLength();
         var hasBootstrap = Summary.TryGetProperty("bootstrap", out var hash);
         if (Summary.GetProperty("dataset").GetString() != dataset ||
@@ -124,11 +128,63 @@ sealed class ReportFiles
             (spec.Mode == "validation") != hasBootstrap ||
             (spec.Mode == "research" ? count is not (3 or 6) : !spec.Valid() || spec.VariantCount() != count))
             throw new InvalidDataException();
+        if (spec.Mode == "research")
+        {
+            foreach (var entry in Summary.GetProperty("research").GetProperty("previous").EnumerateArray())
+                if (entry.GetString() is not string key || !spec.Includes(key) || !exclusions.Add(key))
+                    throw new InvalidDataException();
+        }
         if (hasBootstrap)
         {
             BootstrapHash = hash.GetString();
             if (!Storage.IsDigest(BootstrapHash)) throw new InvalidDataException();
         }
+    }
+
+    static Spec PublishedSpec(RunInfo run)
+    {
+        if (run.State != "completed" || !Storage.IsDigest(run.Dataset) ||
+            Study.StoredSpec(run.Spec) is not Spec spec ||
+            (spec.Mode == "research" && Request.ResearchId(spec.Day!) != run.Id))
+            throw new InvalidDataException();
+        return spec;
+    }
+
+    public static ReportFiles Published(Storage storage, RunInfo run)
+    {
+        var spec = PublishedSpec(run);
+        var report = new ReportFiles(storage, run.Digest ?? throw new InvalidDataException(), run.Dataset, spec);
+        if (report.Fingerprint != run.Fingerprint || report.Rows.GetArrayLength() != run.Variants)
+            throw new InvalidDataException();
+        return report;
+    }
+
+    public static string[] Previous(Storage storage, IEnumerable<RunInfo> runs, string day, CancellationToken token)
+    {
+        // Compare only canonical dates. Exclusions span snapshots, and a
+        // repeated or incomplete night must not silently change the pool.
+        var nights = new SortedDictionary<string, RunInfo>(StringComparer.Ordinal);
+        foreach (var run in runs)
+        {
+            token.ThrowIfCancellationRequested();
+            var date = PublishedSpec(run).Day ?? throw new InvalidDataException();
+            if (string.CompareOrdinal(date, day) < 0 && !nights.TryAdd(date, run))
+                throw new InvalidDataException();
+        }
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var run in nights.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            var report = Published(storage, run);
+            report.CheckPrevious(keys);
+            report.CheckVariants(token, (id, _) => keys.Add(id));
+        }
+        return keys.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    public void CheckPrevious(IEnumerable<string> expected)
+    {
+        if (!exclusions.SetEquals(expected)) throw new InvalidDataException();
     }
 
     public byte[]? ReadBootstrap()
@@ -139,8 +195,13 @@ sealed class ReportFiles
         return bytes;
     }
 
-    public void CheckVariants(CancellationToken token, Action<string, string>? onFile = null)
+    // Keep the exact verified bytes for a download. Reopening its path
+    // after the check would permit a different file to be returned.
+    public byte[]? CheckVariants(CancellationToken token, Action<string, string>? onFile = null,
+        string? requested = null)
     {
+        byte[]? selected = null;
+        int baseline = 0;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in Rows.EnumerateArray())
         {
@@ -149,10 +210,25 @@ sealed class ReportFiles
             var sha256 = item.GetProperty("hash").GetString()!;
             if (name == null || !names.Add(name) || !spec.Includes(name) || !Storage.IsDigest(sha256))
                 throw new InvalidDataException();
-            using var detail = JsonDocument.Parse(storage.Artifact(digest, name, sha256), Options);
+            if (spec.Mode == "research")
+            {
+                var proposal = item.GetProperty("proposal");
+                var arm = proposal.GetProperty("arm").GetString();
+                if (exclusions.Contains(name) || arm is not ("baseline" or "researcher") ||
+                    proposal.GetProperty("id").GetString() != name ||
+                    proposal.GetProperty("day").GetString() != spec.Day) throw new InvalidDataException();
+                if (arm == "baseline") baseline++;
+            }
+            var bytes = storage.Artifact(digest, name, sha256);
+            using var detail = JsonDocument.Parse(bytes, Options);
             if (detail.RootElement.GetProperty("id").GetString() != name) throw new InvalidDataException();
+            if (name == requested) selected = bytes;
             onFile?.Invoke(name, sha256);
         }
+        if (spec.Mode == "research" && (baseline != 3 ||
+            names.Count != (Summary.GetProperty("research").GetProperty("model").GetBoolean() ? 6 : 3)))
+            throw new InvalidDataException();
+        return selected;
     }
 }
 
@@ -239,24 +315,41 @@ static partial class StudyApi
         RunInfo run, Storage storage, bool bootstrapOnly = false)
     {
         var id = run.Id;
-        var digest = run.Digest ?? throw new InvalidDataException();
-        var spec = Study.StoredSpec(run.Spec) ?? throw new InvalidDataException();
-        var report = new ReportFiles(storage, digest, run.Dataset, spec);
-        if (report.Fingerprint != run.Fingerprint || report.Rows.GetArrayLength() != run.Variants)
-            throw new InvalidDataException();
+        var report = ReportFiles.Published(storage, run);
         var files = new List<object>();
         var bootstrap = report.ReadBootstrap();
         if (bootstrap != null)
             files.Add(new { name = "bootstrap", sha256 = report.BootstrapHash, url = $"/runs/{id}/artifacts/bootstrap" });
         else if (bootstrapOnly) return (report.Summary, null, files);
-        files.Add(new { name = "summary", sha256 = digest, url = $"/api/jobs/{id}" });
+        files.Add(new { name = "summary", sha256 = run.Digest, url = $"/api/jobs/{id}" });
         report.CheckVariants(CancellationToken.None, (name, sha256) =>
             files.Add(new { name, sha256, url = $"/api/jobs/{id}/variants/{name}" }));
         return (report.Summary, bootstrap, files);
     }
 
+    static async Task<IResult> JobFile(Guid id, string? key, Registry db, Storage storage, CancellationToken token)
+    {
+        if (key != null && !Regex.IsMatch(key, @"\A(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}\z"))
+            return Results.NotFound();
+        if (await db.Find(id) is not { State: "completed" } run) return Results.NotFound();
+        try
+        {
+            var report = ReportFiles.Published(storage, run);
+            report.ReadBootstrap();
+            var selected = report.CheckVariants(token, requested: key);
+            var bytes = key == null ? report.SummaryBytes : selected;
+            return bytes == null ? Results.NotFound() : Results.Bytes(bytes, "application/json");
+        }
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException)
+        { throw new InvalidDataException("Invalid result metadata", e); }
+    }
+
     public static void MapStudyApi(this WebApplication app, Storage storage, Registry db)
     {
+        app.MapGet("/api/jobs/{id:guid}", (Guid id, CancellationToken token) =>
+            JobFile(id, null, db, storage, token));
+        app.MapGet("/api/jobs/{id:guid}/variants/{key}", (Guid id, string key, CancellationToken token) =>
+            JobFile(id, key, db, storage, token));
         app.MapPost("/studies", (HttpRequest request) => Create(request, storage));
         app.MapGet("/studies/{id}", (string id) => Study.Read(storage, id) is Study study
             ? Describe(id, study) : Error(404, "STUDY_NOT_FOUND"));

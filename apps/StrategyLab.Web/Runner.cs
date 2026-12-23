@@ -28,19 +28,28 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         catch (Exception e) when (e is InvalidDataException or JsonException) { return null; }
     }
 
-    async Task<(bool Owned, IDisposable? Files)> AcquireInputs(Work job, string mode, CancellationToken token)
+    async Task<(bool Owned, IDisposable? Files, string[] Previous)> AcquireInputs(Work job, Spec spec, CancellationToken token)
     {
         using var check = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Path checks and opening a file can block before the first async read.
         var reading = check.Token;
-        var opening = Task.Run(() => Inputs(mode, job.Dataset, reading), reading);
+        var previous = Array.Empty<string>();
+        async Task<IDisposable?> Open()
+        {
+            if (spec.Mode == "research")
+            {
+                previous = await db.Previous(storage, spec.Day!, reading);
+            }
+            return await Inputs(spec.Mode, job.Dataset, reading);
+        }
+        var opening = Task.Run(Open, reading);
         bool taken = false;
         try
         {
-            if (!await WorkerPipe.Wait(opening, ct => db.Pulse(job, 1, ct), token)) return default;
+            if (!await WorkerPipe.Wait(opening, ct => db.Pulse(job, 1, ct), token)) return (false, null, []);
             var files = await opening;
             taken = true;
-            return (true, files);
+            return (true, files, previous);
         }
         finally
         {
@@ -99,14 +108,13 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         {
             var stored = JsonSerializer.Deserialize<JsonElement>(job.Spec, Study.Format);
             var spec = Study.StoredSpec(stored) ?? throw new InvalidDataException();
-            var previous = Array.Empty<string>();
             if (spec.Mode == "research")
             {
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
-                previous = await db.Previous(storage, spec.Day, token);
             }
             else if (!spec.Valid()) throw new InvalidDataException();
-            var acquired = await AcquireInputs(job, spec.Mode, token);
+            var acquired = await AcquireInputs(job, spec, token);
+            var previous = acquired.Previous;
             using var inputs = acquired.Files;
             if (!acquired.Owned) return;
             token.ThrowIfCancellationRequested();
@@ -178,11 +186,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                         await db.Fail(job, "AUDIT_FAILED", stop);
                         return;
                     }
-                    var picks = rows.EnumerateArray().ToArray();
-                    if (picks.Length != (enabled ? 6 : 3) ||
-                        picks.Count(r => r.GetProperty("proposal").GetProperty("arm").GetString() == "baseline") != 3 ||
-                        picks.Any(r => previous.Contains(r.GetProperty("id").GetString())))
-                        throw new InvalidDataException();
+                    report.CheckPrevious(previous);
                 }
                 report.CheckVariants(token);
                 token.ThrowIfCancellationRequested();
