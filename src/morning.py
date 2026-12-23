@@ -93,11 +93,12 @@ def artifact(folder, name, digest):
     return obj
 
 
-def read_idea(folder, row, seen):
+def read_idea(folder, row, seen, day):
     require(row["symbol"] in SYMBOLS and row["family"] in COMBOS
             and type(row["period"]) is int and 5 <= row["period"] <= 120)
     key = candidate(row["symbol"], row["family"], row["period"])["id"]
     proposal = row["proposal"]
+    require(row.get("core") is True and proposal.get("day") == day, "MORNING_PROPOSAL")
     require(key == row["id"] == proposal["id"] and key not in seen and proposal["arm"] in ARMS,
             "MORNING_VARIANT")
     seen.add(key)
@@ -143,7 +144,7 @@ def read_results(root, job):
     require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")
     seen = set()
-    ideas = [read_idea(folder, row, seen) for row in summary["rows"]]
+    ideas = [read_idea(folder, row, seen, job["spec"]["day"]) for row in summary["rows"]]
     require(len(ideas) == job["variants"], "MORNING_VARIANTS")
     for arm in ARMS:
         group = [i for i in ideas if i["arm"] == arm]

@@ -224,21 +224,33 @@ class MorningTests(unittest.TestCase):
         finally:
             marker.unlink()
 
+    def assert_rehashed_rejected(self, summary, code):
+        raw = compact(summary)
+        folder = self.folder.parent / sha(raw)
+        folder.mkdir()
+        (folder / "summary.json").write_bytes(raw)
+        for row in summary["rows"]:
+            name = row["id"] + ".json"
+            (folder / name).write_bytes((self.folder / name).read_bytes())
+        with self.assertRaisesRegex(DataError, code):
+            self.note([dict(self.job, digest=sha(raw))])
+
+    def test_proposal_belongs_to_the_requested_day_and_is_not_a_neighbor(self):
+        summary = json.loads((self.folder / "summary.json").read_bytes())
+        for arm in m.ARMS:
+            row = next(r for r in summary["rows"] if r["proposal"]["arm"] == arm)
+            for obj, change in ((row["proposal"], {"day": "2026-12-23"}),
+                                (row, {"core": False}), (row, {"core": 1})):
+                with self.subTest(arm=arm, change=change), patch.dict(obj, change):
+                    self.assert_rehashed_rejected(summary, "MORNING_PROPOSAL")
+
     def test_rehashed_numeric_types_do_not_count_as_integer_totals(self):
         summary = json.loads((self.folder / "summary.json").read_bytes())
         group = summary["research"]["arms"]["baseline"]
         for obj, field in ((summary, "days"), (summary["research"], "budget"),
                            (group, "count"), (group, "positive"), (group, "investigate")):
             with self.subTest(field=field), patch.dict(obj, {field: float(obj[field])}):
-                raw = compact(summary)
-                folder = self.folder.parent / sha(raw)
-                folder.mkdir()
-                (folder / "summary.json").write_bytes(raw)
-                for row in summary["rows"]:
-                    name = row["id"] + ".json"
-                    (folder / name).write_bytes((self.folder / name).read_bytes())
-                with self.assertRaises(DataError):
-                    self.note([dict(self.job, digest=sha(raw))])
+                self.assert_rehashed_rejected(summary, "MORNING_(SERIES|BUDGET|ARM)")
 
     def test_fail_closed_job_and_state_binding(self):
         for change in (
