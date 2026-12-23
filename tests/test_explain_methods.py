@@ -7,11 +7,12 @@ from io import StringIO
 import json
 import math
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_history import dataset, response, vision
+from test_history import dataset, fake_zip, response, vision
 
 import compare_methods as methods
 import explain_methods as explain
@@ -94,6 +95,93 @@ class ExplainMethodsTests(unittest.TestCase):
         for name, day in (("rule", "2020-02-27"), ("hold", "2020-02-28")):
             signal = lines[row[name]["signalLine"] - 1].split(",")
             self.assertEqual((signal[2], signal[6]), (day, row[name]["signalClose"]))
+
+    def test_archive_replay_identifies_execution_and_both_signals_without_network(self):
+        with patch.object(explain, "audit", return_value=self.proof), \
+                patch.object(vision, "Client", side_effect=AssertionError("network")), \
+                redirect_stdout(StringIO()) as out:
+            self.assertEqual(explain.main(self.args + ["--day", "2020-03-01", "--verify-archives"]), 0)
+        result = json.loads(out.getvalue())
+        source = result["source"]
+        self.assertEqual(source["archiveVerification"],
+                         dict(status="MATCH", months=29, rows=len(self.bars)))
+        self.assertIsNone(source["publicationUtc"])
+        self.assertIsNone(source["author"])
+        first = source["archives"]["2018-08"]
+        self.assertEqual((first["firstArchiveLine"], first["firstSourceLine"], first["rows"]),
+                         (24, 2, 8))
+        row, = result["rows"]
+        self.assertEqual(row["archive"], dict(month="2020-03", line=1))
+        self.assertEqual(row["rule"]["signalArchive"], dict(month="2020-02", line=28))
+        self.assertEqual(row["hold"]["signalArchive"], dict(month="2020-02", line=29))
+        for ref, line in ((row["archive"], row["sourceLine"]),
+                          (row["rule"]["signalArchive"], row["rule"]["signalLine"]),
+                          (row["hold"]["signalArchive"], row["hold"]["signalLine"])):
+            archive = source["archives"][ref["month"]]
+            self.assertEqual(archive["firstSourceLine"] + ref["line"] - archive["firstArchiveLine"], line)
+            self.assertEqual(sha((self.root / archive["file"]).read_bytes()), archive["sha256"])
+            self.assertTrue(archive["file"].endswith(archive["member"][:-4] + ".zip"))
+            self.assertTrue(archive["url"].endswith(Path(archive["file"]).name))
+
+    def test_missing_last_archive_blocks_one_day_without_changing_default_or_repairing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(self.root, root)
+            info = explain.source(root, self.version, self.symbol, self.bars)
+            self.assertNotIn("archiveVerification", info)
+            last = info["archives"]["2020-12"]["sha256"]
+            path = next((root / "archives" / last).glob("*.zip"))
+            path.unlink()
+            args = ["--root", str(root), *self.args[2:], "--day", "2020-01-01"]
+            with patch.object(explain, "audit", return_value=self.proof), \
+                    patch.object(vision, "Client", side_effect=AssertionError("network")), \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                self.assertEqual(explain.main(args + ["--verify-archives"]), 2)
+                self.assertEqual((out.getvalue(), err.getvalue().strip()), ("", "EXPLAIN_ARCHIVE_PATH"))
+                self.assertEqual(explain.main(args), 0)
+            self.assertEqual(json.loads(out.getvalue())["source"], info)
+            self.assertFalse(path.exists())
+
+    def test_archive_proof_content_size_and_rehashed_data(self):
+        month = next(vision.months())
+        name = vision.endpoint(self.symbol, month).rsplit("/", 1)[1]
+        saved = json.loads((self.root / "versions" / self.version / "manifest.json").read_bytes())
+        page = saved["series"][self.symbol]["pages"][0]
+        original = fake_zip(name)
+        self.assertEqual(sha(original), page["sha256"])
+        adjusted = fake_zip(name, adjust=1)
+        for data, digest, member, error in (
+                (original, page["sha256"], "other.zip", "EXPLAIN_ARCHIVE_PROOF"),
+                (original, "a" * 64, name, "EXPLAIN_ARCHIVE_DIGEST"),
+                (b"x" * (vision.LIMIT + 1), page["sha256"], name, "EXPLAIN_ARCHIVE_SIZE"),
+                (b"bad zip", sha(b"bad zip"), name, "ZIP_FORMAT"),
+                (adjusted, sha(adjusted), name, "EXPLAIN_ARCHIVE_ROWS")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                path = root / "archives" / digest / name
+                path.parent.mkdir(parents=True)
+                path.write_bytes(data)
+                path.with_suffix(".zip.CHECKSUM").write_bytes(f"{digest}  {member}\n".encode())
+                lines = [vision.HEADER] + [",".join(b[k] for k in vision.HEADER.split(","))
+                                            for b in self.bars]
+                with self.assertRaisesRegex(DataError, error):
+                    explain.verify_month(root, self.symbol, month, dict(page, sha256=digest), lines)
+
+    def test_rehashed_month_cannot_explain_unchanged_source_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(self.root, root)
+            data = json.loads((root / "versions" / self.version / "manifest.json").read_bytes())
+            page = data["series"][self.symbol]["pages"][-1]
+            name = page["url"].rsplit("/", 1)[1]
+            body = fake_zip(name, adjust=1)
+            page["sha256"] = sha(body)
+            dataset.publish(root / "archives" / sha(body), {
+                name: body, name + ".CHECKSUM": response(page["url"] + ".CHECKSUM", adjust=1)})
+            changed = vision.encode(data)
+            dataset.publish(root / "versions" / sha(changed), {"manifest.json": changed})
+            with self.assertRaisesRegex(DataError, "EXPLAIN_ARCHIVE_ROWS"):
+                explain.source(root, sha(changed), self.symbol, self.bars, verify_archives=True)
 
     def test_wrong_ledger_or_aggregate_rejected_even_for_one_day(self):
         altered = deepcopy(self.idea)
