@@ -91,7 +91,7 @@ def night_pool(study, training):
     return pool - excluded
 
 
-def published(root, result):
+def published(root, result, *, expected_previous=None):
     folder = root / "search" / require_id(result["digest"])
     raw = verified(folder / "summary.json", result["digest"])
     report = json.loads(raw, object_pairs_hook=unique_fields)
@@ -108,6 +108,8 @@ def published(root, result):
         require(len(training) == len(expected) and
                 {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
         available = night_pool(study, training)
+        if expected_previous is not None:
+            require(set(study["previous"]) == expected_previous, "TRIAL_HISTORY")
     else:
         expected = set(grid(spec))
     for row in report["rows"]:
@@ -142,12 +144,33 @@ def published(root, result):
     )
 
 
+def reconcile_results(root, jobs, results):
+    # verify() has already matched each completed job with a report and
+    # validated its spec. Mirror Registry.Previous across all dataset versions.
+    by_day = {}
+    for job in jobs:
+        if job["spec"]["mode"] == "research":
+            day = job["spec"]["day"]
+            require(day not in by_day, "TRIAL_DAY")
+            by_day[day] = job["fingerprint"]
+    pending = {r["fingerprint"]: r for r in results}
+    checked, previous = {}, set()
+    for day in sorted(by_day):
+        key = by_day[day]
+        if key is not None:
+            checked[key] = published(root, pending.pop(key), expected_previous=previous)
+            previous.update(row["id"] for row in checked[key]["rows"])
+    for key, result in pending.items():
+        checked[key] = published(root, result)
+    return checked
+
+
 def build(root, raw, extra=None):
     info = verify(root, raw)
     archive = json.loads(raw, object_pairs_hook=unique_fields)
     jobs = sorted(archive["jobs"], key=lambda j: (timestamp(j["created_at"]), j["id"]))
     origins, outside, pauses = declarations(extra, {j["id"] for j in jobs})
-    results = {r["fingerprint"]: published(root, r) for r in archive["results"]}
+    results = reconcile_results(root, jobs, archive["results"])
     requests, first = [], {}
     for job in jobs:
         ref = job["fingerprint"]

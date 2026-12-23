@@ -109,6 +109,47 @@ class AttemptLedgerTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.check_republished(dict(report, research=dict(study, **changes)), error)
 
+    def test_history_reconciles_nights_even_when_archive_is_shuffled(self):
+        first = self.jobs[1]
+        history = ledger.published(self.root, self.results[1])
+        previous = sorted(row["id"] for row in history["rows"])
+        later = "2026-12-26T02:00:00+07:00"
+        spec = dict(NIGHT, day=later[:10])
+        failed = dict(self.jobs[3], spec=dict(NIGHT, day="2026-12-23"),
+                      id=str(uuid.UUID(int=6)))
+        cancelled = dict(failed, spec=dict(NIGHT, day="2026-12-24"), state="cancelled",
+                         id=str(uuid.UUID(int=7)), attempts=0, error=None)
+        # All three reports are valid in isolation, including the one with
+        # a partial exclusion list and the one with no previous picks.
+        for picks in (previous, previous[:-1], []):
+            digest = search(self.root, spec, self.version, previous=picks)
+            report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+            key = report["fingerprint"]
+            result = dict(digest=digest, fingerprint=key, variants=len(report["rows"]), created_at=later)
+            job = dict(first, id=str(uuid.UUID(int=8)), spec=spec, fingerprint=key,
+                       created_at=later, updated_at=later)
+            raw = vision.encode(dict(schema=1, jobs=[job, cancelled, failed, *self.jobs],
+                                     results=[result, *self.results]))
+            with self.subTest(picks=len(picks)):
+                if picks == previous:
+                    c = ledger.build(self.root, raw)["counts"]
+                    self.assertEqual((c["rows"], c["unpublishedJobs"]), (13, 3))
+                    missing = vision.encode(dict(schema=1, jobs=[job], results=[result]))
+                    with self.assertRaisesRegex(vision.DataError, "TRIAL_HISTORY"):
+                        ledger.build(self.root, missing)
+                else:
+                    with self.assertRaisesRegex(vision.DataError, "TRIAL_HISTORY"):
+                        ledger.build(self.root, raw)
+
+    def test_only_one_night_job_per_day_even_if_unpublished(self):
+        for original in (self.jobs[1], self.jobs[3]):
+            duplicate = dict(original, id=str(uuid.UUID(int=9)), spec=self.jobs[1]["spec"])
+            raw = vision.encode(dict(schema=1, jobs=[*self.jobs, duplicate], results=self.results))
+            with self.subTest(state=duplicate["state"]), self.assertRaisesRegex(
+                vision.DataError, "TRIAL_DAY"
+            ):
+                ledger.build(self.root, raw)
+
     def test_full_registry_includes_preregistered_long_neighbors(self):
         with patch.object(vision.Client, "get", side_effect=response):
             version = dataset.sync(self.root / "validation", validation=True)
