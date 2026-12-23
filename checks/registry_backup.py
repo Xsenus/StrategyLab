@@ -1,8 +1,10 @@
 """Verify registry links offline, export from dev, or rehearse in test with rollback."""
 
 import argparse
+from collections import Counter
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,9 +14,10 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
-from research import NIGHT  # noqa: E402
+from indicators import COMBOS  # noqa: E402
+from research import BUDGET, NIGHT, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
-from vision import DataError, sha  # noqa: E402
+from vision import SYMBOLS, DataError, sha  # noqa: E402
 
 DLL = ROOT / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
 JOB_FIELDS = {"id", "spec", "dataset", "state", "progress", "attempts", "created_at",
@@ -41,6 +44,59 @@ def checked_spec(spec):
     return spec
 
 
+def check_groups(spec, study, rows):
+    require(isinstance(study, dict) and type(study.get("model")) is bool
+            and type(study.get("budget")) is int and study["budget"] == BUDGET
+            and type(study.get("paidCalls")) is int and study["paidCalls"] == 0,
+            "REGISTRY_GROUPS")
+    expected = {"baseline": BUDGET, "researcher": BUDGET if study["model"] else 0}
+    counts = Counter()
+    for row in rows:
+        proposal = row.get("proposal")
+        require(row["core"] and row["family"] in COMBOS
+                and NIGHT["min"] <= row["period"] <= NIGHT["max"]
+                and row.get("status") in ("INSUFFICIENT", "REJECT", "INVESTIGATE")
+                and isinstance(proposal, dict) and proposal.get("id") == row["id"]
+                and proposal.get("day") == spec["day"] and "prediction" in proposal,
+                "REGISTRY_GROUPS")
+        arm, prediction = proposal.get("arm"), proposal["prediction"]
+        require((arm == "baseline" and prediction is None)
+                or (arm == "researcher" and type(prediction) in (int, float)
+                    and math.isfinite(prediction)), "REGISTRY_GROUPS")
+        counts[arm] += 1
+    arms = study.get("arms")
+    require(isinstance(arms, dict) and arms.keys() == expected.keys(), "REGISTRY_GROUPS")
+    for arm, size in expected.items():
+        require(isinstance(arms[arm], dict) and type(arms[arm].get("count")) is int
+                and arms[arm]["count"] == counts[arm] == size, "REGISTRY_GROUPS")
+
+
+def check_rows(spec, summary, rows):
+    # The result count and all file digests can agree even if a row is missing.
+    # Use the registered grid, including its long validation neighbors.
+    night = spec["mode"] == "research"
+    expected = None if night else set(grid(spec))
+    for row in rows:
+        symbol, family, period, core = (row.get(k) for k in ("symbol", "family", "period", "core"))
+        require(symbol in SYMBOLS and isinstance(family, str) and type(period) is int
+                and type(core) is bool and row["id"] == candidate(symbol, family, period)["id"],
+                "REGISTRY_GRID")
+        if expected is not None:
+            item = (symbol, family, period, core)
+            require(item in expected, "REGISTRY_GRID")
+            expected.remove(item)
+            if spec["mode"] == "explore":
+                require(row.get("status") == "EXPLORE", "REGISTRY_GRID")
+            elif core:
+                require(row.get("status") in ("REVIEW", "REJECTED", "INSUFFICIENT"), "REGISTRY_GRID")
+            else:
+                require(row.get("status") == "NEIGHBOR", "REGISTRY_GRID")
+    if night:
+        check_groups(spec, summary.get("research"), rows)
+    else:
+        require(not expected, "REGISTRY_GRID")
+
+
 def report(root, result):
     digest = require_id(result["digest"])
     folder = root / "search" / digest
@@ -50,12 +106,13 @@ def report(root, result):
     require(summary["fingerprint"] == result["fingerprint"]
             and summary["protocol"] == PLAN_SHA
             and type(result["variants"]) is int and 1 <= result["variants"] <= 160
+            and isinstance(rows, list) and all(isinstance(r, dict) and isinstance(r.get("id"), str)
+                                               for r in rows)
             and len(rows) == result["variants"] == len({r["id"] for r in rows}),
             "REGISTRY_RESULT")
+    check_rows(spec, summary, rows)
     for row in rows:
         key = row["id"]
-        require(re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}", key),
-                "REGISTRY_VARIANT")
         body = json.loads(verified(folder / (key + ".json"), row["hash"]), object_pairs_hook=unique_fields)
         require(body["id"] == key, "REGISTRY_VARIANT")
     if spec["mode"] == "validation":

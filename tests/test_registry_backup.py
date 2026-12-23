@@ -14,7 +14,8 @@ from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import registry_backup as backup  # noqa: E402
-from search import FIXED, search  # noqa: E402
+from research import NIGHT, candidate  # noqa: E402
+from search import FIXED, grid, search  # noqa: E402
 
 
 class RegistryBackup(unittest.TestCase):
@@ -133,6 +134,77 @@ class RegistryBackup(unittest.TestCase):
             with patch.dict(self.result, digest=key), self.subTest(literal=literal):
                 with self.assertRaisesRegex(vision.DataError, code):
                     backup.verify(self.root, self.data())
+
+    def check_rehashed(self, summary, code):
+        body = vision.encode(summary)
+        digest = vision.sha(body)
+        folder = self.report.parent / digest
+        folder.mkdir()
+        (folder / "summary.json").write_bytes(body)
+        # Keep the detail files for all surviving rows and update both counts
+        # and hashes, so neither missing files nor stale digests cause the denial.
+        for row in summary["rows"]:
+            detail = row["id"] + ".json"
+            (folder / detail).write_bytes((self.report / detail).read_bytes())
+        with patch.dict(self.result, digest=digest, variants=len(summary["rows"])), \
+                patch.dict(self.job, spec=summary["spec"]):
+            target = self.root / "rewritten.registry.local.json"
+            data = self.data()
+            target.write_bytes(data)
+            for action in ("verify", "drill"):
+                with patch.object(backup, "database") as call, self.assertRaisesRegex(vision.DataError, code):
+                    backup.execute(action, self.root, target, vision.sha(data))
+                call.assert_not_called()
+
+    def test_incomplete_or_relabelled_grid_is_rejected_before_drill(self):
+        # The sole surviving row still belongs to the wider grid.
+        self.check_rehashed(dict(self.summary, spec=dict(self.spec, max=21)), "REGISTRY_GRID")
+        for change in (dict(core=1), dict(core=False), dict(period=20.0), dict(period=21),
+                       dict(family="sma"), dict(symbol="BTC/USDT"), dict(status="REVIEW")):
+            with self.subTest(change=change):
+                row = dict(self.summary["rows"][0], **change)
+                self.check_rehashed(dict(self.summary, rows=[row]), "REGISTRY_GRID")
+
+    def test_validation_requires_exact_neighbors_in_any_order(self):
+        rows = [dict(candidate(s, f, n), core=core, status="REJECTED" if core else "NEIGHBOR")
+                for s, f, n, core in reversed(grid(FIXED))]
+        self.assertEqual(len(rows), 36)
+        backup.check_rows(FIXED, {}, rows)
+        long = next(r for r in rows if r["period"] == 150)
+        with self.assertRaisesRegex(vision.DataError, "REGISTRY_GRID"):
+            backup.check_rows(FIXED, {}, [r for r in rows if r is not long])
+        for change in (dict(core=True, status="REVIEW"), dict(status="REVIEW"),
+                       candidate(long["symbol"], long["family"], 151)):
+            with patch.dict(long, change), self.assertRaisesRegex(vision.DataError, "REGISTRY_GRID"):
+                backup.check_rows(FIXED, {}, rows)
+
+    def test_night_checks_actual_assignments_and_declared_counts(self):
+        spec = dict(NIGHT, day="2026-03-01")
+        digest = search(self.root, spec, self.version)
+        self.report = self.root / "search" / digest
+        summary = json.loads((self.report / "summary.json").read_bytes())
+        self.result["fingerprint"] = self.job["fingerprint"] = summary["fingerprint"]
+        rows, study = summary["rows"], summary["research"]
+        self.assertEqual(len(rows), 6)
+        backup.check_rows(spec, summary, rows)
+        baseline = [r for r in rows if r["proposal"]["arm"] == "baseline"]
+        control = baseline[0]["proposal"]
+        model = next(r["proposal"] for r in rows if r["proposal"]["arm"] == "researcher")
+        self.check_rehashed(dict(summary, rows=rows[:-1]), "REGISTRY_GROUPS")
+        for item, change in (
+            (study, dict(model=1)), (study, dict(model=False)), (study, dict(budget=3.0)),
+            (study, dict(paidCalls=False)), (study["arms"]["baseline"], dict(count=3.0)),
+            (study["arms"]["researcher"], dict(count=2)), (control, dict(day="2026-03-02")),
+            (control, dict(id=model["id"])), (control, dict(arm="researcher", prediction=0.1)),
+            (model, dict(prediction=True)), (baseline[0], dict(core=False)),
+        ):
+            with self.subTest(change=change), patch.dict(item, change):
+                self.check_rehashed(summary, "REGISTRY_GROUPS")
+        # When the optional model is unavailable the baseline still runs.
+        with patch.dict(study, model=False), patch.dict(study["arms"]["researcher"], count=0):
+            backup.check_rows(spec, summary, baseline)
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_GROUPS"):
+                backup.check_rows(spec, summary, baseline[:-1])
 
     def test_bad_snapshot_or_variant_blocks_before_db(self):
         target = self.root / "damaged.registry.local.json"
