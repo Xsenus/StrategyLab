@@ -18,8 +18,11 @@ $action = @{Execute=$exe;WorkingDirectory=$PWD.Path;Arguments=(
     (Join-Path $PWD 'Start-Lab.ps1') + '" -Nightly')}
 $owner = @{UserId='LAB\operator';LogonType='Interactive';RunLevel='Limited'}
 $trigger = @{CimClass=@{CimClassName='MSFT_TaskDailyTrigger'};Enabled=$true;DaysInterval=1}
+$settings = @{Enabled=$true;StartWhenAvailable=$true;MultipleInstances='IgnoreNew'
+    ExecutionTimeLimit='PT40M';RestartCount=2;RestartInterval='PT15M'
+    RunOnlyIfIdle=$false;RunOnlyIfNetworkAvailable=$false}
 $task = @{TaskName='StrategyLab-Nightly';TaskPath='\';State='Ready';Actions=@($action)
-    Principal=$owner;Triggers=@($trigger);Settings=@{Enabled=$true}}
+    Principal=$owner;Triggers=@($trigger);Settings=$settings}
 function Check-Expected([bool]$Expected) {
     $ok = Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123'
     if ($ok -ne $Expected) {throw 'Unexpected registration verdict'}
@@ -31,6 +34,22 @@ foreach($start in '2026-12-22T19:00:00Z','2026-12-23T02:00:00+07:00','2026-12-23
 $owner.UserId='S-1-5-21-123'
 Check-Expected $true
 $owner.UserId='LAB\operator'
+foreach($case in @(
+    @('StartWhenAvailable',$false), @('MultipleInstances','Parallel'), @('MultipleInstances','Queue'),
+    @('ExecutionTimeLimit','PT1M'), @('ExecutionTimeLimit','PT0S'), @('ExecutionTimeLimit','bad'),
+    @('RestartCount',0), @('RestartInterval','PT1M'), @('RestartInterval',$null),
+    @('RunOnlyIfIdle',$true), @('RunOnlyIfNetworkAvailable',$true), @('RunOnlyIfNetworkAvailable',$null)
+)) {
+    $key, $bad = $case
+    $saved=$settings[$key]
+    $settings[$key]=$bad
+    Check-Expected $false
+    if (!(Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -ForDisable)) {throw 'Cannot stop'}
+    $settings[$key]=$saved
+}
+$settings.ExecutionTimeLimit='PT2400S'
+$settings.RestartInterval='PT0H15M0S'
+Check-Expected $true
 foreach($case in @(
     @($owner,'UserId','LAB\other'), @($owner,'LogonType','Password'), @($owner,'RunLevel','Highest'),
     @($trigger,'Enabled',$false), @($trigger,'DaysInterval',2), @($trigger,'StartBoundary','bad'),
@@ -46,11 +65,15 @@ foreach($case in @(
     $saved=$obj[$key]
     $obj[$key]=$bad
     Check-Expected $false
+    if (Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -ForDisable) {throw 'Wrong task'}
     $obj[$key]=$saved
 }
 Check-Expected $true
 $task.State='Disabled'
+$settings.Enabled=$false
 if (!(Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -AllowDisabled)) {throw 'Reenable'}
+$settings.RestartCount=1
+if (Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -AllowDisabled) {throw 'Retry count'}
 Write-Output 'VERIFIED'
 """
         proc = subprocess.run(
