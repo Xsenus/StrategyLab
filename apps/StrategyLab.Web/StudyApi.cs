@@ -92,7 +92,7 @@ static partial class StudyApi
         try { study = await request.ReadFromJsonAsync<Study>(Study.Format); }
         catch (JsonException) { return Error(400, "INVALID_STUDY"); }
         if (study == null || !study.Valid()) return Error(400, "INVALID_STUDY");
-        if (!storage.HasSnapshot(study.Passport.Mode, study.Dataset))
+        if (!await storage.HasSnapshot(study.Passport.Mode, study.Dataset, request.HttpContext.RequestAborted))
             return Error(409, "SNAPSHOT_UNAVAILABLE");
         var id = study.Publish(storage);
         return Describe(id, study);
@@ -124,7 +124,7 @@ static partial class StudyApi
         }
         if (info == null)
         {
-            if (!storage.HasSnapshot(study.Passport.Mode, study.Dataset))
+            if (!await storage.HasSnapshot(study.Passport.Mode, study.Dataset, request.HttpContext.RequestAborted))
                 return Error(409, "SNAPSHOT_UNAVAILABLE");
             // Use the ordinary queue, including its limit and atomic duplicate handling.
             if (!await db.Enqueue(new Request(run, study.Passport), study.Dataset))

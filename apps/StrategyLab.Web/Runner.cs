@@ -22,6 +22,74 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         }
     }
 
+    async Task<IDisposable?> Inputs(string mode, string dataset, CancellationToken token)
+    {
+        try { return await storage.OpenSnapshot(mode, dataset, token); }
+        catch (Exception e) when (e is InvalidDataException or JsonException) { return null; }
+    }
+
+    async Task<(bool Owned, IDisposable? Files)> AcquireInputs(Work job, string mode, CancellationToken token)
+    {
+        using var check = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // Path checks and opening a file can block before the first async read.
+        var reading = check.Token;
+        var opening = Task.Run(() => Inputs(mode, job.Dataset, reading), reading);
+        bool taken = false;
+        try
+        {
+            if (!await WorkerPipe.Wait(opening, ct => db.Pulse(job, 1, ct), token)) return default;
+            var files = await opening;
+            taken = true;
+            return (true, files);
+        }
+        finally
+        {
+            if (!taken)
+            {
+                check.Cancel();
+                _ = ReleaseLateInputs(opening);
+            }
+        }
+    }
+
+    static async Task ReleaseLateInputs(Task<IDisposable?> opening)
+    {
+        // A slow open may succeed after cancellation or a lost lease.
+        try { (await opening)?.Dispose(); }
+        catch (Exception) { /* Observe any late error after this attempt stopped. */ }
+    }
+
+    async Task StopWorker(Process worker)
+    {
+        if (worker.HasExited) return;
+        bool killFailed = false;
+        try { worker.Kill(entireProcessTree: true); }
+        catch (Exception e) when ((e is InvalidOperationException or System.ComponentModel.Win32Exception) && worker.HasExited)
+        { return; }
+        catch (Exception e)
+        {
+            killFailed = true;
+            log.LogWarning("Worker tree termination failed ({Pid}, {Kind})", worker.Id, e.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            // Kill can fail partway through the tree. Still hold the snapshot
+            // while checking the parent, even after the host token was cancelled.
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await worker.WaitForExitAsync(grace.Token); }
+            catch (OperationCanceledException) when (grace.IsCancellationRequested)
+            {
+                log.LogWarning("Worker exit unconfirmed after kill ({Pid})", worker.Id);
+            }
+            catch (Exception e) when (killFailed)
+            {
+                // Preserve the original termination error through the finally.
+                log.LogWarning("Worker exit check failed ({Pid}, {Kind})", worker.Id, e.GetType().Name);
+            }
+        }
+    }
+
     internal async Task Execute(Work job, CancellationToken stop)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -36,13 +104,29 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
                 previous = await db.Previous(storage, spec.Day, token);
             }
+            var acquired = await AcquireInputs(job, spec.Mode, token);
+            using var inputs = acquired.Files;
+            if (!acquired.Owned) return;
             token.ThrowIfCancellationRequested();
+            if (inputs == null)
+            {
+                await db.Fail(job, "DATA_CHANGED", stop);
+                return;
+            }
             var start = WorkerProcess.Create(storage.Root);
             using var budget = WorkerBudget.Prepare(start);
+            var request = JsonSerializer.Serialize(new
+            {
+                spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
+                previous,
+                dataset = job.Dataset
+            });
+            if (!await WorkerPipe.CheckLease(ct => db.Pulse(job, 1, ct), token)) return;
+            token.ThrowIfCancellationRequested();
             using var worker = Process.Start(start) ?? throw new IOException();
-            var errors = worker.StandardError.ReadToEndAsync(token);
             try
             {
+                var errors = worker.StandardError.ReadToEndAsync(token);
                 int progress = 1;
                 async Task<bool> Pulse(CancellationToken cancellation)
                 {
@@ -50,12 +134,9 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, "MEMORY_LIMIT", cancellation);
                     return false;
                 }
-                var input = WorkerPipe.Send(worker, JsonSerializer.Serialize(new
-                {
-                    spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
-                    previous,
-                    dataset = job.Dataset
-                }));
+                if (!await WorkerPipe.CheckLease(Pulse, token)) return;
+                token.ThrowIfCancellationRequested();
+                var input = WorkerPipe.Send(worker, request);
                 if (!await WorkerPipe.Wait(input, Pulse, token)) return;
                 string? digest = null;
                 while (true)
@@ -109,7 +190,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             }
             finally
             {
-                if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                await StopWorker(worker);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
