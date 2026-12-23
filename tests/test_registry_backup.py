@@ -14,7 +14,7 @@ from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import registry_backup as backup  # noqa: E402
-from search import search  # noqa: E402
+from search import FIXED, search  # noqa: E402
 
 
 class RegistryBackup(unittest.TestCase):
@@ -99,6 +99,40 @@ class RegistryBackup(unittest.TestCase):
                 self.assertEqual(run.returncode, 3)
                 self.assertEqual(run.stdout, b"")
                 self.assertEqual(run.stderr.strip(), b"REGISTRY_SCHEMA")
+
+    def test_fixed_grid_requires_integer_tokens_before_restore(self):
+        env = dict(os.environ, STRATEGYLAB_PASSWORD="fake-credential", STRATEGYLAB_DATABASE="strategylab_test")
+        # A cancelled job has no report to validate its spec against.
+        extra = dict(self.job, id=str(uuid.uuid4()), spec=FIXED, state="cancelled", fingerprint=None)
+        self.archive["jobs"].append(extra)
+        target = self.root / "wrong-spec.registry.local.json"
+        for field, literal in (("min", "20.0"), ("max", "120.0"), ("step", "10.0"),
+                               ("step", "1e1"), ("step", "true"), ("step", '"10"')):
+            with self.subTest(field=field, literal=literal):
+                original = f'"{field}": {FIXED[field]}'
+                before, sep, after = self.data().decode().rpartition(original)
+                self.assertTrue(sep)
+                data = (before + f'"{field}": {literal}' + after).encode()
+                target.write_bytes(data)
+                with patch.object(backup, "database") as call, self.assertRaisesRegex(
+                        vision.DataError, "REGISTRY_SPEC"):
+                    backup.execute("drill", self.root, target, vision.sha(data))
+                call.assert_not_called()
+                run = subprocess.run(["dotnet", str(backup.DLL), "--registry-copy", "drill"],
+                                     input=data, env=env, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr.strip()), (3, b"", b"REGISTRY_SCHEMA"))
+
+    def test_report_only_float_or_duplicate_is_rejected_after_rehash(self):
+        for literal, code in (("1.0", "REGISTRY_SPEC"), ("true", "REGISTRY_SPEC"),
+                              ('1.0, "step": 1', "REGISTRY_SCHEMA")):
+            data = json.dumps(self.summary).replace('"step": 1', '"step": ' + literal, 1).encode()
+            key = vision.sha(data)
+            folder = self.report.parent / key
+            folder.mkdir()
+            (folder / "summary.json").write_bytes(data)
+            with patch.dict(self.result, digest=key), self.subTest(literal=literal):
+                with self.assertRaisesRegex(vision.DataError, code):
+                    backup.verify(self.root, self.data())
 
     def test_bad_snapshot_or_variant_blocks_before_db(self):
         target = self.root / "damaged.registry.local.json"

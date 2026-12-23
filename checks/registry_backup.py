@@ -33,10 +33,19 @@ def timestamp(value):
     return dt
 
 
+def checked_spec(spec):
+    # Dict equality alone treats 20.0 as 20 and True as 1. Check both
+    # documents before comparing the job to its published result.
+    require(isinstance(spec, dict) and all(type(spec.get(k)) is int for k in ("min", "max", "step")),
+            "REGISTRY_SPEC")
+    return spec
+
+
 def report(root, result):
     digest = require_id(result["digest"])
     folder = root / "search" / digest
-    summary = json.loads(verified(folder / "summary.json", digest))
+    summary = json.loads(verified(folder / "summary.json", digest), object_pairs_hook=unique_fields)
+    spec = checked_spec(summary["spec"])
     rows = summary["rows"]
     require(summary["fingerprint"] == result["fingerprint"]
             and summary["protocol"] == PLAN_SHA
@@ -47,11 +56,11 @@ def report(root, result):
         key = row["id"]
         require(re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}", key),
                 "REGISTRY_VARIANT")
-        body = json.loads(verified(folder / (key + ".json"), row["hash"]))
+        body = json.loads(verified(folder / (key + ".json"), row["hash"]), object_pairs_hook=unique_fields)
         require(body["id"] == key, "REGISTRY_VARIANT")
-    if summary["spec"]["mode"] == "validation":
+    if spec["mode"] == "validation":
         verified(folder / "bootstrap.json", summary["bootstrap"])
-    return summary["dataset"], summary["spec"]
+    return summary["dataset"], spec
 
 
 def unique_fields(pairs):
@@ -86,7 +95,7 @@ def verify(root, data):
                 and type(job["attempts"]) is int and 0 <= job["attempts"] <= 3
                 and type(job["progress"]) is int and 0 <= job["progress"] <= 100,
                 "REGISTRY_JOB")
-        spec = job["spec"]
+        spec = checked_spec(job["spec"])
         if spec["mode"] == "research":
             day = datetime.strptime(spec["day"], "%Y-%m-%d").date().isoformat()
             require(spec == dict(NIGHT, day=day), "REGISTRY_SPEC")

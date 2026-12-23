@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from registry_backup import require, timestamp, unique_fields, verify
+from registry_backup import checked_spec, require, timestamp, unique_fields, verify
 from dataset import publish, require_id, verified
 from indicators import COMBOS, FAMILIES
 from research import BUDGET, candidate
@@ -95,7 +95,7 @@ def published(root, result):
     folder = root / "search" / require_id(result["digest"])
     raw = verified(folder / "summary.json", result["digest"])
     report = json.loads(raw, object_pairs_hook=unique_fields)
-    spec = report["spec"]
+    spec = checked_spec(report["spec"])
     mode = spec["mode"]
     rows, training = [], []
     if mode == "research":
