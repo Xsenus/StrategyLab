@@ -1,0 +1,132 @@
+* { box-sizing: border-box }
+:root {
+  --bg: #f5f7fb;
+  --ink: #182239;
+  --muted: #596981;
+  --blue: #294dcc;
+  --line: #dfe5ee;
+  --green: #087653;
+  --red: #a3332c;
+  font: 14px/1.45 "Segoe UI", Arial, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+body, h1, h2, p, dl, dd { margin: 0 }
+h1, h2 { text-wrap: balance; line-height: 1.24 }
+h1 { font-size: 29px; letter-spacing: -.95px; margin-bottom: 6px }
+h2 { font-size: 17px; letter-spacing: -.36px }
+h2 span, p, dt, caption, .dates, .axis, .pages { color: var(--muted) }
+h2 span { font-weight: 400 }
+.skip { position: absolute; top: -80px; padding: 10px; background: white; color: var(--blue) }
+.skip:focus { top: 8px; left: 8px }
+button, input, select {
+  font: inherit;
+  color: var(--ink);
+  background: white;
+  border: 1px solid #adb9cd;
+  border-radius: 9px;
+  padding: 0 14px;
+  min-height: 40px;
+  min-width: 0;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: #294dcc22;
+}
+button, select, summary { cursor: pointer }
+button { font-weight: 600 }
+button:hover, select:hover { background-color: #eff3ff; border-color: var(--blue) }
+.primary { background: var(--blue); border-color: var(--blue); color: white }
+.primary:hover { background: #193cae }
+button[aria-disabled=true] { color: var(--muted); background: var(--bg); border-color: var(--line); cursor: default }
+:focus-visible { outline: 3px solid #345adf; outline-offset: 3px }
+.shell { width: min(1190px, 92%); margin: auto }
+header { background: white; border-bottom: 1px solid var(--line) }
+.bar, .heading, .bar strong, .mode, .toolbar, form, .pages, .top, .balance, .dates {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.bar, .heading, .dates, .top { justify-content: space-between }
+.bar { min-height: 68px; padding-block: 12px; flex-wrap: wrap }
+.bar strong { font-size: 21px; letter-spacing: -.85px }
+.bar svg { display: block; width: 33px; height: 33px }
+.mode { font-size: 13px; color: var(--muted) }
+.mode b { background: #edf1ff; color: var(--blue); padding: 3px 8px; border-radius: 6px; font-size: 12px }
+.heading { margin: 30px 0 20px; flex-wrap: wrap }
+.summary, .journal { background: white; border: 1px solid var(--line); border-radius: 16px }
+.summary { display: grid; grid-template-columns: minmax(0, 1.95fr) minmax(335px, 1fr) }
+.chart, .stats { min-width: 0; padding: 24px }
+.balance { margin-top: 5px; flex-wrap: wrap; gap: 3px 15px }
+.balance strong { font-weight: 650; font-size: 32px; letter-spacing: -1px; overflow-wrap: anywhere }
+.positive { color: var(--green) }
+.negative, #error { color: var(--red) }
+.plot { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 14px; margin-top: 18px }
+.axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; height: 195px; margin-top: -8px }
+.axis, .dates, caption, .note { font-size: 13px }
+#chart { width: 100%; height: 178px; display: block; overflow: visible }
+.dates { margin-top: 9px }
+.stats { border-left: 1px solid var(--line) }
+.stats p { margin: 6px 0 13px }
+dl { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline }
+dt, dd { padding: 8px 0; border-top: 1px solid #ebeff5 }
+dd { text-align: right; font-weight: 600; overflow-wrap: anywhere; padding-left: 12px }
+.journal { margin-top: 20px; overflow: clip }
+.toolbar { padding: 20px 24px 6px; flex-wrap: wrap; gap: 12px }
+.toolbar h2 { margin-right: auto }
+form { flex-wrap: wrap }
+#error:not(:empty) { padding: 8px 24px 0 }
+.table { overflow: auto; margin: 0 1px }
+.table:focus-visible { outline-offset: -4px }
+table { width: 100%; border-collapse: collapse; white-space: nowrap }
+caption { padding: 5px 23px 16px; text-align: left; white-space: normal }
+td, th { text-align: right; padding: 5px 13px; border-bottom: 1px solid #ebeff5 }
+thead th { background: #f7f9fc; padding-block: 11px; font-size: 13px; color: #475872; font-weight: 600 }
+th:first-child, td:nth-child(2), th:nth-child(2) { text-align: left }
+th:first-child { padding-left: 23px }
+td:last-child, th:last-child { padding-right: 23px }
+th:first-child { position: sticky; left: 0 }
+tbody th { background: white }
+tbody button { color: var(--blue); min-height: 32px; padding: 0 4px; margin-left: -4px; border-color: transparent; background: transparent }
+tbody button:hover { text-decoration: underline }
+tbody tr:hover, tbody tr:hover th { background-color: #f7f9ff }
+.bad, .bad th { background-color: #fff3f1; color: var(--red) }
+#empty { padding: 26px; text-align: center }
+.pages { padding: 14px 24px; flex-wrap: wrap }
+#count { margin-right: auto }
+.note { margin: 16px 0 32px }
+dialog { width: min(480px, 94%); max-height: 92dvh; border: 0; padding: 24px; border-radius: 16px; color: inherit; overscroll-behavior: contain }
+dialog::backdrop { background: #10193370 }
+.top { margin-bottom: 12px; flex-wrap: wrap }
+dialog dl { grid-template-columns: 42% minmax(0,1fr) }
+dialog dt, dialog dd { overflow-wrap: anywhere }
+#scrollHint { display: none }
+@media (max-width: 940px) {
+  #scrollHint { display: inline }
+  .summary { grid-template-columns: minmax(0,1fr) }
+  .stats { border-left: 0; border-top: 1px solid var(--line) }
+  .toolbar h2 { flex-basis: 100% }
+  form { margin-left: auto }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 25px }
+  .heading { margin: 21px 0 14px }
+  .chart, .stats, dialog { padding: 16px }
+  .toolbar, .pages { padding: 15px 16px }
+  .toolbar { padding-bottom: 4px }
+  .toolbar select, form { width: 100% }
+  form { display: grid; grid-template-columns: auto minmax(0,1fr) }
+  .primary { grid-column: 1 / -1 }
+  caption, #error:not(:empty) { padding-inline: 15px }
+  caption { width: 85vw }
+  th:first-child { padding-left: 15px }
+  .balance strong { font-size: 27px }
+  .plot { gap: 7px }
+  #chart { height: 126px }
+  .axis { height: 143px }
+  #count { flex: 1 0 100% }
+  .pages button { flex: 1 }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { animation: appear .14s ease-out }
+  @keyframes appear { from { opacity: 0 } to { opacity: 1 } }
+}
