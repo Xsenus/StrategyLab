@@ -1,0 +1,110 @@
+"""Receipt reconciliation on synthetic snapshots. No database or external services."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from test_history import dataset, response, vision
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import attempt_ledger as ledger  # noqa: E402
+from research import NIGHT  # noqa: E402
+from search import FIXED, search  # noqa: E402
+
+TIME = "2026-12-22T02:00:00+07:00"
+
+
+class AttemptLedgerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        with patch.object(vision.Client, "get", side_effect=response):
+            cls.version = dataset.sync(cls.root)
+        cls.jobs, cls.results = [], []
+        for i, spec in enumerate([
+            dict(FIXED, mode="explore", family="sma", symbol="BTC", max=20),
+            dict(NIGHT, day="2026-12-22"),
+        ], 1):
+            digest = search(cls.root, spec, cls.version)
+            report = cls.root / "search" / digest / "summary.json"
+            summary = json.loads(report.read_bytes())
+            key = summary["fingerprint"]
+            cls.results.append(dict(
+                digest=digest, fingerprint=key, variants=len(summary["rows"]), created_at=TIME,
+            ))
+            cls.jobs.append(dict(
+                id=str(uuid.UUID(int=i)), state="completed", lease=None, spec=spec,
+                created_at=TIME, updated_at=TIME, attempts=i, error=None, progress=100,
+                dataset=cls.version, fingerprint=key,
+            ))
+        cls.jobs.append(dict(cls.jobs[0], id=str(uuid.UUID(int=3)), attempts=3))
+        cls.jobs.append(dict(
+            cls.jobs[0], id=str(uuid.UUID(int=4)), attempts=1, progress=5, state="failed",
+            error="DISK_BUSY", fingerprint=None,
+        ))
+        cls.archive = vision.encode(dict(schema=1, jobs=cls.jobs, results=cls.results))
+        cls.events = [
+            dict(event="e1", at=TIME, kind="origin", source="manual", job=cls.jobs[0]["id"]),
+            dict(event="e2", at=TIME, kind="origin", source="scheduled", job=cls.jobs[1]["id"]),
+            dict(event="e3", at=TIME, kind="pause", reason="REVIEW"),
+            dict(event="e4", at=TIME, kind="rejected", reason="DUPLICATE",
+                 idea=dict(symbol="BTC/USDT", family="sma", period=20)),
+            dict(event="e5", at=TIME, kind="withdrawn", reason="SCOPE",
+                 idea=dict(symbol="ETH/USDT", family="rsi", period=12)),
+            dict(event="e6", at=TIME, kind="resume", reason="REVIEW_DONE"),
+        ]
+
+    def test_log_separates_retries_reused_results_and_manual_events(self):
+        record = ledger.build(self.root, self.archive, vision.encode(self.events))
+        c = record["counts"]
+        self.assertEqual((c["jobs"], c["executions"], c["restarts"]), (4, 7, 3))
+        self.assertEqual((c["unpublishedJobs"], c["requestsWithSameResult"]), (1, 1))
+        self.assertEqual((c["distinctResults"], c["rows"], c["distinctPublishedIdeas"]), (2, 7, 7))
+        self.assertEqual(c["sources"], {"manual": 1, "scheduled": 1, "unknown": 2})
+        self.assertEqual(c["calibrationRows"], 56)
+        self.assertEqual(c["distinctIdeasIncludingManual"], 8)
+        self.assertEqual((c["manualOutsideQueue"], c["manualRejected"], c["pauses"]), (2, 1, 1))
+        self.assertEqual(record["requests"][2]["sameResultAs"], self.jobs[0]["id"])
+        self.assertIsNone(record["requests"][3]["published"])
+        self.assertEqual(record["requests"][3]["reason"], "DISK_BUSY")
+        self.assertEqual(sum(c["decisions"].values()), 7)
+        self.assertEqual(len(record["pauses"]), 2)
+
+    def test_no_declarations_means_unknown(self):
+        record = ledger.build(self.root, self.archive)
+        self.assertEqual(record["counts"]["sources"], {"unknown": 4})
+        for field in ("manualOutsideQueue", "manualRejected", "pauses", "distinctIdeasIncludingManual"):
+            self.assertIsNone(record["counts"][field])
+
+    def test_wrong_links_order_duplicate_events_and_commands_are_rejected(self):
+        first, _, pause, idea, _, resume = self.events
+        for items in (
+            [dict(first, job="unknown")], [first, dict(first, event="other")],
+            [first, first], [resume], [pause, dict(pause, event="other")],
+            [first, dict(pause, at="2020-01-01T00:00:00Z")],
+            [dict(idea, reason="RUN --execute")], [dict(idea, extra="command")],
+            [dict(idea, idea=dict(idea["idea"], family="unlisted"))],
+        ):
+            with self.subTest(items=items), self.assertRaises(vision.DataError):
+                ledger.declarations(vision.encode(items), {j["id"] for j in self.jobs})
+
+    def test_pinned_input_files_and_repeat(self):
+        archive = self.root / "test.registry.local.json"
+        archive.write_bytes(self.archive)
+        events = self.root / "events.local.json"
+        events.write_bytes(vision.encode(self.events))
+        args = self.root, archive, vision.sha(self.archive), events, vision.sha(events.read_bytes())
+        out = ledger.export(*args)
+        self.assertEqual(out, ledger.export(*args))
+        self.assertEqual(out["sha256"], vision.sha(Path(out["ledger"]).read_bytes()))
+        events.write_bytes(b"[]")
+        with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+            ledger.export(*args)
+        with self.assertRaisesRegex(vision.DataError, "EVENTS_HASH"):
+            ledger.export(*args[:-1])
