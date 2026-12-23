@@ -215,13 +215,17 @@ def connection(root, create=False, *, read_only=False):
         yield db
 
 
+def create_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY CHECK(id=1), "
+               "spec BLOB NOT NULL, head TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS event (seq INTEGER PRIMARY KEY, "
+               "payload BLOB NOT NULL, digest TEXT NOT NULL)")
+
+
 def start(root, source):
     ensure(source in ("local", "synthetic"), "OBS_SOURCE")
     with connection(root, True) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY CHECK(id=1), "
-                   "spec BLOB NOT NULL, head TEXT NOT NULL)")
-        db.execute("CREATE TABLE IF NOT EXISTS event (seq INTEGER PRIMARY KEY, "
-                   "payload BLOB NOT NULL, digest TEXT NOT NULL)")
+        create_tables(db)
         saved = db.execute("SELECT spec FROM pilot").fetchone()
         if saved:
             spec = parse_object(saved[0], "OBS_SPEC")
