@@ -133,10 +133,44 @@ def maxima(delta, length, samples, seed):
     return np.asarray(out)
 
 
+def valid_decision(row, plan):
+    def finite(value):
+        return type(value) in (float, int) and abs(value) <= sys.float_info.max
+
+    if not isinstance(row, dict) or type(row.get("core")) is not bool:
+        return False
+    if not all(finite(row.get(k)) for k in ("edge", "stress", "dd", "holdDD")):
+        return False
+    if not (0 <= row["dd"] <= 100 and 0 <= row["holdDD"] <= 100):
+        return False
+    if (type(row.get("cycles")) is not int or row["cycles"] < 0
+            or type(row.get("wins")) is not int or not 0 <= row["wins"] <= plan["folds"]):
+        return False
+    p = row.get("p")
+    bootstrap = plan["bootstrap"]
+    allowed = {str(n) for n in bootstrap["block_days"]}
+    if not isinstance(p, dict) or "14" not in p or not set(p) <= allowed:
+        return False
+    if not all(finite(x) and 1 / (bootstrap["resamples"] + 1) <= x <= 1 for x in p.values()):
+        return False
+    if "windows" in row:
+        windows = row["windows"]
+        if (not isinstance(windows, list) or len(windows) > plan["folds"]
+                or not all(finite(x) for x in windows)
+                or row["wins"] != sum(x > 0 for x in windows)):
+            return False
+    return True
+
+
 def classify(row):
+    plan = protocol()
+    if not valid_decision(row, plan):
+        return "INVALID", ["Нарушена целостность показателей проверки"]
+    if "windows" in row and len(row["windows"]) < plan["folds"]:
+        return "INSUFFICIENT", ["Нет результатов всех проверочных полугодий"]
     if not row["core"]:
         return "NEIGHBOR", ["Окно для проверки чувствительности"]
-    rules = protocol()["criteria"]
+    rules = plan["criteria"]
     reasons = []
     if row["cycles"] < rules["min_cycles"]:
         reasons.append("Меньше 30 полных циклов")
@@ -343,6 +377,8 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
                 for k, v in tests.items()
             }
             row["status"], row["reasons"] = classify(row)
+            if row["status"] == "INVALID":
+                raise DataError("AUDIT_INVALID_DECISION")
     output["rows"].sort(
         key=lambda r: (not r["core"], -r["edge"], r["turnover"], r["id"])
     )
