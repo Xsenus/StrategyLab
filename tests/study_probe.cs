@@ -11,7 +11,9 @@ var storage = new Storage(Path.GetFullPath("synthetic"));
 var db = new Registry();
 app.MapStudyApi(storage, db);
 var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints)
-    .OfType<RouteEndpoint>().ToDictionary(e => e.RoutePattern.RawText!);
+    .OfType<RouteEndpoint>().ToDictionary(e =>
+        (e.RoutePattern.RawText!.EndsWith("/freeze") &&
+        e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("GET") ? "GET " : "") + e.RoutePattern.RawText);
 static void Check(bool pass)
 {
     if (!pass) throw new Exception("Unexpected study API result");
@@ -20,7 +22,7 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
 {
     var ctx = new DefaultHttpContext { RequestServices = app.Services };
     var req = ctx.Request;
-    req.Method = route.StartsWith("/runs/") || route == "/studies/{id}" ? "GET" : "POST";
+    req.Method = route.StartsWith("/runs/") || route == "/studies/{id}" || route.StartsWith("GET ") ? "GET" : "POST";
     req.ContentType = "application/json";
     req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
     req.ContentLength = req.Body.Length;
@@ -28,12 +30,111 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
     if (key != null) req.Headers["Idempotency-Key"] = key;
     using var output = new MemoryStream();
     ctx.Response.Body = output;
-    await endpoints[route].RequestDelegate!(ctx);
-    if (ctx.Response.StatusCode != expected)
+    try { await endpoints[route].RequestDelegate!(ctx); }
+    catch (Exception e) when (expected == 503 && e is IOException or InvalidDataException or JsonException)
+    { ctx.Response.StatusCode = 503; } // Same storage errors as the panel middleware.
+    if (expected == 0 ? ctx.Response.StatusCode is not (200 or 409) : ctx.Response.StatusCode != expected)
         throw new Exception($"{route} status {ctx.Response.StatusCode}, expected {expected}");
     return output.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(output.ToArray());
 }
 static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+async Task ProbeFreeze(string plan, bool reject)
+{
+    const string route = "/studies/{id}/freeze", read = "GET " + route, key = "freeze-run";
+    var packetPath = Path.Combine(storage.Root, "reports", "review", plan, "packet.json");
+    var packet = File.ReadAllBytes(packetPath);
+    var meta = JsonElement.Parse(packet);
+    var search = meta.GetProperty("search").GetString()!;
+    var summary = JsonElement.Parse(storage.Summary(search));
+    var item = new Study(new Spec("validation", "ALL", "all", 20, 120, 10),
+        summary.GetProperty("dataset").GetString()!, 36);
+    var id = item.Publish(storage);
+    var runId = Study.RunId(id, key);
+    var input = new { runId, protocol = plan, packet = Hash(packet) };
+    string body = JsonSerializer.Serialize(input);
+    string file = Path.Combine(storage.Root, "studies", "freezes", plan + ".json");
+    var job = new RunInfo(runId, "completed", JsonSerializer.SerializeToElement(item.Passport, Study.Format),
+        DateTime.UtcNow, DateTime.UtcNow, 100, 1, null, item.Dataset, 36, search,
+        summary.GetProperty("fingerprint").GetString()!);
+    db.Job = job;
+    if (reject)
+    {
+        await Call(route, 503, id, body, key);
+        Check(!File.Exists(file) && db.Count == 0);
+        Console.WriteLine("REFUSED");
+        return;
+    }
+    await Call(read, 404, id);
+    foreach (var bad in new[] { "{}", "null", "{", body[..^1] + ",\"candidate\":null}",
+        body[..^1] + ",\"disclosure_authorized\":true}", body[..^1] + ",\"protocol\":null}",
+        body.Replace(Hash(packet), "../other") })
+        await Call(route, 400, id, bad, key);
+    await Call(route, 400, id, body);
+    await Call(route, 409, id, body, "wrong");
+    await Call(route, 409, id, body.Replace(plan, Hash(packet)), key);
+    await Call(route, 409, id, body.Replace(Hash(packet), plan), key);
+    var explore = new Study(new Spec("explore", "BTC", "sma", 5, 5, 1), item.Dataset, 1).Publish(storage);
+    await Call(route, 409, explore, JsonSerializer.Serialize(input with { runId = Study.RunId(explore, key) }), key);
+    db.Job = null;
+    await Call(route, 404, id, body, key);
+    foreach (var invalid in new[] { job with { State = "running" }, job with { State = "cancelled" },
+        job with { Dataset = plan }, job with { Variants = 35 }, job with { Digest = null } })
+    {
+        db.Job = invalid;
+        await Call(route, 409, id, body, key);
+    }
+    db.Job = job;
+    File.Delete(packetPath);
+    await Call(route, 409, id, body, key);
+    File.WriteAllBytes(packetPath, packet);
+    Check(!File.Exists(file));
+
+    // Two completed runs over the same files may race for the single slot.
+    var other = Study.RunId(id, "other");
+    db.Other = job with { Id = other };
+    string alternate = JsonSerializer.Serialize(input with { runId = other });
+    var replies = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+        i % 2 == 0 ? Call(route, 0, id, body, key) : Call(route, 0, id, alternate, "other"))));
+    var current = await Call(read, 200, id);
+    var proof = File.ReadAllBytes(file);
+    Check(current.GetProperty("sha256").GetString() == Hash(proof));
+    var winner = current.GetProperty("freeze").GetProperty("runId").GetGuid();
+    Check(winner == runId || winner == other);
+    for (int i = 0; i < replies.Length; i++)
+    {
+        if ((i % 2 == 0) == (winner == runId)) Check(JsonElement.DeepEquals(current, replies[i]));
+        else Check(replies[i].GetProperty("error").GetString() == "FREEZE_CONFLICT");
+    }
+    await Call(read, 404, explore);
+    var retryBody = winner == runId ? body : alternate;
+    var retryKey = winner == runId ? key : "other";
+    Check(JsonElement.DeepEquals(current, await Call(route, 200, id, retryBody, retryKey)));
+    Check(db.Count == 0 && File.ReadAllBytes(file).SequenceEqual(proof));
+    Check(Directory.GetFiles(Path.GetDirectoryName(file)!).Length == 1);
+
+    var bootstrap = Path.Combine(storage.Root, "search", search, "bootstrap.json");
+    var sample = File.ReadAllBytes(bootstrap);
+    File.AppendAllText(bootstrap, "!");
+    await Call(read, 503, id);
+    await Call(route, 503, id, retryBody, retryKey);
+    File.WriteAllBytes(bootstrap, sample);
+    File.AppendAllText(packetPath, "!");
+    await Call(read, 409, id);
+    File.WriteAllBytes(packetPath, packet);
+    File.AppendAllText(file, " ");
+    await Call(read, 503, id);
+    await Call(route, 503, id, retryBody, retryKey);
+    Check(File.ReadAllBytes(file).SequenceEqual(proof.Append((byte)' ')));
+    File.WriteAllBytes(file, proof);
+    Check(JsonElement.DeepEquals(current, await Call(read, 200, id)));
+    Console.WriteLine(current.GetRawText());
+}
+
+if (args.Length == 2)
+{
+    await ProbeFreeze(args[0], args[1] == "reject");
+    return;
+}
 string Pin(string profile, bool validation = false)
 {
     string dir = validation ? Path.Combine(storage.Root, "validation") : storage.Root;
@@ -226,9 +327,10 @@ Console.WriteLine("STUDY_ROUTES_PASS");
 sealed class Registry
 {
     public RunInfo? Job;
+    public RunInfo? Other;
     public bool RefuseSubmission;
     public int Count;
-    public Task<RunInfo?> Find(Guid id) => Task.FromResult(Job?.Id == id ? Job : null);
+    public Task<RunInfo?> Find(Guid id) => Task.FromResult(Job?.Id == id ? Job : Other?.Id == id ? Other : null);
     public Task<bool> Enqueue(Request req, string dataset)
     {
         if (RefuseSubmission) return Task.FromResult(false);

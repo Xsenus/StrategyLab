@@ -34,10 +34,17 @@ record Study(Spec Passport, string Dataset, int Budget)
         var bytes = JsonSerializer.SerializeToUtf8Bytes(this, Format);
         var id = Convert.ToHexStringLower(SHA256.HashData(bytes));
         if (expected != null && id != expected) throw new InvalidDataException();
-        var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "studies")).FullName;
-        var path = Path.Combine(dir, id + ".json");
+        var path = Path.Combine(storage.Root, "studies", id + ".json");
+        WriteOnce(path, bytes);
+        Storage.Checked(path, id);
+        return id;
+    }
+
+    internal static void WriteOnce(string path, byte[] bytes)
+    {
         if (!File.Exists(path))
         {
+            var dir = Directory.CreateDirectory(Path.GetDirectoryName(path)!).FullName;
             var temp = Path.Combine(dir, Guid.NewGuid() + ".tmp");
             try
             {
@@ -47,8 +54,6 @@ record Study(Spec Passport, string Dataset, int Budget)
             }
             finally { File.Delete(temp); }
         }
-        Storage.Checked(path, id);
-        return id;
     }
 
     public static Study? Read(Storage storage, string id)
@@ -72,7 +77,7 @@ record Study(Spec Passport, string Dataset, int Budget)
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"StrategyLab/study-run-v1/{study}/{key}")).AsSpan(0, 16));
 }
 
-static class StudyApi
+static partial class StudyApi
 {
     // Same pin as src/search.py. The route probe checks both against the exact
     // bytes of protocol/search-v1.json, independently of any report metadata.
@@ -95,11 +100,13 @@ static class StudyApi
 
     static IResult Describe(string id, Study study) => Results.Ok(new { id, study, runs = $"/studies/{id}/runs" });
 
+    static bool ValidKey(string key) =>
+        System.Text.RegularExpressions.Regex.IsMatch(key, @"\A[A-Za-z0-9._-]{1,128}\z");
+
     static async Task<IResult> Start(string id, HttpRequest request, Storage storage, Registry db)
     {
         var key = request.Headers["Idempotency-Key"].ToString();
-        if (request.ContentLength != 0 || !System.Text.RegularExpressions.Regex.IsMatch(
-                key, @"\A[A-Za-z0-9._-]{1,128}\z")) return Error(400, "INVALID_RUN_REQUEST");
+        if (request.ContentLength != 0 || !ValidKey(key)) return Error(400, "INVALID_RUN_REQUEST");
         if (!Storage.IsDigest(id)) return Error(404, "STUDY_NOT_FOUND");
         var study = Study.Read(storage, id);
         var run = Study.RunId(id, key);
@@ -134,18 +141,28 @@ static class StudyApi
         var run = await db.Find(id);
         if (run == null) return Error(404, "RUN_NOT_FOUND");
         if (run.State != "completed" || run.Digest == null) return Error(409, "NOT_PUBLISHED");
-        try { return VerifiedArtifacts(run, storage, bootstrapOnly); }
+        try
+        {
+            var verified = VerifiedArtifacts(run, storage, bootstrapOnly);
+            if (bootstrapOnly) return verified.Bootstrap == null ? Results.NotFound() :
+                Results.Bytes(verified.Bootstrap, "application/json");
+            return Results.Ok(new {
+                id, run.Dataset, run.Digest, protocol = ProtocolSha256,
+                fingerprint = run.Fingerprint, files = verified.Files,
+                units = new { edge = "bp/day", net = "%", dd = "%", equity = "USDT", fee = "USDT" }
+            });
+        }
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException)
         { throw new InvalidDataException("Invalid result metadata", e); }
     }
 
-    static IResult VerifiedArtifacts(RunInfo run, Storage storage, bool bootstrapOnly)
+    static (JsonElement Summary, byte[]? Bootstrap, List<object> Files) VerifiedArtifacts(
+        RunInfo run, Storage storage, bool bootstrapOnly = false)
     {
         var id = run.Id;
         var digest = run.Digest ?? throw new InvalidDataException();
         var options = new JsonDocumentOptions { AllowDuplicateProperties = false };
-        using var doc = JsonDocument.Parse(storage.Summary(digest), options);
-        var summary = doc.RootElement;
+        var summary = JsonElement.Parse(storage.Summary(digest), options);
         var spec = run.Spec.Deserialize<Spec>(Study.Format);
         var hasBootstrap = summary.TryGetProperty("bootstrap", out var hash);
         if (summary.GetProperty("dataset").GetString() != run.Dataset ||
@@ -163,7 +180,7 @@ static class StudyApi
             bootstrap = storage.Artifact(digest, "bootstrap", hash.GetString()!);
             files.Add(new { name = "bootstrap", sha256 = hash.GetString(), url = $"/runs/{id}/artifacts/bootstrap" });
         }
-        else if (bootstrapOnly) return Results.NotFound();
+        else if (bootstrapOnly) return (summary, null, files);
         files.Add(new { name = "summary", sha256 = digest, url = $"/api/jobs/{id}" });
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in summary.GetProperty("rows").EnumerateArray())
@@ -176,12 +193,7 @@ static class StudyApi
             if (detail.RootElement.GetProperty("id").GetString() != name) throw new InvalidDataException();
             files.Add(new { name, sha256, url = $"/api/jobs/{id}/variants/{name}" });
         }
-        if (bootstrapOnly) return Results.Bytes(bootstrap!, "application/json");
-        return Results.Ok(new {
-            id, run.Dataset, run.Digest, protocol = summary.GetProperty("protocol").GetString(),
-            fingerprint = summary.GetProperty("fingerprint").GetString(), files,
-            units = new { edge = "bp/day", net = "%", dd = "%", equity = "USDT", fee = "USDT" }
-        });
+        return (summary, bootstrap, files);
     }
 
     public static void MapStudyApi(this WebApplication app, Storage storage, Registry db)
@@ -190,6 +202,8 @@ static class StudyApi
         app.MapGet("/studies/{id}", (string id) => Study.Read(storage, id) is Study study
             ? Describe(id, study) : Error(404, "STUDY_NOT_FOUND"));
         app.MapPost("/studies/{id}/runs", (string id, HttpRequest request) => Start(id, request, storage, db));
+        app.MapPost("/studies/{id}/freeze", (string id, HttpRequest request) => Freeze(id, request, storage, db));
+        app.MapGet("/studies/{id}/freeze", (string id) => Freeze(id, null, storage, db));
         app.MapGet("/runs/{id:guid}", async (Guid id) => await db.Find(id) is RunInfo run
             ? Results.Ok(run) : Error(404, "RUN_NOT_FOUND"));
         app.MapGet("/runs/{id:guid}/artifacts", (Guid id) => Artifacts(id, storage, db));
