@@ -1,5 +1,11 @@
-param([switch] $TestDatabase, [switch] $Nightly, [ValidateSet('Stop','Resume','Status')] [string] $Queue)
+param([switch] $TestDatabase, [switch] $Nightly, [ValidateSet('Stop','Resume','Status')] [string] $Queue,
+      [switch] $CheckLauncher)
 $ErrorActionPreference = 'Stop'
+if ($CheckLauncher) {
+    if ($Nightly -or $Queue -or $TestDatabase) { throw 'Use -CheckLauncher alone.' }
+    Write-Output 'STRATEGYLAB_LAUNCHER_OK'
+    return
+}
 Set-Location -LiteralPath $PSScriptRoot
 $db = if ($TestDatabase) { 'strategylab_test' } else { 'strategylab_dev' }
 if ($Queue) {
