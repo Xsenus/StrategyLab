@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from decimal import Decimal, localcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +31,34 @@ def artificial(stop=STOP):
 
 
 class LeanTests(unittest.TestCase):
+    def test_inclusive_cent_boundary_and_marked_quantities(self):
+        expected = dict(day="2019-01-03", signalDay="2019-01-02", signal=0, action="NONE",
+                        cost=10.0, cash=10000.0, equity=10000.0, quantity=1.0)
+        for direction in (-1, 1):
+            for value, blocked in (("0.0099", False), ("0.0100", False), ("0.0101", True),
+                                   ("0.010000000000000000001", True)):
+                for key in ("cost", "cash", "quantity", "equity"):
+                    delta = Decimal(value) * direction
+                    if key == "quantity":
+                        delta /= 100
+                    amount = Decimal(str(expected[key])) + delta
+                    with localcontext() as context:
+                        context.prec = 5
+                        actual = dict(expected, **{key: amount})
+                        self.assertEqual(differences(expected, actual, "100"), [key] if blocked else [])
+        self.assertEqual(differences(expected, dict(expected, cash=10000.01, equity=9999.99), 1), [])
+        actual = dict(expected, quantity=Decimal("1.00000001"))
+        self.assertEqual(differences(expected, actual, "1000000.000000000001"), ["quantity"])
+        for invalid in (True, "10000", float("nan"), Decimal("Infinity")):
+            with self.assertRaisesRegex(DataError, "LEAN_NUMERIC"):
+                differences(expected, dict(expected, cash=invalid), "1")
+
+    def test_replay_preserves_clr_decimal_text(self):
+        request = sample()
+        raw = lean.invoke(request, raw=True)
+        row = json.loads(raw, parse_float=Decimal)["scenarios"][0]["rows"][0]
+        self.assertNotEqual(row["quantity"], Decimal(str(float(row["quantity"]))))
+
     def test_exact_snapshot_both_pairs_no_latest(self):
         with (tempfile.TemporaryDirectory() as work,
               patch.object(lean, "read_dataset", return_value=artificial()) as read):
