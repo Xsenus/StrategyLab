@@ -138,6 +138,64 @@ def propose(options, training, seed, budget):
                     self.assertEqual(str(raised.exception.__cause__), "AUDIT_MODEL_PIPE")
             self.check_clean(0)
 
+    def test_silent_offer_partial_offer_and_missing_cleanup_ack(self):
+        import _winapi as win
+        from concurrent.futures import ThreadPoolExecutor
+        import uuid
+
+        root = self.home / "sl-model-offer"
+        root.mkdir()
+        profile = "StrategyLab." + uuid.uuid4().hex
+        line = json.dumps([profile, str(root)]).encode() + b"\n"
+
+        def attempt():
+            with model._workspace() as pair:
+                self.assertEqual(pair, (root, profile))
+                return "accepted"
+
+        def receive(pipe, size):
+            op, _ = win.ReadFile(pipe, size, overlapped=True)
+            self.assertEqual(win.WaitForSingleObject(op.event, 2000), win.WAIT_OBJECT_0)
+            self.assertEqual(op.GetOverlappedResult(False), (size, 0))
+            return op.getbuffer()
+
+        def send(pipe, data):
+            op, _ = win.WriteFile(pipe, data, overlapped=True)
+            self.assertEqual(win.WaitForSingleObject(op.event, 2000), win.WAIT_OBJECT_0)
+            self.assertEqual(op.GetOverlappedResult(False), (len(data), 0))
+
+        for mode in ("silent", "partial", "ack", "ok"):
+            name = "StrategyLab.Model." + uuid.uuid4().hex
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STRATEGYLAB_MODEL_PIPE": name}), \
+                    patch.object(model, "OFFER_SECONDS", .5), patch.object(model, "ACK_SECONDS", .5), \
+                    ThreadPoolExecutor(max_workers=1) as pool:
+                flags = win.PIPE_ACCESS_DUPLEX | win.FILE_FLAG_OVERLAPPED | win.FILE_FLAG_FIRST_PIPE_INSTANCE
+                # Byte mode, PIPE_REJECT_REMOTE_CLIENTS. No real profile or service.
+                pipe = win.CreateNamedPipe("\\\\.\\pipe\\" + name, flags, 8, 1, 4096, 4096, 0, 0)
+                try:
+                    connected = win.ConnectNamedPipe(pipe, overlapped=True)
+                    future = pool.submit(attempt)
+                    self.assertEqual(win.WaitForSingleObject(connected.event, 2000), win.WAIT_OBJECT_0)
+                    self.assertEqual(connected.GetOverlappedResult(False), (0, 0))
+                    self.assertEqual(receive(pipe, 1), b"\x01")
+                    if mode != "silent":
+                        send(pipe, line[:5])
+                    if mode in ("ack", "ok"):
+                        send(pipe, line[5:])
+                        self.assertEqual(receive(pipe, 1), b"\x02")
+                    if mode == "ok":
+                        send(pipe, b"\x01")
+                        self.assertEqual(future.result(timeout=2), "accepted")
+                    else:
+                        phase = "AUDIT_MODEL_ACK" if mode == "ack" else "AUDIT_MODEL_OFFER"
+                        with self.assertRaisesRegex(TimeoutError, phase):
+                            future.result(timeout=2)
+                        self.assertTrue(future.done())
+                finally:
+                    win.CloseHandle(pipe)
+        # A missing ACK rejects the result. It says nothing about host cleanup.
+        self.assertTrue(root.is_dir())
+
     def test_isolated_model_inside_the_windows_worker_budget(self):
         # Exercise the actual environment allowlist and Windows job without a queue or DB.
         host = SRC.parent / "checks" / "WorkerBudgetProbe"
