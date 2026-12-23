@@ -16,7 +16,7 @@ from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
 from indicators import COMBOS  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
-from vision import STOP, SYMBOLS, DataError, sha  # noqa: E402
+from vision import DAY, STOP, SYMBOLS, DataError, sha  # noqa: E402
 
 DLL = ROOT / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
 JOB_FIELDS = {"id", "spec", "dataset", "state", "progress", "attempts", "created_at",
@@ -57,13 +57,30 @@ def check_critic(row, days):
             and all(isinstance(reason, str) and reason.strip() for reason in reasons)
             and type(row.get("cycles")) is int and row["cycles"] >= 0,
             "REGISTRY_CRITIC")
-    # When the optional critic cannot load, review() has only a verdict and reasons.
-    if "nDays" not in critic and "nCycles" not in critic:
-        require(row["status"] == "INSUFFICIENT", "REGISTRY_CRITIC")
-    else:
-        require(type(critic.get("nDays")) is int and critic["nDays"] == days
-                and type(critic.get("nCycles")) is int and critic["nCycles"] == row["cycles"],
-                "REGISTRY_CRITIC")
+    # Newer workers attach this note after review(), including in fallback
+    # mode. Validate it separately from the critic's own measurements.
+    if "leakage" in critic:
+        critic = dict(critic)
+        note = critic.pop("leakage")
+        require(isinstance(note, dict)
+                and set(note) == {"trainingThrough", "diagnosticDays", "signalCheck",
+                                  "independentPeriod", "warning"}
+                and note["trainingThrough"] == str(TEST - DAY)
+                and type(note["diagnosticDays"]) is int and note["diagnosticDays"] == days
+                and note["signalCheck"] == "prefix-replay" and note["independentPeriod"] is False
+                and isinstance(note["warning"], str) and note["warning"].strip(), "REGISTRY_CRITIC")
+    # review() has exactly one short form. A partial set of measurements
+    # must never turn a truncated full critique into a valid fallback.
+    if critic == {"verdict": "INSUFFICIENT", "reasons": ["Модуль критика недоступен."]}:
+        return
+    require(set(critic) == {"verdict", "reasons", "nDays", "nCycles", "lowerBps",
+                            "quietBps", "volatileBps"}
+            and type(critic["nDays"]) is int and critic["nDays"] == days
+            and type(critic["nCycles"]) is int and critic["nCycles"] == row["cycles"]
+            and finite_number(critic["lowerBps"]), "REGISTRY_CRITIC")
+    quiet, volatile = critic["quietBps"], critic["volatileBps"]
+    require((quiet is None and volatile is None)
+            or (finite_number(quiet) and finite_number(volatile)), "REGISTRY_CRITIC")
 
 
 def check_totals(totals, group, size):
@@ -115,6 +132,7 @@ def check_groups(spec, study, rows, days):
     require(type(days) is int and days == (STOP - TEST).days, "REGISTRY_CRITIC")
     for row in rows:
         check_critic(row, days)
+    require(len({"leakage" in row["critic"] for row in rows}) == 1, "REGISTRY_CRITIC")
     for arm, size in expected.items():
         check_totals(arms[arm], groups[arm], size)
 
@@ -140,6 +158,8 @@ def check_rows(spec, summary, rows):
             else:
                 require(row.get("status") == "NEIGHBOR", "REGISTRY_GRID")
     if night:
+        require(summary.get("first") == str(TEST) and summary.get("last") == str(STOP - DAY),
+                "REGISTRY_CRITIC")
         check_groups(spec, summary.get("research"), rows, summary.get("days"))
     else:
         require(not expected, "REGISTRY_GRID")

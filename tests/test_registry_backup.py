@@ -223,9 +223,21 @@ class RegistryBackup(unittest.TestCase):
             (row, dict(reasons=["other"])), (critic, dict(reasons=[])),
             (critic, dict(nDays=True)), (critic, dict(nDays=365)), (summary, dict(days=366.0)),
             (critic, dict(nCycles=row["cycles"] + 1)), (row, dict(cycles=float(row["cycles"]))),
+            (summary, dict(first="2020-01-02")), (summary, dict(last="2020-12-30")),
+            (summary, dict(first="2020-01-02", last="2021-01-01")),
+            (critic, dict(lowerBps=False)), (critic, dict(quietBps=None, volatileBps=1.0)),
+            (critic, dict(quietBps=0.0, volatileBps=None)), (critic, dict(quietBps="0.1")),
+            (critic, dict(unknown=0)),
         ):
             with self.subTest(change=change), patch.dict(item, change):
                 self.check_rehashed(summary, "REGISTRY_CRITIC")
+        for field in ("nDays", "nCycles", "lowerBps", "quietBps", "volatileBps"):
+            with self.subTest(missing=field), patch.dict(critic):
+                del critic[field]
+                self.check_rehashed(summary, "REGISTRY_CRITIC")
+        with patch.dict(critic, quietBps=None, volatileBps=None):
+            backup.check_rows(spec, summary, rows)
+        self.check_note_versions(summary)
         for invalid in ([], ["  "], [1], "reasons"):
             with patch.dict(row, reasons=invalid), patch.dict(critic, reasons=invalid):
                 self.check_rehashed(summary, "REGISTRY_CRITIC")
@@ -267,6 +279,32 @@ class RegistryBackup(unittest.TestCase):
                             for r in summary["rows"]))
         result = dict(self.result, digest=digest, variants=3, fingerprint=summary["fingerprint"])
         self.assertEqual(backup.report(self.root, result), (self.version, spec))
+        self.report = folder
+        self.result["fingerprint"] = self.job["fingerprint"] = summary["fingerprint"]
+        row = summary["rows"][0]
+        self.check_note_versions(summary)
+        critic = row["critic"]
+        for change in (dict(lowerBps=1, quietBps=2, volatileBps=3),
+                       dict(nDays=366, nCycles=row["cycles"]), dict(nDays=366),
+                       dict(quietBps=None), dict(unexpected=False)):
+            with self.subTest(change=change), patch.dict(critic, change):
+                self.check_rehashed(summary, "REGISTRY_CRITIC")
+        with patch.dict(row, reasons=["other"]), patch.dict(critic, reasons=["other"]):
+            self.check_rehashed(summary, "REGISTRY_CRITIC")
+
+    def check_note_versions(self, summary):
+        note = dict(trainingThrough="2019-12-31", diagnosticDays=366,
+                    signalCheck="prefix-replay", independentPeriod=False, warning="repeated")
+        rows = summary["rows"]
+        plain = [dict(r, critic={k: v for k, v in r["critic"].items() if k != "leakage"}) for r in rows]
+        current = [dict(r, critic=dict(r["critic"], leakage=note)) for r in plain]
+        for batch in (plain, current):
+            backup.check_rows(summary["spec"], summary, batch)
+        self.check_rehashed(dict(summary, rows=[plain[0], *current[1:]]), "REGISTRY_CRITIC")
+        for change in (dict(trainingThrough="2020-01-01"), dict(diagnosticDays=366.0),
+                       dict(independentPeriod=True), dict(warning=" "), dict(nCycles=1)):
+            with patch.dict(note, change):
+                self.check_rehashed(dict(summary, rows=current), "REGISTRY_CRITIC")
 
     def test_bad_snapshot_or_variant_blocks_before_db(self):
         target = self.root / "damaged.registry.local.json"
