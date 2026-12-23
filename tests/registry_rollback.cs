@@ -75,6 +75,9 @@ if (stage is "snapshot" or "collision")
         if (cause == "lost" && (pool.Lease != Probe.Successor || pool.Failures != 0))
             throw new Exception("Stale failure affected the new attempt");
     }
+    if (cause == "count-conflict" &&
+        (pool.Rollbacks != 1 || pool.Updates != 1 || pool.Commits != 0 || pool.Active))
+        throw new Exception("Conflicting variant count did not roll back");
     writer?.Dispose();
     CheckReleased();
     Console.WriteLine($"{pool.State} {pool.Error ?? "-"} {pool.Inserts} {pool.Results}");
@@ -274,6 +277,7 @@ namespace Npgsql
     {
         public NpgsqlConnection Connection => connection;
         public string? Fingerprint, Digest;
+        public int Variants;
         public bool Finished;
         public async Task CommitAsync(CancellationToken token = default)
         {
@@ -336,6 +340,7 @@ namespace Npgsql
             try
             {
                 await Write(pool, transaction, token);
+                if (transaction.Finished && Probe.Cause == "count-conflict") return 0;
                 pool.Writes++;
                 return 1;
             }
@@ -350,11 +355,14 @@ namespace Npgsql
                 await pool.Pause("insert", token);
                 tx.Fingerprint = (string)Parameters[0];
                 tx.Digest = (string)Parameters[1];
+                tx.Variants = (int)Parameters[2];
                 return;
             }
             pool.CheckLease(Parameters);
             if (!sql.StartsWith("update search_job set state='completed'") ||
-                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]))
+                !sql.Contains("fingerprint=$3 and digest=$4 and variants=$5") ||
+                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]) ||
+                !Equals(tx.Variants, Parameters[4]))
                 throw new Exception("Unexpected result");
             pool.Updates++;
             await pool.Pause("update", token);

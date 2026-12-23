@@ -173,9 +173,9 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         await using var finish = new NpgsqlCommand("""
             update search_job set state='completed',fingerprint=$3,progress=100,updated_at=now(),lease=null
             where id=$1 and lease=$2 and state='running'
-            and exists(select 1 from search_result where fingerprint=$3 and digest=$4)
+            and exists(select 1 from search_result where fingerprint=$3 and digest=$4 and variants=$5)
             """, db, tx);
-        foreach (var value in new object[] { job.Id, job.Lease, fingerprint, digest })
+        foreach (var value in new object[] { job.Id, job.Lease, fingerprint, digest, count })
             finish.Parameters.AddWithValue(value);
         if (await finish.ExecuteNonQueryAsync(cancellation) != 1) throw new InvalidDataException();
         // After COMMIT is sent, cancellation cannot establish whether the write took effect.
