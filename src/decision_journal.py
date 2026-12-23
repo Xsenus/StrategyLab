@@ -5,13 +5,26 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dataset import require_id, verified
 from lean_replay import rules_for
 from review_packet import candidates
-from search import FIXED, PLAN_SHA, protocol
+from search import FIXED, PLAN_SHA, grid, protocol
 from vision import DAY, STOP, SYMBOLS, VALIDATION_END, DataError, encode, sha, utc_now
+
+
+PINS = {"packet", "dataset", "search", "comparison", "lean"}
+
+
+def fixed_fields(plan):
+    return dict(schema=1, protocol=PLAN_SHA, authority="automatic:" + plan["id"],
+                independent_review=None, decision="NO_CANDIDATE",
+                validation=[plan["first_test"], str(VALIDATION_END - DAY)],
+                holdout=["2024-01-01", "2025-12-31"], holdout_read_by_this_decision=False,
+                disclosure_authorized=False,
+                next_steps=["NEW_PREREGISTRATION", "INDEPENDENT_REVIEW", "OWNER_BEFORE_DISCLOSURE"])
 
 
 def refusal(root, packet_id, scope):
@@ -22,7 +35,8 @@ def refusal(root, packet_id, scope):
     path = root / "reports" / "review" / PLAN_SHA / "packet.json"
     packet = json.loads(verified(path, require_id(packet_id)))
     if (plan["holdout_enabled"] is not False or packet["protocol"] != PLAN_SHA
-            or packet["schema"] != 1 or packet["status"] != "NO_CANDIDATE"
+            or type(packet.get("schema")) is not int or packet["schema"] != 1
+            or packet["status"] != "NO_CANDIDATE"
             or packet["selected"] is not None or packet["eligible"] != []
             or packet["independent_review"] is not None
             or packet["disclosure_authorized"] is not False
@@ -45,6 +59,7 @@ def refusal(root, packet_id, scope):
                 for symbol in SYMBOLS for rule in rules_for(symbol, True)]
     if (check["status"] != "MATCH" or check["mode"] != "validation"
             or check["dataset"] != version or check["replay"] != replay
+            or any(type(check[k]) is not int for k in ("differences", "scenarios", "bars"))
             or check["differences"] != 0 or check["scenarios"] != len(expected)
             or check["bars"] != days * len(expected) or check["cases"] != expected):
         raise DataError("DECISION_COMPARISON")
@@ -54,14 +69,8 @@ def refusal(root, packet_id, scope):
             r["status"] not in ("INSUFFICIENT", "REJECTED") or not r["reasons"]
             for r in rejected):
         raise DataError("DECISION_REASONS")
-    return dict(schema=1, scope=scope, protocol=PLAN_SHA, packet=packet_id, dataset=version,
-                search=search_id, comparison=comparison, lean=replay,
-                authority="automatic:" + plan["id"], independent_review=None,
-                decision="NO_CANDIDATE", rejected=rejected,
-                validation=[summary["first"], summary["last"]],
-                holdout=["2024-01-01", "2025-12-31"], holdout_read_by_this_decision=False,
-                disclosure_authorized=False,
-                next_steps=["NEW_PREREGISTRATION", "INDEPENDENT_REVIEW", "OWNER_BEFORE_DISCLOSURE"])
+    return dict(**fixed_fields(plan), scope=scope, packet=packet_id, dataset=version,
+                search=search_id, comparison=comparison, lean=replay, rejected=rejected)
 
 
 def path_for(root):
@@ -70,13 +79,35 @@ def path_for(root):
 
 def unpack(row):
     protocol_id, body, digest = row
-    if sha(body) != require_id(digest):
-        raise DataError("DECISION_CORRUPT")
-    entry = json.loads(body)
-    if (entry["protocol"] != require_id(protocol_id) or entry["decision"] != "NO_CANDIDATE"
-            or entry["disclosure_authorized"] is not False
-            or entry["holdout_read_by_this_decision"] is not False):
-        raise DataError("DECISION_CORRUPT")
+    try:
+        if protocol_id != PLAN_SHA or not isinstance(body, bytes) or sha(body) != digest:
+            raise ValueError()
+        entry = json.loads(body)
+        const = fixed_fields(protocol())
+        fields = const.keys() | PINS | {"scope", "rejected", "recorded_utc"}
+        # Compare canonical bytes so true, 1 and 1.0 cannot substitute for each other.
+        if (entry.keys() != fields or encode(entry) != body
+                or encode({k: entry[k] for k in const}) != encode(const)
+                or entry["scope"] not in ("demo", "research")):
+            raise ValueError()
+        for key in PINS:
+            require_id(entry[key])
+        timestamp = datetime.fromisoformat(entry["recorded_utc"])
+        if (timestamp.tzinfo is None or
+                timestamp.astimezone(UTC).isoformat(timespec="seconds") != entry["recorded_utc"]):
+            raise ValueError()
+        remaining = {f"{s[:3]}-{f}-{n}" for s, f, n, core in grid(FIXED) if core}
+        for item in entry["rejected"]:
+            if (item.keys() != {"id", "status", "reasons"}
+                    or item["status"] not in ("INSUFFICIENT", "REJECTED")
+                    or not isinstance(item["reasons"], list) or not item["reasons"]
+                    or not all(isinstance(v, str) and v.strip() for v in item["reasons"])):
+                raise ValueError()
+            remaining.remove(item["id"])
+        if remaining:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+        raise DataError("DECISION_CORRUPT") from error
     return dict(entry, receipt=digest)
 
 
