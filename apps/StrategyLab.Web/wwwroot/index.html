@@ -46,12 +46,23 @@
             hidden
           >
             Скачать CSV</button
-          ><button class="primary" data-icon="plus" id="start">
+          ><button class="primary" data-icon="plus" id="start" disabled>
             Новый поиск
           </button>
         </div>
       </div>
-      <div id="test" class="notice" hidden>Тестовая база</div>
+      <section id="queue" class="box line" aria-label="Управление очередью">
+        <div>
+          <div class="queueTitle">
+            <strong id="queueStatus" role="status">Проверяем очередь…</strong>
+            <span id="test" hidden>Тестовая база</span>
+          </div>
+          <p id="queueHint" class="muted">Получаем состояние новых заданий.</p>
+          <code id="queueResume" translate="no" hidden>.\Start-Lab.ps1 -Queue Resume <span id="testFlag" hidden>-TestDatabase</span></code>
+          <p id="queueError" role="alert"></p>
+        </div>
+        <button id="queueStop" aria-describedby="queueHint queueError">Остановить очередь</button>
+      </section>
       <div id="error" class="notice" role="alert" hidden></div>
       <div role="status" id="notice" hidden></div>
       <div id="active" hidden></div>
