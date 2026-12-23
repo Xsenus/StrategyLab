@@ -143,6 +143,26 @@ class CalendarTests(unittest.TestCase):
         self.add(0, -TICK, "running", created="2020-02-15T02:00:00+07:00")
         self.assertEqual(self.review()["timelyCompleteDays"], 1)
 
+    def test_registry_updates_cannot_follow_a_terminal_result(self):
+        self.add(0)
+        # A stale snapshot can be observed later. Compare registry times,
+        # allowing a different UTC offset and an unchanged attempt counter.
+        self.add(0, TICK, "running", updated="2020-02-15T02:59:00+07:00")
+        self.assertEqual(self.review()["timelyCompleteDays"], 1)
+        for attempts, stamp in [(1, "20:00:00.000001"), (2, "19:59:00"), (2, "20:00:00")]:
+            self.add(0, -TICK, "queued", attempts=attempts, updated=f"2020-02-14T{stamp}Z")
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                self.review()
+            self.entries.pop()
+
+    def test_restart_counts_are_monotone_even_without_a_terminal_result(self):
+        self.add(0, TICK, "running", attempts=2, progress=1, updated="2020-02-14T19:58:00Z")
+        self.add(0, status="running", attempts=1, progress=70, updated="2020-02-14T19:57:00Z")
+        self.assertEqual(self.review()["calendar"][0]["status"], "INCOMPLETE")
+        self.add(0, -TICK, "running", attempts=1, updated="2020-02-14T19:59:00Z")
+        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+            self.review()
+
     def test_non_demo_scope_still_requires_operator_review(self):
         self.book["scope"] = "observation"
         for i in range(29):
