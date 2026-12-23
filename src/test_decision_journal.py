@@ -78,6 +78,36 @@ class DecisionJournal(unittest.TestCase):
             journal.record(self.root, self.publish(), "demo")
         self.assertEqual(journal.history(self.root), [])
 
+    def test_packet_schema_must_be_an_exact_integer(self):
+        for value in (True, 1.0, "1", 999, None):
+            with self.subTest(value=value), patch.dict(self.packet, schema=value):
+                with self.assertRaisesRegex(DataError, "DECISION_BLOCKED"):
+                    journal.record(self.root, self.publish(), "demo")
+        self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_rehashed_but_incomplete_journal_entries_are_not_decisions(self):
+        packet = self.publish()
+        entry = journal.record(self.root, packet, "demo")
+        del entry["receipt"]
+        rejected = entry["rejected"]
+        invalid = [{k: v for k, v in entry.items() if k != missing} for missing in entry]
+        for update in (dict(schema=True), dict(schema=1.0), dict(schema=999), dict(extra=1),
+                       dict(dataset="bad"), dict(lean=""), dict(recorded_utc="2026-03-01"),
+                       dict(recorded_utc="2026-03-01T10:00:00+07:00"), dict(scope="unapproved"),
+                       dict(disclosure_authorized=0), dict(holdout_read_by_this_decision=0),
+                       dict(rejected=rejected[:1] * 12), dict(rejected=rejected[1:]),
+                       dict(rejected=[dict(rejected[0], reasons=[" "])] + rejected[1:]),
+                       dict(rejected=[dict(rejected[0], status="REVIEW")] + rejected[1:])):
+            invalid.append({**entry, **update})
+        for index, value in enumerate(invalid):
+            body = encode(value)
+            with closing(sqlite3.connect(journal.path_for(self.root))) as db, db:
+                db.execute("UPDATE refusal SET body=?,digest=?", (body, sha(body)))
+            with self.subTest(index=index), self.assertRaisesRegex(DataError, "DECISION_CORRUPT"):
+                journal.history(self.root)
+        with self.assertRaisesRegex(DataError, "DECISION_CORRUPT"):
+            journal.record(self.root, packet, "demo")
+
     def test_damaged_journal_is_not_overwritten(self):
         packet = self.publish()
         journal.record(self.root, packet, "demo")
