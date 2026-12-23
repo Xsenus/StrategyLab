@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from loopback_probe import queue_loopback
 from test_history import dataset, response, vision
 import search
 
@@ -76,6 +77,11 @@ class QueuedGrid(unittest.TestCase):
         self.assertEqual({p.name for p in actual.iterdir()}, {p.name for p in expected.iterdir()})
         for item in expected.iterdir():
             self.assertEqual((actual / item.name).read_bytes(), item.read_bytes(), item.name)
+
+    def test_grid_loopback(self):
+        with queue_loopback(self):
+            self.compare(EXPLORE)
+            self.compare(search.FIXED)
 
     def test_exact_pinned_inputs_and_no_access_to_host_reports_or_settings(self):
         self.output.mkdir()

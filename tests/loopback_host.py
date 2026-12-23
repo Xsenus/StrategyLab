@@ -1,9 +1,11 @@
-"""Trusted probe copied as search.py into a temporary Windows worker."""
+"""Profile checks for the temporary Windows model and queue workers."""
 
 import ctypes as c
 from ctypes import wintypes as w
 import json
 import os
+from pathlib import Path
+import shutil
 
 import model_windows as model
 
@@ -37,6 +39,36 @@ def exempt(sid):
         free(heap, 0, entries)
 
 
+def check_profile(sid, profiles):
+    name = w.LPWSTR()
+    model.check(model.sid_text(sid, c.byref(name)))
+    try:
+        if name.value in profiles:
+            raise ValueError("Reused profile")
+        profiles.add(name.value)
+    finally:
+        model.free(name)
+    return exempt(sid)
+
+
+def observe_queue(log):
+    from loopback_probe import QueueFeed
+
+    original = model.launch
+    profiles = set()
+
+    def observe(folder, sid, source, *, feed, **kwargs):
+        shutil.copyfile(Path(__file__).with_name("loopback_model.py"), folder / "loopback_model.py")
+        flag = check_profile(sid, profiles)
+        probe = QueueFeed(feed)
+        result = original(folder, sid, source, feed=probe, **kwargs)
+        with open(log, "a", encoding="ascii") as output:
+            print(json.dumps([flag, probe.observation()]), file=output)
+        return result
+
+    model.launch = observe
+
+
 if __name__ == "__main__":
     if not os.environ.get("STRATEGYLAB_MODEL_PIPE"):
         raise ValueError("Missing .NET model host")
@@ -45,15 +77,7 @@ if __name__ == "__main__":
     profiles = set()
 
     def observe(folder, sid, source):
-        name = w.LPWSTR()
-        model.check(model.sid_text(sid, c.byref(name)))
-        try:
-            if name.value in profiles:
-                raise ValueError("Reused profile")
-            profiles.add(name.value)
-        finally:
-            model.free(name)
-        checks.append(exempt(sid))
+        checks.append(check_profile(sid, profiles))
         return original(folder, sid, source)
 
     model.launch = observe
