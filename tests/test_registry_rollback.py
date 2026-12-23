@@ -136,7 +136,33 @@ class RegistryRollback(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
         if stage not in ("lease", "exit"):
-            self.assertEqual(started.exists(), not expected.startswith("failed "))
+            self.assertEqual(started.exists(), cause == "response" or not expected.startswith("failed "))
+
+    def test_worker_must_send_one_final_digest_and_no_other_output(self):
+        # The synthetic worker writes valid artifacts and, on Windows, releases
+        # its profile before sending these responses through the real OS pipe.
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        cases = (
+            ('print("0"*64)\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest)\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest)\nprint(12)', "failed AUDIT_FAILED 0 0"),
+            ('print("not-a-progress-record")\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest, end="")', "failed AUDIT_FAILED 0 0"),
+            ('print(95)', "failed AUDIT_FAILED 0 0"),
+            ('print("x"*66, end="", flush=True)\nimport time\ntime.sleep(60)', "failed AUDIT_FAILED 0 0"),
+            ('print("x"*1000000, file=sys.stderr)\nprint("DISK_LIMIT", file=sys.stderr)\nsys.exit(3)',
+             "failed DISK_LIMIT 0 0"),
+            ('print(3)\nprint(3)\nprint(95)\nprint(digest)', "completed - 1 1"),
+        )
+        self.assertEqual(original.count(b"print(digest)"), 1)
+        try:
+            for lines, expected in cases:
+                with self.subTest(lines=lines):
+                    target.write_bytes(original.replace(b"print(digest)", lines.encode("ascii")))
+                    self.check_attempt("snapshot", "response", expected)
+        finally:
+            target.write_bytes(original)
 
     def test_long_snapshot_renews_until_ready(self):
         self.check_attempt("lease", "renew", "completed True True")
