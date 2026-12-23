@@ -4,4 +4,7 @@
     <Project Path="apps/StrategyLab.Lean/StrategyLab.Lean.csproj" />
     <Project Path="apps/StrategyLab.Web/StrategyLab.Web.csproj" />
   </Folder>
+  <Folder Name="/checks/">
+    <Project Path="checks/MethodsAudit/MethodsAudit.csproj" />
+  </Folder>
 </Solution>
