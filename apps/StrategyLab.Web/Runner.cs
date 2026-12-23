@@ -47,6 +47,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             };
             start.Environment.Remove("STRATEGYLAB_PASSWORD");
             start.Environment["OPENBLAS_NUM_THREADS"] = "1";
+            using var budget = WorkerBudget.Prepare(start);
             using var worker = Process.Start(start) ?? throw new IOException();
             var errors = worker.StandardError.ReadToEndAsync(token);
             try
@@ -65,7 +66,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 {
                     await Task.WhenAny(line, Task.Delay(500, token));
                     token.ThrowIfCancellationRequested();
-                    if (!worker.HasExited && worker.WorkingSet64 > 4L * 1024 * 1024 * 1024)
+                    if (WorkerBudget.Exceeded(budget, worker))
                     {
                         await db.Fail(job, "MEMORY_LIMIT");
                         return;
@@ -82,6 +83,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 }
                 await worker.WaitForExitAsync(token);
                 var stderr = await errors;
+                if (budget?.Failure(worker.ExitCode) is { } limit)
+                {
+                    await db.Fail(job, limit);
+                    return;
+                }
                 if (worker.ExitCode != 0 || digest == null)
                 {
                     await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr));
@@ -115,6 +121,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            log.LogWarning("Worker unavailable ({Code})", e.NativeErrorCode);
+            await db.Fail(job, "WORKER_UNAVAILABLE");
+        }
         catch (Exception e)
         {
             log.LogWarning("Search stopped ({Kind})", e.GetType().Name);
