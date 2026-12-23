@@ -54,9 +54,16 @@ def report(root, result):
     return summary["dataset"], summary["spec"]
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "REGISTRY_SCHEMA")
+    return fields
+
+
 def verify(root, data):
-    archive = json.loads(data)
-    require(set(archive) == {"schema", "jobs", "results"} and archive["schema"] == 1
+    archive = json.loads(data, object_pairs_hook=unique_fields)
+    require(isinstance(archive, dict) and set(archive) == {"schema", "jobs", "results"}
+            and type(archive["schema"]) is int and archive["schema"] == 1
             and isinstance(archive["jobs"], list) and isinstance(archive["results"], list)
             and archive["jobs"] and archive["results"], "REGISTRY_SCHEMA")
     seen, versions, linked, results = set(), set(), set(), {}
