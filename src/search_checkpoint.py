@@ -10,6 +10,70 @@ from search_storage import publication_lock, save_block
 from vision import DAY, START, DataError, sha
 
 BLOCK = 8
+ROW_FIELDS = frozenset(
+    "id symbol family period core edge net dd hold holdDD cycles fills turnover sharpe "
+    "windows wins hash stress late status reasons spark".split()
+)
+DETAIL_FIELDS = frozenset("id metrics curve hold trades prices stress late".split())
+METRIC_FIELDS = frozenset(
+    "gross_pct net_pct liquidated_pct max_dd_pct longest_underwater_days cagr_pct "
+    "volatility_pct sharpe fills cycles turnover invested_pct".split()
+)
+TRADE_FIELDS = frozenset("day signal close action fee cash quantity equity".split())
+
+
+def compact(value):
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+
+
+def number(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
+def valid_metrics(metrics):
+    if type(metrics) is not dict or metrics.keys() != METRIC_FIELDS:
+        return False
+    for field, value in metrics.items():
+        if field in ("cycles", "fills", "longest_underwater_days"):
+            if type(value) is not int or value < 0:
+                return False
+        elif value is None and field in ("liquidated_pct", "cagr_pct", "sharpe"):
+            continue
+        elif not number(value):
+            return False
+    return True
+
+
+def validate_record(record, choice, days):
+    """Only unclassified grid rows are eligible for restart, even in validation mode."""
+    if type(record) is not list or len(record) != 3:
+        raise ValueError()
+    row, body, delta = record
+    symbol, family, period, core = choice
+    key = f"{symbol[:3]}-{family}-{period}"
+    if (type(row) is not dict or row.keys() != ROW_FIELDS
+            or row["id"] != key or row["symbol"] != symbol or row["family"] != family
+            or type(row["period"]) is not int or row["period"] != period or row["core"] is not core
+            or row["status"] != "EXPLORE" or row["reasons"] != []
+            or not all(number(row[k]) for k in ("stress", "late"))
+            or not (row["sharpe"] is None or number(row["sharpe"]))
+            or type(delta) is not list or len(delta) != days or not all(map(number, delta))):
+        raise ValueError()
+    raw = body.encode()
+    detail = json.loads(raw)
+    if (sha(raw) != row["hash"] or type(detail) is not dict or detail.keys() != DETAIL_FIELDS
+            or compact(detail) != raw or detail["id"] != key
+            or not all(valid_metrics(detail[k]) for k in ("metrics", "stress", "late"))
+            or row["sharpe"] != detail["metrics"]["sharpe"]
+            or type(detail["trades"]) is not list
+            or any(type(t) is not dict or t.keys() != TRADE_FIELDS for t in detail["trades"])):
+        raise ValueError()
 
 
 def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(), code="CHECKPOINT_INVALID"):
@@ -124,7 +188,8 @@ def _account(row, detail, begin, days, bars, delta, windows):
 
 
 class Checkpoints:
-    def __init__(self, base, fingerprint, choices, days):
+    def __init__(self, base, fingerprint, choices, days, *, record_error="CHECKPOINT_INVALID"):
+        self.record_error = record_error
         self.base = base
         self.fingerprint = fingerprint
         self.choices = choices
@@ -135,27 +200,31 @@ class Checkpoints:
     def path(self, offset):
         return self.base / f".resume-{self.fingerprint}-{offset:03d}.json"
 
+    def check_record(self, index, record):
+        try:
+            if type(index) is not int or not 0 <= index < len(self.choices):
+                raise ValueError()
+            validate_record(record, self.choices[index], self.days)
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+            raise DataError(self.record_error) from error
+
     def decode(self, raw, start):
         try:
             checksum, data = raw.split(b"\n", 1)
             if checksum != sha(data).encode("ascii"):
                 raise ValueError()
-            fingerprint, offset, records = json.loads(data)
+            fields = json.loads(data)
+            fingerprint, offset, records = fields
             grid = self.choices[start:start + BLOCK]
-            if (fingerprint, offset, len(records)) != (self.fingerprint, start, len(grid)):
+            if (type(fields) is not list or compact(fields) != data or fingerprint != self.fingerprint
+                    or type(offset) is not int or offset != start or type(records) is not list
+                    or not grid or len(records) != len(grid)):
                 raise ValueError()
-            for (row, body, delta), (symbol, family, period, core) in zip(records, grid):
-                key = f"{symbol[:3]}-{family}-{period}"
-                if (row["id"], row["symbol"], row["family"], row["period"], row["core"]) != (
-                    key, symbol, family, period, core
-                ):
-                    raise ValueError()
-                if (sha(body.encode()) != row["hash"] or json.loads(body)["id"] != key
-                        or len(delta) != self.days or not all(isfinite(x) for x in delta)):
-                    raise ValueError()
-            return records
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+        except (ValueError, TypeError, ArithmeticError, RecursionError) as error:
             raise DataError("CHECKPOINT_INVALID") from error
+        for index, record in enumerate(records, start):
+            self.check_record(index, record)
+        return records
 
     def load(self):
         found = {}
@@ -180,8 +249,7 @@ class Checkpoints:
         if len(self.pending) < BLOCK and index + 1 < len(self.choices):
             return
         start = index + 1 - len(self.pending)
-        data = json.dumps([self.fingerprint, start, self.pending], ensure_ascii=False,
-                          separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+        data = compact([self.fingerprint, start, self.pending])
         raw = sha(data).encode("ascii") + b"\n" + data
         self.pending.clear()
         self.store(start, raw)

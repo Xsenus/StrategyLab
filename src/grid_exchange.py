@@ -53,6 +53,8 @@ class Sender(Checkpoints):
         self.saved = {int(i): record for i, record in saved.items()}
 
     def load(self):
+        for index, record in self.saved.items():
+            self.check_record(index, record)
         return self.saved
 
     def store(self, start, raw):
@@ -109,7 +111,7 @@ class Receiver:
         self.choices = grid(spec)
         self.begin, self.end = interval(spec)
         self.cache = Checkpoints(root / "search", calculation_key(spec, version),
-                                 self.choices, (self.end - self.begin).days)
+                                 self.choices, (self.end - self.begin).days, record_error="AUDIT_GRID_REPLY")
         self.records = self.cache.load()
         for index, record in self.records.items():
             self.check_record(index, record)
@@ -151,22 +153,13 @@ class Receiver:
 
     def check_record(self, index, record):
         row, text, delta = record
-        symbol, family, period, core = self.choices[index]
-        key = f"{symbol[:3]}-{family}-{period}"
+        symbol = self.choices[index][0]
         detail = json.loads(text)
-        require(compact(detail) == text.encode() and detail["id"] == key)
-        require(row["id"] == key and row["core"] is core and row["symbol"] == symbol
-                and row["family"] == family and row["period"] == period
-                and row["hash"] == sha(text.encode()) and row["status"] == "EXPLORE"
-                and row["reasons"] == [] and "p" not in row)
         check_detail(detail, self.begin, self.cache.days)
         verify_account(row, detail, self.begin, self.cache.days, bars=self.series[symbol],
                        delta=delta, windows=folds() if self.validation else (), code="AUDIT_GRID_REPLY")
 
     def block(self, start, data):
-        require(sha(data[65:]).encode("ascii") + b"\n" == data[:65])
-        fields = json.loads(data[65:])
-        require(compact(fields) == data[65:] and type(fields[1]) is int)
         records = self.cache.decode(data, start)
         for i, record in enumerate(records, start):
             require(i not in self.records)

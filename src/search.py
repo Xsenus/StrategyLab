@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from dataset import ROOT, latest, read_dataset, sync
-from search_checkpoint import Checkpoints, verify_account
+from search_checkpoint import Checkpoints, compact, verify_account
 from search_storage import publish_report
 from history import default_root
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
@@ -196,16 +196,6 @@ def replay(prices, weights, tradable, first, fee):
     equity = np.array([r["equity"] for r in ledger])
     returns = equity / np.r_[INITIAL, equity[:-1]] - 1
     return metrics, ledger, equity, returns
-
-
-def compact(value):
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        allow_nan=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
 
 
 def calculation_key(spec, version, previous=(), extra_sources=()):
