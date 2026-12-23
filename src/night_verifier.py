@@ -11,7 +11,7 @@ import numpy as np
 from dataset import require_id
 from indicators import strategy
 from portfolio import INITIAL, simulate
-from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, review
+from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, queued_model, review
 from search import PLAN_SHA, compact
 from verify_research import verify
 from vision import DAY, START, STOP, SYMBOLS, DataError, sha
@@ -44,6 +44,11 @@ def check_before_publish(request, fingerprint, summary, details):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR")
            if k in os.environ}
     env["OPENBLAS_NUM_THREADS"] = "1"
+    if queued_model():
+        for key in ("STRATEGYLAB_WINDOWS_QUEUE", "STRATEGYLAB_MODEL_PIPE"):
+            if not os.environ.get(key):
+                raise DataError("AUDIT_MODEL_ISOLATION")
+            env[key] = os.environ[key]
     try:
         result = subprocess.run(
             [sys.executable, "-B", "-E", "-s", "-X", "utf8", str(Path(__file__).resolve())],
@@ -88,7 +93,7 @@ def causal_targets(bars, family, period):
     return full
 
 
-def reconstruct(idea, bars, proposal, seed):
+def reconstruct(idea, bars, proposal, seed, *, model_factory=None):
     prices = [float(b["close"]) for b in bars]
     tradable = [b["tradable"] == "true" for b in bars]
 
@@ -128,7 +133,7 @@ def reconstruct(idea, bars, proposal, seed):
         late=float((late[3] - hold[3]).mean() * 10000),
         spark=equity[np.linspace(0, len(ledger) - 1, 45, dtype=int)].round(2).tolist(),
     )
-    critic = review(row, difference * 10000, seed)
+    critic = review(row, difference * 10000, seed, model_factory=model_factory)
     critic["leakage"] = leakage_note()
     row.update(
         proposal=proposal, status=critic["verdict"], reasons=critic["reasons"], critic=critic,
@@ -136,10 +141,10 @@ def reconstruct(idea, bars, proposal, seed):
     return row, detail
 
 
-def rebuild(series, spec, previous, version):
+def rebuild(series, spec, previous, version, *, model_factory=None):
     history = {s: rows[:TRAIN_END] for s, rows in series.items()}
     jobs, book, study = plan_night(
-        history, spec, previous, calculate, lambda _: None, dataset=version,
+        history, spec, previous, calculate, lambda _: None, dataset=version, model_factory=model_factory,
     )
     if len(jobs) != len(book) or len(jobs) != BUDGET * (1 + int(study["model"])):
         raise DataError("AUDIT_COUNT")
@@ -147,7 +152,7 @@ def rebuild(series, spec, previous, version):
     for symbol, family, period, _ in jobs:
         idea = candidate(symbol, family, period)
         key = idea["id"]
-        row, raw = reconstruct(idea, series[symbol], book[key], study["seed"])
+        row, raw = reconstruct(idea, series[symbol], book[key], study["seed"], model_factory=model_factory)
         rows.append(row)
         details[key + ".json"] = raw
     study["arms"] = {}
