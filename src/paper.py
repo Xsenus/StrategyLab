@@ -65,6 +65,12 @@ def step(previous, bar, target, next_target):
     day = date.fromisoformat(bar["day_utc"])
     if previous is not None and previous["day"] != str(day - DAY):
         raise DataError("PAPER_GAP")
+    return account(previous, bar, target, next_target, mark=day == STOP - DAY)
+
+
+def account(previous, bar, target, next_target, *, mark=False):
+    """Apply one price to the last known balances. None means no valid prior decision."""
+    day = date.fromisoformat(bar["day_utc"])
     with localcontext() as ctx:
         ctx.prec = 34
         price = Decimal(bar["close"])
@@ -72,9 +78,9 @@ def step(previous, bar, target, next_target):
         units = Decimal(previous["quantity"]) if previous else Decimal(0)
         high = Decimal(previous["peak"]) if previous else cash
         action, fee = "NONE", Decimal(0)
-        if day == STOP - DAY:
+        if mark:
             action = "MARK"
-        elif target != int(units > 0):
+        elif target is not None and target != int(units > 0):
             if bar["tradable"] != "true":
                 action = "BLOCKED"
             elif target:
@@ -89,7 +95,7 @@ def step(previous, bar, target, next_target):
                 cash, units = notional - fee, Decimal(0)
         equity = cash + units * price
         peak = max(high, equity)
-        return dict(day=str(day), signal_day=str(day - DAY), target=target,
+        return dict(day=str(day), signal_day=str(day - DAY) if target is not None else None, target=target,
                     next_target=next_target, close=str(price), tradable=bar["tradable"] == "true",
                     action=action, cost=str(fee), cash=str(cash), quantity=str(units),
                     equity=str(equity), peak=str(peak), drawdown_pct=str(100 * (1 - equity / peak)))
