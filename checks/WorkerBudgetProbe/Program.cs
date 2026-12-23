@@ -9,7 +9,7 @@ await using var profiles = args.Length == 4 && args[3] is "model" or "stop-model
     ? ModelProfiles.Prepare(start) : null;
 using var budget = WorkerBudget.Prepare(start, bytes);
 using var worker = Process.Start(start) ?? throw new IOException();
-using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(profiles == null ? 60 : 300));
 try
 {
     var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);

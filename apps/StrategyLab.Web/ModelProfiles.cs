@@ -9,6 +9,9 @@ internal sealed class ModelProfiles : IAsyncDisposable
 {
     readonly CancellationTokenSource stop = new();
     readonly Task serving;
+    int released;
+
+    internal bool Confirmed(bool enabled) => Volatile.Read(ref released) == (enabled ? 14 : 0);
 
     internal static ModelProfiles? Prepare(ProcessStartInfo start)
     {
@@ -35,7 +38,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
         finally { stop.Dispose(); }
     }
 
-    static async Task Serve(NamedPipeServerStream pipe, CancellationToken token)
+    async Task Serve(NamedPipeServerStream pipe, CancellationToken token)
     {
         using (pipe)
         {
@@ -49,6 +52,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
                     if (await pipe.ReadAsync(signal, token) != 1 || signal[0] != 1) return;
                     if (!await Lend(pipe, signal, token)) return;
                     // Acknowledge only after both resources have been released.
+                    Interlocked.Increment(ref released);
                     await pipe.WriteAsync(new byte[] { 1 }, token);
                     if (await pipe.ReadAsync(signal, token) != 0) return;
                     pipe.Disconnect();
