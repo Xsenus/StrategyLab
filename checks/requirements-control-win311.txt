@@ -1,0 +1,7 @@
+# Offline synthetic control. CPython 3.11, Windows x64, binary wheels only.
+# Keep the versions of numpy and pandas aligned with requirements.txt.
+numpy==2.4.4 --hash=sha256:6bbe4eb67390b0a0265a2c25458f6b90a409d5d069f1041e6aff1e27e3d9a79e
+pandas==2.2.2 --hash=sha256:873d13d177501a28b2756375d59816c365e42ed8417b41665f346289adc68d24
+python-dateutil==4.0.0 --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
+pytz==2026.6 --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
+tzdata==2026.6 --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
