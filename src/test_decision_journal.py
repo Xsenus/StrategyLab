@@ -15,7 +15,7 @@ from test_review_packet import fixed_rows
 from vision import SYMBOLS, DataError, encode, sha
 
 
-class DecisionJournal(unittest.TestCase):
+class DecisionFixture:
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         plan = protocol()
@@ -53,6 +53,8 @@ class DecisionJournal(unittest.TestCase):
         (folder / "packet.json").write_bytes(body)
         return sha(body)
 
+
+class DecisionJournal(DecisionFixture, unittest.TestCase):
     def test_only_metadata_concurrent_idempotent_and_no_reclassification(self):
         self.assertEqual(journal.history(self.root), [])
         packet = self.publish()
