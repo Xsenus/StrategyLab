@@ -15,8 +15,15 @@ var stage = args[1];
 var cause = args[2];
 var spec = args[4] == "validation" ? new Spec("validation", "ALL", "all", 20, 120, 10)
     : new Spec("explore", "ETH", "momentum", 10, 10, 1);
-var job = new Work(Guid.NewGuid(), Guid.NewGuid(), JsonSerializer.Serialize(spec, JsonSerializerOptions.Web),
-                   args[3]);
+var payload = JsonSerializer.Serialize(spec, JsonSerializerOptions.Web);
+payload = cause switch
+{
+    "extra-field" => payload[..^1] + ",\"extra\":true}",
+    "numeric-string" => payload.Replace("\"step\":1", "\"step\":\"1\""),
+    "invalid-grid" => JsonSerializer.Serialize(spec with { Step = 0 }, JsonSerializerOptions.Web),
+    _ => payload
+};
+var job = new Work(Guid.NewGuid(), Guid.NewGuid(), payload, args[3]);
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
