@@ -78,6 +78,7 @@ async Task ProbeFreeze(string plan, bool reject)
     db.Job = null;
     await Call(route, 404, id, body, key);
     foreach (var invalid in new[] { job with { State = "running" }, job with { State = "cancelled" },
+        job with { Spec = JsonElement.Parse(job.Spec.GetRawText()[..^1] + ",\"day\":null}") },
         job with { Dataset = plan }, job with { Variants = 35 }, job with { Digest = null } })
     {
         db.Job = invalid;
@@ -214,6 +215,17 @@ File.Delete(pinnedPath);
 await Call(start, 404, study, key:"not-the-original");
 Check(!File.Exists(pinnedPath) && db.Count == 1);
 var jobBeforeRestore = db.Job!;
+// The file API reads the same stored passport even for already completed research.
+foreach (var day in new[] { "2020-02-29", "2026-02-29", "2026-04-31", "20260210", "2026-1-02", "2026-02-01 " })
+{
+    var research = new Spec("research", "ALL", "combined", 5, 120, 1, day);
+    var stored = Study.StoredSpec(JsonSerializer.SerializeToElement(research, Study.Format));
+    Check(stored == (day == "2020-02-29" ? research : null));
+}
+var nullDay = JsonElement.Parse(jobBeforeRestore.Spec.GetRawText()[..^1] + ",\"day\":null}");
+db.Job = jobBeforeRestore with { Spec = nullDay };
+await Call(start, 409, study, key:"first");
+Check(!File.Exists(pinnedPath) && db.Count == 1);
 db.Job = jobBeforeRestore with { Dataset = new string('0',64) };
 try { await Call(start, 200, study, key:"first"); throw new Exception("Recovered wrong snapshot"); }
 catch (InvalidDataException) { }
@@ -256,6 +268,11 @@ Check(published.GetProperty("protocol").GetString() == protocol);
 Check(published.GetProperty("units").GetProperty("edge").GetString() == "bp/day");
 await Call(artifacts + "/bootstrap", 404, run);
 var completed = db.Job;
+db.Job = completed with { Spec = nullDay };
+await Call(start, 409, study, key:"first");
+await Call(artifacts, 503, run);
+await Call(artifacts + "/bootstrap", 503, run);
+db.Job = completed;
 async Task RejectSummary(object invalid, Spec spec, int count)
 {
     var bad = JsonSerializer.SerializeToUtf8Bytes(invalid, Study.Format);
@@ -268,6 +285,8 @@ async Task RejectSummary(object invalid, Spec spec, int count)
     catch (InvalidDataException) { }
     db.Job = completed;
 }
+await RejectSummary(new { dataset = version, spec = nullDay, rows = new[] {row},
+    protocol, fingerprint = Hash(bytes) }, request.Passport, 1);
 // Internally consistent files and registry. Only the protocol is not pinned.
 await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
     protocol = Hash(bytes), fingerprint = Hash(bytes) }, request.Passport, 1);
@@ -292,8 +311,21 @@ var controls = (from symbol in new[] { "BTC", "ETH" }
                 where validation.Passport.Includes(id)
                 select id).ToDictionary(id => id, id => JsonSerializer.SerializeToUtf8Bytes(new { id }));
 Check(controls.Count == 36);
-var bootstrap = "[]"u8.ToArray();
-foreach (var declared in new[] { protocol, Hash(bytes) })
+var samples = new[] { "7", "14", "28" }.ToDictionary(k => k, k => new double[1999]);
+var valid = JsonSerializer.SerializeToUtf8Bytes(samples);
+var text = Encoding.UTF8.GetString(valid);
+foreach (var (declared, bootstrap, status) in new[]
+{
+    (protocol, valid, 200),
+    (Hash(bytes), valid, 503),
+    (protocol, "{"u8.ToArray(), 503),
+    (protocol, "[]"u8.ToArray(), 503),
+    (protocol, Encoding.UTF8.GetBytes("{\"7\":[]," + text[1..]), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("\"28\"", "\"29\"")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,0,", "[0,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[1e999,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[\"0\",")), 503)
+})
 {
     var report = JsonSerializer.SerializeToUtf8Bytes(new {
         validation.Dataset, spec = validation.Passport, protocol = declared,
@@ -307,10 +339,7 @@ foreach (var declared in new[] { protocol, Hash(bytes) })
     db.Job = completed with { Digest = Hash(report), Variants = 36, Dataset = validation.Dataset,
         Spec = JsonSerializer.SerializeToElement(validation.Passport, Study.Format) };
     foreach (var route in new[] { artifacts, artifacts + "/bootstrap" })
-    {
-        try { await Call(route, 200, run); Check(declared == protocol); }
-        catch (InvalidDataException) when (declared != protocol) { }
-    }
+        await Call(route, status, run);
 }
 db.Job = completed;
 Check(validation.Passport.Includes("ETH-momentum-150") && validation.Passport.Includes("BTC-sma-125"));

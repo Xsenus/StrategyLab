@@ -48,15 +48,26 @@ for name in Path("inputs.txt").read_text(encoding="utf-8").splitlines():
             copy.unlink()
         else:
             raise ValueError("input can be replaced")
-detail = b"{}"
-summary = json.dumps(dict(
-    spec=request["spec"], dataset=request["dataset"], fingerprint="a" * 64,
-    rows=[dict(id="ETH-momentum-10", hash=sha256(detail).hexdigest())],
-)).encode()
+spec = request["spec"]
+keys = ["ETH-momentum-10"]
+if spec["mode"] == "validation":
+    keys = [f"{symbol}-{family}-{(n * pct + 50) // 100}"
+            for symbol in ("BTC", "ETH")
+            for family, periods in (("sma", [20, 50, 100]), ("momentum", [20, 60, 120]))
+            for n in periods for pct in (75, 100, 125)]
+files = {key: json.dumps(dict(id=key)).encode() for key in keys}
+rows = [dict(id=key, hash=sha256(content).hexdigest()) for key, content in files.items()]
+report = dict(spec=spec, dataset=request["dataset"], fingerprint="a" * 64, rows=rows,
+              protocol="cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49")
+if spec["mode"] == "validation":
+    files["bootstrap"] = json.dumps({str(k): [0.] * 1999 for k in (7, 14, 28)}).encode()
+    report["bootstrap"] = sha256(files["bootstrap"]).hexdigest()
+summary = json.dumps(report).encode()
 digest = sha256(summary).hexdigest()
 dest = Path(sys.argv[-1]) / "search" / digest
 dest.mkdir(parents=True, exist_ok=True)
-(dest / "ETH-momentum-10.json").write_bytes(detail)
+for key, content in files.items():
+    (dest / (key + ".json")).write_bytes(content)
 (dest / "summary.json").write_bytes(summary)
 print(digest)
 """
@@ -74,8 +85,12 @@ class RegistryRollback(unittest.TestCase):
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="search-v1.json" LogicalName="search-v1.json" />
+  </ItemGroup>
 </Project>""", encoding="ascii")
-        for name in ("Contracts", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
+        shutil.copyfile(ROOT / "protocol/search-v1.json", cls.work / "search-v1.json")
+        for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
@@ -83,11 +98,24 @@ class RegistryRollback(unittest.TestCase):
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
         runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
+        history = "previous = await db.Previous("
+        assert runner.count(history) == 1
+        runner = runner.replace(history, "Probe.HistoryRequested = true; " + history)
+        acquire = "var acquired = await AcquireInputs("
+        assert runner.count(acquire) == 1
+        runner = runner.replace(acquire, "Probe.InputsRequested = true; " + acquire)
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
-        runner = runner.replace("await StopWorker(worker);",
-                                "try { await StopWorker(worker); } catch (Exception e) { Probe.Primary = e; throw; }")
+        # Trigger each collision only after the real parser rejected the reply.
+        boundary = "            finally\n            {\n                await StopWorker(worker);"
+        assert runner.count(boundary) == 1
+        runner = runner.replace(boundary, """
+            catch (WorkerOutput.InvalidReply) { Probe.Rejected(); throw; }
+            finally
+            {
+                try { await StopWorker(worker); Probe.AfterStop(); }
+                catch (Exception e) { Probe.Primary = e; throw; }""")
         runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
         (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
         contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
@@ -99,6 +127,12 @@ class RegistryRollback(unittest.TestCase):
         (cls.work / "src").mkdir()
         shutil.copyfile(ROOT / "src/worker_windows.py", cls.work / "src/worker_windows.py")
         (cls.work / "src/search.py").write_text(WORKER, encoding="ascii")
+        shutil.copyfile(ROOT / "src/model_windows.py", cls.work / "src/model_windows.py")
+        # Simulate the computation only. The real server must still receive
+        # and verify the profile cleanup handshake before the SQL transition.
+        (cls.work / "src/grid_windows.py").write_text(
+            "import model_windows as model\nwith model._workspace():\n    pass\n" + WORKER,
+            encoding="ascii")
         if not dataset.DLL.is_file():
             subprocess.run(["dotnet", "build", ROOT / "apps/StrategyLab.Data", "-c", "Release"],
                            check=True, stdout=subprocess.PIPE, timeout=90)
@@ -130,7 +164,55 @@ class RegistryRollback(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
         if stage not in ("lease", "exit"):
-            self.assertEqual(started.exists(), not expected.startswith("failed "))
+            self.assertEqual(started.exists(), stage == "collision" or cause in ("response", "count-conflict")
+                             or not expected.startswith("failed "))
+
+    def test_worker_must_send_one_final_digest_and_no_other_output(self):
+        # The synthetic worker writes valid artifacts and, on Windows, releases
+        # its profile before sending these responses through the real OS pipe.
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        cases = (
+            ('print("0"*64)\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest)\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest)\nprint(12)', "failed AUDIT_FAILED 0 0"),
+            ('print("not-a-progress-record")\nprint(digest)', "failed AUDIT_FAILED 0 0"),
+            ('print(digest, end="")', "failed AUDIT_FAILED 0 0"),
+            ('print(95)', "failed AUDIT_FAILED 0 0"),
+            ('print("x"*66, end="", flush=True)\nimport time\ntime.sleep(60)', "failed AUDIT_FAILED 0 0"),
+            ('print("x"*1000000, file=sys.stderr)\nprint("DISK_LIMIT", file=sys.stderr)\nsys.exit(3)',
+             "failed DISK_LIMIT 0 0"),
+            ('print("DISK_LIMIT", file=sys.stderr)\nprint(" "*12288, file=sys.stderr)\nsys.exit(3)',
+             "failed DISK_LIMIT 0 0"),
+            ('print("DISK_LIMIT", file=sys.stderr)\nprint("\\n"*8192+"warning", file=sys.stderr)\nsys.exit(3)',
+             "failed CALCULATION 0 0"),
+            ('print(3)\nprint(3)\nprint(95)\nprint(digest)', "completed - 1 1"),
+        )
+        self.assertEqual(original.count(b"print(digest)"), 1)
+        try:
+            for lines, expected in cases:
+                with self.subTest(lines=lines):
+                    target.write_bytes(original.replace(b"print(digest)", lines.encode("ascii")))
+                    self.check_attempt("snapshot", "response", expected)
+        finally:
+            target.write_bytes(original)
+
+    def test_invalid_reply_with_another_failure_never_commits(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        self.assertEqual(original.count(b"print(digest)"), 1)
+        try:
+            target.write_bytes(original.replace(b"print(digest)", b"print(digest)\nprint(digest)"))
+            for cause, expected in (
+                ("deadline", "failed TIME_LIMIT 0 0"),
+                ("lost", "running - 0 0"),
+                ("stop-win32", "failed WORKER_UNAVAILABLE 0 0"),
+                ("stop-io", "failed ARTIFACT 0 0"),
+            ):
+                with self.subTest(cause=cause):
+                    self.check_attempt("collision", cause, expected)
+        finally:
+            target.write_bytes(original)
 
     def test_long_snapshot_renews_until_ready(self):
         self.check_attempt("lease", "renew", "completed True True")
@@ -218,6 +300,77 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("deadline", "shutdown"):
             with self.subTest(cause=cause):
                 self.check_attempt("commit", cause, "commit completed - 1")
+
+    def test_invalid_files_cannot_complete_a_run_with_a_valid_digest(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        final = b"summary = json.dumps(report).encode()"
+        self.assertEqual(original.count(final), 1)
+        cases = [
+            ("explore", 'report["protocol"] = "0"*64'),
+            ("explore", 'report["fingerprint"] = "z"*64'),
+            ("explore", 'report["spec"]["extra"] = True'),
+            ("explore", 'report["spec"]["day"] = None'),
+            ("validation", 'report["spec"]["day"] = None'),
+            ("explore", 'report["rows"] = []'),
+            ("explore", 'report["bootstrap"] = sha256(b"{}").hexdigest(); files["bootstrap"] = b"{}"'),
+            ("explore", 'files["BTC-momentum-10"] = files[keys[0]]; rows[0]["id"] = "BTC-momentum-10"'),
+            ("explore", 'files[keys[0]] = b\'{"id":"other"}\'; rows[0]["hash"] = sha256(files[keys[0]]).hexdigest()'),
+            ("explore", 'files[keys[0]] = b\'{"id":"other","id":"ETH-momentum-10"}\'; '
+                        'rows[0]["hash"] = sha256(files[keys[0]]).hexdigest()'),
+            ("explore", 'summary = b\'{"rows":[],\' + json.dumps(report).encode()[1:]'),
+            ("validation", 'rows.pop()'),
+            ("validation", 'rows[-1] = rows[0]'),
+            ("validation", 'del report["bootstrap"]'),
+        ]
+        try:
+            for mode, change in cases:
+                with self.subTest(mode=mode, change=change):
+                    edit = change.encode("ascii")
+                    if not change.startswith("summary ="):
+                        edit += b"\n" + final
+                    target.write_bytes(original.replace(final, edit))
+                    self.check_attempt("snapshot", "response", "failed ARTIFACT 0 0", mode)
+        finally:
+            target.write_bytes(original)
+
+    def test_invalid_bootstrap_cannot_complete_after_rehashing(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        marker = b'    report["bootstrap"] = sha256(files["bootstrap"]).hexdigest()'
+        self.assertEqual(original.count(marker), 1)
+        for replacement in [
+            b'files["bootstrap"] = b"{"',
+            b'files["bootstrap"] = b"[]"',
+            b'files["bootstrap"] = b\'{"7":[],\' + files["bootstrap"][1:]',
+            b'files["bootstrap"] = files["bootstrap"].replace(b\'"28"\', b\'"29"\')',
+            b'files["bootstrap"] = files["bootstrap"].replace(b"0.0, ", b"", 1)',
+            b'files["bootstrap"] = files["bootstrap"].replace(b"0.0", b"1e999", 1)',
+        ]:
+            with self.subTest(replacement=replacement):
+                try:
+                    target.write_bytes(original.replace(marker, b"    " + replacement + b"\n" + marker))
+                    self.check_attempt("snapshot", "response", "failed ARTIFACT 0 0", "validation")
+                finally:
+                    target.write_bytes(original)
+
+    def test_invalid_stored_spec_is_rejected_before_starting_the_worker(self):
+        for cause in ("extra-field", "numeric-string", "invalid-grid"):
+            with self.subTest(cause=cause):
+                self.check_attempt("snapshot", cause, "failed ARTIFACT 0 0")
+
+    def test_invalid_research_day_stops_before_history_even_with_matching_id(self):
+        for day in ("2026-02-29", "20260210", "2026-04-31"):
+            with self.subTest(day=day):
+                self.check_attempt("snapshot", "research-day:" + day, "failed ARTIFACT 0 0")
+
+    def test_null_day_cannot_reach_inputs_in_either_grid_mode(self):
+        for mode in ("explore", "validation"):
+            with self.subTest(mode=mode):
+                self.check_attempt("snapshot", "null-day", "failed ARTIFACT 0 0", mode)
+
+    def test_conflicting_registered_variant_count_rolls_back(self):
+        self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")
 
     def test_normal_publication(self):
         self.check_attempt("update", "none", "commit completed - 1")

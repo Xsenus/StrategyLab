@@ -1,5 +1,41 @@
 static class WorkerError
 {
+    // Only the start of the last nonblank line matters to Classify. Preserve
+    // it across arbitrary blank lines without buffering whole diagnostics.
+    internal static async Task<string> ReadTail(StreamReader input, CancellationToken token)
+    {
+        var block = new char[4096];
+        var line = new char[65];
+        int used = 0, end = 0;
+        bool start = true;
+        while (true)
+        {
+            int read = await input.ReadAsync(block, token);
+            if (read == 0) return new string(line, 0, end);
+            for (int i = 0; i < read; i++)
+            {
+                char c = block[i];
+                if (c is '\r' or '\n')
+                {
+                    start = true;
+                    continue;
+                }
+                bool blank = char.IsWhiteSpace(c);
+                if (start)
+                {
+                    if (blank) continue;
+                    start = false;
+                    used = 0;
+                }
+                if (used < line.Length) line[used++] = c;
+                // Keep one nonblank overflow character so trimming a long
+                // gap cannot turn "DISK_LIMIT ... x" into an exact code.
+                else if (!blank) line[^1] = c;
+                if (!blank) end = used;
+            }
+        }
+    }
+
     // Only search.py's handled errors (exit 3) end with a diagnostic code.
     // Libraries may print unrelated warnings first. Do not retain arbitrary stderr.
     internal static string Classify(int exitCode, string stderr)

@@ -4,13 +4,33 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
+if (args is ["--model-owner"])
+{
+    Environment.ExitCode = await ModelProfiles.OwnAsync();
+    return;
+}
+
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
 var stage = args[1];
 var cause = args[2];
 var spec = args[4] == "validation" ? new Spec("validation", "ALL", "all", 20, 120, 10)
     : new Spec("explore", "ETH", "momentum", 10, 10, 1);
-var job = new Work(Guid.NewGuid(), Guid.NewGuid(), JsonSerializer.Serialize(spec, JsonSerializerOptions.Web),
-                   args[3]);
+var payload = JsonSerializer.Serialize(spec, JsonSerializerOptions.Web);
+payload = cause switch
+{
+    "null-day" => payload[..^1] + ",\"day\":null}",
+    "extra-field" => payload[..^1] + ",\"extra\":true}",
+    "numeric-string" => payload.Replace("\"step\":1", "\"step\":\"1\""),
+    "invalid-grid" => JsonSerializer.Serialize(spec with { Step = 0 }, JsonSerializerOptions.Web),
+    _ => payload
+};
+var job = new Work(Guid.NewGuid(), Guid.NewGuid(), payload, args[3]);
+if (cause.StartsWith("research-day:", StringComparison.Ordinal))
+{
+    // Match the request ID to the bad date. A mismatched ID would mask the defect.
+    var request = Nightly.ForDay(cause["research-day:".Length..]);
+    job = job with { Id = request.Id, Spec = JsonSerializer.Serialize(request.Spec, Study.Format) };
+}
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
@@ -59,9 +79,25 @@ if (stage == "lease" || stage == "exit")
     Console.WriteLine($"{pool.State} {Probe.Started} {Probe.Sent}");
     return;
 }
-if (stage == "snapshot")
+if (stage is "snapshot" or "collision")
 {
     await execution.WaitAsync(TimeSpan.FromSeconds(15));
+    if (stage == "collision")
+    {
+        if (!Probe.Invalid || pool.Inserts != 0 || pool.Commits != 0 || pool.Results != 0)
+            throw new Exception("Invalid reply was not rejected before publication");
+        if (cause == "lost" && (pool.Lease != Probe.Successor || pool.Failures != 0))
+            throw new Exception("Stale failure affected the new attempt");
+    }
+    if (cause is "null-day" or "extra-field" or "numeric-string" or "invalid-grid" ||
+        cause.StartsWith("research-day:", StringComparison.Ordinal))
+    {
+        if (Probe.HistoryRequested || Probe.InputsRequested || Probe.Started || Probe.Sent)
+            throw new Exception($"Invalid job reached history={Probe.HistoryRequested}, inputs={Probe.InputsRequested}, start={Probe.Started}, send={Probe.Sent}");
+    }
+    if (cause == "count-conflict" &&
+        (pool.Rollbacks != 1 || pool.Updates != 1 || pool.Commits != 0 || pool.Active))
+        throw new Exception("Conflicting variant count did not roll back");
     writer?.Dispose();
     CheckReleased();
     Console.WriteLine($"{pool.State} {pool.Error ?? "-"} {pool.Inserts} {pool.Results}");
@@ -110,7 +146,23 @@ static class Probe
     internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static CancellationToken Reading;
     internal static int Renewals;
-    internal static volatile bool Waiting, Ready, Started, Sent, Waited, TimedOut;
+    internal static volatile bool HistoryRequested, InputsRequested, Waiting, Ready, Started, Sent, Waited, TimedOut;
+
+    internal static bool Invalid;
+
+    internal static void Rejected()
+    {
+        Invalid = true;
+        if (Stage == "collision" && Cause == "deadline") CaptureDeadline.Attempt.Cancel();
+    }
+
+    internal static void AfterStop()
+    {
+        // Inject cleanup failures after the real child has been stopped.
+        if (Stage != "collision" || !Invalid) return;
+        if (Cause == "stop-win32") throw new System.ComponentModel.Win32Exception(5);
+        if (Cause == "stop-io") throw new IOException("Exit check failed");
+    }
 
     internal static async Task Snapshot(CancellationToken token)
     {
@@ -245,6 +297,7 @@ namespace Npgsql
     {
         public NpgsqlConnection Connection => connection;
         public string? Fingerprint, Digest;
+        public int Variants;
         public bool Finished;
         public async Task CommitAsync(CancellationToken token = default)
         {
@@ -288,6 +341,14 @@ namespace Npgsql
                     return 0;
                 }
                 if (!sql.Contains("state='failed'") || pool.Active) throw new Exception("Unexpected write");
+                if (Probe.Stage == "collision" && Probe.Invalid && Probe.Cause == "lost")
+                {
+                    if (!sql.Contains("where id=$1 and lease=$2 and state='running'"))
+                        throw new Exception("Unguarded failure");
+                    // Replacement between dispatch and execution of the guarded UPDATE.
+                    pool.Lease = Probe.Successor;
+                    return 0;
+                }
                 pool.Failures++;
                 pool.State = "failed";
                 pool.Lease = null;
@@ -299,6 +360,7 @@ namespace Npgsql
             try
             {
                 await Write(pool, transaction, token);
+                if (transaction.Finished && Probe.Cause == "count-conflict") return 0;
                 pool.Writes++;
                 return 1;
             }
@@ -313,11 +375,14 @@ namespace Npgsql
                 await pool.Pause("insert", token);
                 tx.Fingerprint = (string)Parameters[0];
                 tx.Digest = (string)Parameters[1];
+                tx.Variants = (int)Parameters[2];
                 return;
             }
             pool.CheckLease(Parameters);
             if (!sql.StartsWith("update search_job set state='completed'") ||
-                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]))
+                !sql.Contains("fingerprint=$3 and digest=$4 and variants=$5") ||
+                !Equals(tx.Fingerprint, Parameters[2]) || !Equals(tx.Digest, Parameters[3]) ||
+                !Equals(tx.Variants, Parameters[4]))
                 throw new Exception("Unexpected result");
             pool.Updates++;
             await pool.Pause("update", token);
