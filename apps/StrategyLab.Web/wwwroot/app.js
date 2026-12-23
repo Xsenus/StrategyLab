@@ -812,7 +812,7 @@ function setup() {
     night = s.mode === "research";
   $("nightHelp").hidden = !night;
   $("nightTime").textContent = state.night?.scheduled
-    ? "Каждый день · 02:00 по Новосибирску"
+    ? "План на 02:00 НСК · запуск требует проверки"
     : "Три идеи ИИ и три контрольных варианта";
   const today = state.jobs.find((j) => j.id === state.night?.id);
   $("submit").lastChild.textContent =
