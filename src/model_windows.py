@@ -134,17 +134,19 @@ peek = api(kernel, "PeekNamedPipe", w.BOOL, P, P, D, P, P, P)
 WALL_SECONDS = 30
 
 
-def _receive(process, reader, feed=None):
+def _receive(process, reader, feed=None, seconds=15 * 60):
     # Keep one local writer until the parent process exits. Peek before reading
     # so that stalled or excessive output cannot block the timeout or fill a file.
     handle = msvcrt.get_osfhandle(reader.fileno())
-    deadline = time.monotonic() + (WALL_SECONDS if feed is None else 15 * 60)
+    deadline = time.monotonic() + (WALL_SECONDS if feed is None else seconds)
     reply = bytearray()
     delay = 10
     while True:
         state = wait(process, delay)
         if state not in (0, 258):  # WAIT_OBJECT_0 or WAIT_TIMEOUT
             raise c.WinError(c.get_last_error())
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
         available = D()
         check(peek(handle, None, 0, None, ref(available), None))
         if available.value:
@@ -156,26 +158,26 @@ def _receive(process, reader, feed=None):
                 feed(os.read(reader.fileno(), available.value))
         # Drain queued blocks promptly. Return to a bounded wait when idle.
         delay = 0 if available.value else 10
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
         if state == 0:
             code = D()
             check(exit_code(process, ref(code)))
             if code.value != 0:
                 raise ValueError("AUDIT_MODEL_EXIT")
             return bytes(reply)
-        if time.monotonic() >= deadline:
-            raise TimeoutError()
 
 
-def launch(folder, sid, source, *, feed=None):
+def launch(folder, sid, source, *, feed=None, seconds=15 * 60):
     with ExitStack() as stack:
         r, wfd = os.pipe()
         reader = stack.enter_context(os.fdopen(r, "rb", buffering=0))
         answer = stack.enter_context(os.fdopen(wfd, "wb", buffering=0))
         error = stack.enter_context(open(os.devnull, "wb"))
-        return _launch(folder, sid, source, answer, error, reader, feed)
+        return _launch(folder, sid, source, answer, error, reader, feed, seconds)
 
 
-def _launch(folder, sid, source, answer, error, reader, feed=None):
+def _launch(folder, sid, source, answer, error, reader, feed=None, seconds=15 * 60):
     handles = (P * 3)(*(msvcrt.get_osfhandle(f.fileno()) for f in (source, answer, error)))
     capabilities = Capabilities(sid, None, 0, 0)
     size = Size()
@@ -210,7 +212,7 @@ def _launch(folder, sid, source, answer, error, reader, feed=None):
         try:
             if feed is None:
                 return _receive(process.process, reader)
-            return _receive(process.process, reader, feed)
+            return _receive(process.process, reader, feed, seconds)
         finally:
             if wait(process.process, 0) == 258:
                 check(stop(process.process, 2))
@@ -412,11 +414,11 @@ def _offer(pipe, deadline):
 
 
 @contextmanager
-def _workspace():
-    name = os.environ.get("STRATEGYLAB_MODEL_PIPE")
+def _workspace(channel="STRATEGYLAB_MODEL_PIPE"):
+    name = os.environ.get(channel)
     if name is None:
         # Standalone probes only. A queue job must always have a host.
-        if "STRATEGYLAB_WINDOWS_QUEUE" in os.environ:
+        if channel != "STRATEGYLAB_MODEL_PIPE" or "STRATEGYLAB_WINDOWS_QUEUE" in os.environ:
             raise ValueError("AUDIT_MODEL_PIPE")
         with tempfile.TemporaryDirectory(prefix="sl-model-") as tmp:
             root = Path(tmp).resolve()

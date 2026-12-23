@@ -139,6 +139,17 @@ def propose(options, training, seed, budget):
                     self.assertEqual(str(raised.exception.__cause__), "AUDIT_MODEL_PIPE")
             self.check_clean(0)
 
+    def test_exit_does_not_override_output_deadline(self):
+        with open(os.devnull, "rb") as reader, patch.object(model, "wait", return_value=0), \
+                patch.object(model, "peek", return_value=True), patch.object(model, "exit_code", return_value=True):
+            for feed, limit in ((None, model.WALL_SECONDS), (lambda data: None, 900)):
+                for clock in ([0, limit], [0, limit - 1, limit + 1]):
+                    with self.subTest(limit=limit, clock=clock), patch.object(time, "monotonic", side_effect=clock):
+                        with self.assertRaises(TimeoutError):
+                            model._receive(None, reader, feed)
+                with patch.object(time, "monotonic", return_value=0):
+                    self.assertEqual(model._receive(None, reader, feed), b"")
+
     def test_timeout_keeps_operation_and_buffer_until_terminal_status(self):
         import threading
         import time

@@ -1,5 +1,6 @@
 """Bounded grid results from a read-only worker. File names belong to the host."""
 
+from datetime import date
 import json
 import struct
 import sys
@@ -10,7 +11,7 @@ from dataset import require_id
 from search import calculation_key, classify, compact, folds, grid, protocol, report_header
 from search_checkpoint import BLOCK, Checkpoints
 from search_storage import publish_report
-from vision import DataError, SCORE, STOP, VALIDATION_END, sha
+from vision import DAY, DataError, SCORE, STOP, VALIDATION_END, sha
 
 HEADER = struct.Struct("!cI")
 MAX_FRAME = 8 * 1024 * 1024
@@ -27,6 +28,19 @@ def frame(kind, data):
     sys.stdout.buffer.write(HEADER.pack(kind, len(data)))
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
+
+
+def frames(buffer, chunk):
+    buffer.extend(chunk)
+    while len(buffer) >= HEADER.size:
+        kind, size = HEADER.unpack_from(buffer)
+        require(0 < size <= MAX_FRAME)
+        end = HEADER.size + size
+        if len(buffer) < end:
+            return
+        data = bytes(buffer[HEADER.size:end])
+        del buffer[:end]
+        yield kind, data
 
 
 class Sender(Checkpoints):
@@ -55,6 +69,31 @@ class Sender(Checkpoints):
 
 def interval(spec):
     return (STOP, VALIDATION_END) if spec["mode"] == "validation" else (SCORE, STOP)
+
+
+def numbers(values, count):
+    return type(values) is list and len(values) == count and all(type(x) in (float, int) for x in values)
+
+
+def check_detail(detail, begin, days):
+    # The chart, trade table and CSV exporter need arrays even for a flat
+    # portfolio. A matching checksum cannot establish their shape.
+    require(all(numbers(detail.get(k), days) for k in ("curve", "hold", "prices")))
+    require(isinstance(detail.get("metrics"), dict)
+            and type(detail["metrics"].get("invested_pct")) in (float, int))
+    trades = detail.get("trades")
+    require(type(trades) is list and len(trades) <= days)
+    previous = begin - DAY
+    for trade in trades:
+        require(type(trade) is dict and trade.get("action") in ("BUY", "SELL", "BLOCKED"))
+        require(all(type(trade.get(k)) in (int, float) for k in ("close", "quantity", "fee", "cash", "equity")))
+        require(type(trade.get("day")) is str and previous.isoformat() < trade["day"] < str(begin + days * DAY))
+        try:
+            day = date.fromisoformat(trade["day"])
+        except ValueError as exc:
+            raise DataError("AUDIT_GRID_REPLY") from exc
+        require(str(day) == trade["day"] and trade.get("signal") == str(day - DAY))
+        previous = day
 
 
 class Receiver:
@@ -95,15 +134,7 @@ class Receiver:
         yield b"S", None
 
     def feed(self, chunk):
-        self.buffer.extend(chunk)
-        while len(self.buffer) >= HEADER.size:
-            kind, size = HEADER.unpack_from(self.buffer)
-            require(0 < size <= MAX_FRAME)
-            end = HEADER.size + size
-            if len(self.buffer) < end:
-                return
-            data = bytes(self.buffer[HEADER.size:end])
-            del self.buffer[:end]
+        for kind, data in frames(self.buffer, chunk):
             tag, index = next(self.expected, (None, None))
             require(kind == tag)
             if kind == b"P":
@@ -127,8 +158,9 @@ class Receiver:
                 and row["family"] == family and row["period"] == period
                 and row["hash"] == sha(text.encode()) and row["status"] == "EXPLORE"
                 and row["reasons"] == [] and "p" not in row)
-        require(all(len(detail[k]) == self.cache.days for k in ("curve", "hold", "prices")))
-        require(len(delta) == self.cache.days and all(type(x) in (float, int) for x in delta))
+        check_detail(detail, self.begin, self.cache.days)
+        require(numbers(row.get("spark"), 45) and numbers(row.get("windows"), len(folds()) if self.validation else 0))
+        require(numbers(delta, self.cache.days))
         require(row["edge"] == float(np.mean(delta) * 10000))
 
     def block(self, start, data):
