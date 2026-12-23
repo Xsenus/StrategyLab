@@ -31,6 +31,12 @@ if (cause.StartsWith("research-day:", StringComparison.Ordinal))
     var request = Nightly.ForDay(cause["research-day:".Length..]);
     job = job with { Id = request.Id, Spec = JsonSerializer.Serialize(request.Spec, Study.Format) };
 }
+var historyLease = stage == "lease" && cause.StartsWith("history-", StringComparison.Ordinal);
+if (historyLease)
+{
+    var request = Nightly.ForDay("2020-02-29");
+    job = job with { Id = request.Id, Spec = JsonSerializer.Serialize(request.Spec, Study.Format) };
+}
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
@@ -56,8 +62,17 @@ if (stage == "lease" || stage == "exit")
     bool stopped = false;
     try { await execution.WaitAsync(TimeSpan.FromSeconds(12)); }
     catch (OperationCanceledException) when (host.IsCancellationRequested) { stopped = true; }
-    if (cause == "late") Probe.Resume.SetResult();
-    await Probe.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    if (cause is "late" or "history-late" or "history-snapshot") Probe.Resume.SetResult();
+    if (historyLease)
+    {
+        await Probe.HistoryClosed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (!Probe.FullHistoryQuery) throw new Exception("Filtered jobs before checking stored passports");
+        if (!Probe.HistoryRequested || Probe.Renewals != 2 || !Probe.Reading.IsCancellationRequested ||
+            Probe.OpenedSnapshot != (cause == "history-snapshot"))
+            throw new Exception("History lease, cancellation, or snapshot boundary changed");
+    }
+    if (!historyLease || cause == "history-snapshot")
+        await Probe.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
     CheckReleased();
     if (stage == "exit")
     {
@@ -72,7 +87,8 @@ if (stage == "lease" || stage == "exit")
         if (Probe.Renewals < 2 || pool.State != "completed" || pool.Results != 1)
             throw new Exception("Missing renewal or publication");
     }
-    else if (pool.Lease != Probe.Successor || pool.Failures != 0 || pool.Inserts != 0 ||
+    else if ((cause == "history-lost" ? pool.Lease != null || pool.State != "cancelled" : pool.Lease != Probe.Successor) ||
+             pool.Failures != 0 || pool.Inserts != 0 ||
              Probe.Started != (cause == "send") || Probe.Sent ||
              (cause is "lost" or "late" && !Probe.Reading.IsCancellationRequested))
         throw new Exception("Old attempt retained ownership");
@@ -144,6 +160,8 @@ static class Probe
     internal static readonly Guid Successor = Guid.NewGuid();
     internal static readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static readonly TaskCompletionSource HistoryClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static volatile bool OpenedSnapshot, FullHistoryQuery;
     internal static CancellationToken Reading;
     internal static int Renewals;
     internal static volatile bool HistoryRequested, InputsRequested, Waiting, Ready, Started, Sent, Waited, TimedOut;
@@ -166,12 +184,12 @@ static class Probe
 
     internal static async Task Snapshot(CancellationToken token)
     {
-        if (Stage == "lease" && Cause is "renew" or "lost" or "late")
+        if (Stage == "lease" && Cause is "renew" or "lost" or "late" or "history-snapshot")
         {
             Reading = token;
             Waiting = true;
             // "late" emulates a successful open racing cancellation.
-            await Resume.Task.WaitAsync(Cause == "late" ? CancellationToken.None : token);
+            await Resume.Task.WaitAsync(Cause is "late" or "history-snapshot" ? CancellationToken.None : token);
             Waiting = false;
         }
         Ready = true;
@@ -290,7 +308,12 @@ namespace Npgsql
             pool.Active = true;
             return ValueTask.FromResult(new Transaction(this));
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public bool History;
+        public ValueTask DisposeAsync()
+        {
+            if (History) Probe.HistoryClosed.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
     }
 
     sealed class Transaction(NpgsqlConnection connection) : IAsyncDisposable
@@ -337,6 +360,12 @@ namespace Npgsql
                 if (sql.StartsWith("update search_job set progress="))
                 {
                     if (Probe.Renew()) return 1;
+                    if (Probe.Cause == "history-lost")
+                    {
+                        pool.State = "cancelled";
+                        pool.Lease = null;
+                        return 0;
+                    }
                     pool.Lease = Probe.Successor;
                     return 0;
                 }
@@ -390,8 +419,25 @@ namespace Npgsql
             await pool.Pause("before-commit", CancellationToken.None);
         }
 
-        public Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
-            => throw new NotSupportedException();
+        public async Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
+        {
+            if (Probe.Stage != "lease" || !Probe.Cause.StartsWith("history-", StringComparison.Ordinal))
+                throw new NotSupportedException();
+            // The production reader must see even a damaged last passport and an orphaned job.
+            var normalized = string.Join(' ', sql.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            Probe.FullHistoryQuery = normalized.Contains("left join search_result") &&
+                normalized.TrimEnd(';').EndsWith(" where j.state='completed'", StringComparison.Ordinal);
+            db.History = true;
+            if (Probe.Cause != "history-snapshot")
+            {
+                Probe.Reading = token;
+                Probe.Waiting = true;
+                // Simulate both a driver that honours cancellation and a late reply.
+                await Probe.Resume.Task.WaitAsync(Probe.Cause == "history-late" ? CancellationToken.None : token);
+                Probe.Waiting = false;
+            }
+            return new System.Data.DataTable().CreateDataReader();
+        }
         public Task<object?> ExecuteScalarAsync() => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

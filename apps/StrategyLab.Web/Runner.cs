@@ -40,6 +40,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             {
                 previous = await db.Previous(storage, spec.Day!, reading);
             }
+            reading.ThrowIfCancellationRequested();
             return await Inputs(spec.Mode, job.Dataset, reading);
         }
         var opening = Task.Run(Open, reading);
