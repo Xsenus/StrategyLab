@@ -9,7 +9,7 @@ import numpy as np
 
 from dataset import require_id
 from search import calculation_key, classify, compact, folds, grid, protocol, report_header
-from search_checkpoint import BLOCK, Checkpoints
+from search_checkpoint import BLOCK, Checkpoints, verify_account
 from search_storage import publish_report
 from vision import DAY, DataError, SCORE, STOP, VALIDATION_END, sha
 
@@ -99,7 +99,8 @@ def check_detail(detail, begin, days):
 class Receiver:
     """Only accept the next block, progress or report from this exact request."""
 
-    def __init__(self, root, spec, version, progress):
+    def __init__(self, root, spec, version, progress, *, series):
+        self.series = series
         self.spec = spec
         self.version = require_id(version)
         self.progress = progress
@@ -159,9 +160,8 @@ class Receiver:
                 and row["hash"] == sha(text.encode()) and row["status"] == "EXPLORE"
                 and row["reasons"] == [] and "p" not in row)
         check_detail(detail, self.begin, self.cache.days)
-        require(numbers(row.get("spark"), 45) and numbers(row.get("windows"), len(folds()) if self.validation else 0))
-        require(numbers(delta, self.cache.days))
-        require(row["edge"] == float(np.mean(delta) * 10000))
+        verify_account(row, detail, self.begin, self.cache.days, bars=self.series[symbol],
+                       delta=delta, windows=folds() if self.validation else (), code="AUDIT_GRID_REPLY")
 
     def block(self, start, data):
         require(sha(data[65:]).encode("ascii") + b"\n" == data[:65])
