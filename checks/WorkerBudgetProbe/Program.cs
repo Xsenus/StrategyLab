@@ -2,16 +2,8 @@ using System.Diagnostics;
 
 // Test host only. Production always uses the fixed four-GiB limit.
 var argsIn = await Console.In.ReadToEndAsync();
-var start = new ProcessStartInfo(args[0])
-{
-    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-    UseShellExecute = false, CreateNoWindow = true,
-    ArgumentList = { "-B", "-E", "-s", "-X", "utf8", "src/search.py", "worker", "--root", args[1] }
-};
-start.Environment.Clear();
-foreach (var key in new[] { "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR" })
-    if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
-start.Environment["OPENBLAS_NUM_THREADS"] = "1";
+Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
+var start = WorkerProcess.Create(args[1]);
 long bytes = args.Length > 2 ? long.Parse(args[2]) << 20 : WorkerBudget.DefaultBytes;
 using var budget = WorkerBudget.Prepare(start, bytes);
 using var worker = Process.Start(start) ?? throw new IOException();
