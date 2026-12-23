@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>Серии экспериментов · StrategyLab</title>
+  <style>/* STYLE */</style>
+</head>
+<body>
+  <a class="skip" href="#main">К результатам</a>
+  <header><div class="shell flex"><div class="brand"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</div>
+    <div class="meta"><strong id="demo" hidden>DEMO · искусственные данные</strong><span>Автономный отчёт</span></div>
+  </div></header>
+  <main class="shell" id="main">
+    <div class="flex title"><div><h1>Серии экспериментов</h1>
+      <p class="muted" id="scope"></p></div><button id="protocol">Скачать протокол</button>
+    </div>
+    <form class="filters" id="filters">
+      <label>Серия<select id="series" name="series"><option value="">Все серии</option></select></label>
+      <label>Торговая пара<select id="pair" name="pair"><option value="">Обе пары</option><option>BTC/USDT</option><option>ETH/USDT</option></select></label>
+      <label>Решение<select id="status" name="status"><option value="">Все решения</option></select></label>
+      <button type="reset" id="clearFilters">Сбросить</button>
+    </form>
+    <div class="layout">
+      <section class="panel" id="list" aria-labelledby="listTitle">
+        <div class="flex top"><h2 id="listTitle" tabindex="-1">Варианты</h2><span id="count" role="status"></span></div>
+        <div class="flex columns"><span>Правило и серия</span><span>После затрат</span></div>
+        <div id="rows"></div>
+        <div id="empty" hidden><h3>По этим условиям вариантов нет</h3><button id="again">Сбросить фильтры</button></div>
+        <div class="flex pages" id="pages">
+          <button id="prev" aria-label="Предыдущая страница"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+          <span id="page" aria-live="polite"></span>
+          <button id="next" aria-label="Следующая страница"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        </div>
+      </section>
+      <section class="panel detail" id="detail" aria-labelledby="name">
+        <div class="flex"><p id="stage"></p><span id="verdict"></span></div>
+        <h2 id="name" tabindex="-1"></h2>
+        <p id="range" class="muted"></p>
+        <div class="flex chartHead">
+          <div class="key"><span>Правило</span><span>Удержание</span></div>
+          <div class="toggle" role="group" aria-label="Показатель графика">
+            <button id="balance" aria-pressed="true">Капитал</button><button id="dd" aria-pressed="false">Просадка</button>
+          </div>
+        </div>
+        <div id="plot" role="img"></div>
+        <dl id="metrics"></dl>
+        <div class="flex bottom"><button id="open" class="primary">Карточка опыта</button><a href="#listTitle">К вариантам ↑</a></div>
+      </section>
+    </div>
+    <footer>Результат учитывает затраты 10 б.п. на сторону. Сравнение с удержанием рассчитано за те же дни в той же паре. Каждое правило проверялось отдельно.</footer>
+  </main>
+  <dialog id="card" aria-labelledby="caption">
+    <div class="flex top"><h2 id="caption">Карточка опыта</h2><button id="close" autofocus>Закрыть</button></div>
+    <div class="content">
+      <h3 id="choice"></h3><p id="argument"></p>
+      <ul id="reasons"></ul><dl id="checks"></dl>
+      <h3>Условные сделки</h3>
+      <p class="muted" id="tradeNote"></p>
+      <div id="trades"></div>
+      <details><summary>Идентификаторы и параметры</summary><dl id="hashes"></dl></details>
+      <div class="downloads"><button id="variant">Скачать расчёт</button><button id="summary">Скачать серию</button></div>
+    </div>
+  </dialog>
+  <p id="error" role="alert" hidden>Не удалось прочитать отчёт. Соберите его заново из проверенных файлов.</p>
+  <script type="application/json" id="data">SERIES_DATA</script>
+  <script>/* SCRIPT */</script>
+</body>
+</html>
