@@ -19,8 +19,27 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 try
 {
     var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
-    await worker.StandardInput.WriteAsync(argsIn);
-    worker.StandardInput.Close();
+    if (args.Length == 4 && args[3] is "timeout" or "revoke")
+    {
+        if (await worker.StandardOutput.ReadLineAsync(timeout.Token) != "ready") return 2;
+        int pulses = 0;
+        Task<bool> Pulse() => Task.FromResult(++pulses < 2 || args[3] != "revoke");
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        Task pending = args[1] == "stall-exit" ? worker.WaitForExitAsync()
+            : WorkerPipe.Send(worker, new string('x', 1024 * 1024));
+        try
+        {
+            if (await WorkerPipe.Wait(pending, Pulse, timeout.Token)) return 2;
+            Console.WriteLine($"revoked {pulses}");
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            if (pulses == 0) return 2;
+            Console.WriteLine("timeout");
+        }
+        return 0;
+    }
+    if (!await WorkerPipe.Send(worker, argsIn)) return 2;
     if (args.Length == 4 && args[3] == "abandon")
     {
         if (await worker.StandardOutput.ReadLineAsync(timeout.Token) != "child-ready") return 2;
