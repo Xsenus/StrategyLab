@@ -194,8 +194,10 @@ def search(root, spec, version, progress=lambda n: None, previous=()):
         from research import TEST, checked_replay, plan_night, review, compare_arms
 
         begin = TEST
-        choices, book, study = plan_night(series, spec, previous, replay, progress)
-        sources.extend(["research", "verify_research"])
+        choices, book, study = plan_night(
+            series, spec, previous, replay, progress, dataset=version
+        )
+        sources.extend(["research", "verify_research", "idea_catalog"])
         if study["model"]:
             sources.append("agents_lab")
     first = (begin - START).days
