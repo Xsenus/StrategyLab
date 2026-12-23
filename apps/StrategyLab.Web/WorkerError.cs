@@ -9,7 +9,7 @@ static class WorkerError
                                 StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
         return line switch
         {
-            "DISK_LIMIT" or "DISK_CONFIG" or "DISK_BUSY" or "POOL_EXHAUSTED" => line,
+            "DISK_LIMIT" or "DISK_CONFIG" or "DISK_BUSY" or "POOL_EXHAUSTED" or "CHECKPOINT_INVALID" => line,
             "DIGEST_MISMATCH" => "DATA_CHANGED",
             { } s when s.StartsWith("DIGEST_MISMATCH ", StringComparison.Ordinal) => "DATA_CHANGED",
             { } s when s.StartsWith("AUDIT_", StringComparison.Ordinal) => "AUDIT_FAILED",
