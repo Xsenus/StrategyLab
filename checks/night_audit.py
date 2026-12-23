@@ -22,6 +22,29 @@ def require(condition, code):
         raise AuditError(code)
 
 
+def parse(raw):
+    def unique(pairs):
+        data = dict(pairs)
+        if len(pairs) != len(data):
+            raise ValueError("Duplicate JSON field")
+        return data
+
+    def invalid(_):
+        raise ValueError("Non-finite JSON number")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+
+
+def daily_id(day):
+    # Same byte order as new Guid(ReadOnlySpan<byte>) in Nightly.ForDay.
+    seed = sha256(f"StrategyLab/night-v1/{day}".encode()).digest()[:16]
+    return str(uuid.UUID(bytes_le=seed))
+
+
+def same_spec(actual, expected):
+    return actual == expected and all(type(actual[k]) is type(v) for k, v in expected.items())
+
+
 def task_info():
     script = Path(__file__).with_name("night_task.ps1")
     run = subprocess.run(
@@ -29,7 +52,7 @@ def task_info():
          "-NonInteractive", "-File", str(script)],
         capture_output=True, timeout=30, check=True,
     )
-    return json.loads(run.stdout)
+    return parse(run.stdout)
 
 
 def get(path):
@@ -52,6 +75,8 @@ def timestamp(value):
 def trigger(events, start):
     # Event 100 alone is also produced by a manual launch. Require the same instance.
     unknown = ("unknown", None, None, None)
+    if not isinstance(events, list) or any(type(e["id"]) is not int for e in events):
+        return unknown
     starts = [e for e in events if e["id"] == 100
               and abs((timestamp(e["time"]) - start).total_seconds()) <= 2]
     if len(starts) != 1:
@@ -80,7 +105,7 @@ def trigger(events, start):
 def checked(path, digest, read):
     raw = read(path)
     require(sha256(raw).hexdigest() == digest, "DIGEST_MISMATCH")
-    return json.loads(raw)
+    return parse(raw)
 
 
 def verify_report(job, read):
@@ -88,12 +113,12 @@ def verify_report(job, read):
             "INVALID_DATA")
     path = "jobs/" + job["id"]
     report = checked(path, job["digest"], read)
-    require(report["spec"] == job["spec"] and report["dataset"] == job["dataset"],
+    require(same_spec(report["spec"], job["spec"]) and report["dataset"] == job["dataset"],
             "REPORT_MISMATCH")
     rows = report["rows"]
     model = report["research"]["model"]
     count = 6 if model else 3
-    require(type(model) is bool and len(rows) == job["variants"] == count
+    require(type(model) is bool and type(job["variants"]) is int and len(rows) == job["variants"] == count
             and len({r["id"] for r in rows}) == count, "VARIANTS")
     arms = [r["proposal"]["arm"] for r in rows]
     require(arms.count("baseline") == 3 and arms.count("researcher") == count - 3,
@@ -109,7 +134,7 @@ def verify_report(job, read):
 
 def receipt(key):
     root = Path(__file__).resolve().parents[1] / "runs" / "night-origin" / "strategylab_dev"
-    return json.loads((root / (key + ".json")).read_bytes())
+    return parse((root / (key + ".json")).read_bytes())
 
 
 def origin(task, instance, job, launched, created, load):
@@ -149,6 +174,7 @@ def audit(task, read=get, load=receipt):
     facts = {}
     try:
         if "error" in task:
+            require(task["error"] in ("TASK_MISSING", "TASK_MISMATCH", "TIME_ZONE"), "INVALID_DATA")
             raise AuditError(task["error"])
         start = timestamp(task["start"])
         day = start.date().isoformat()
@@ -159,18 +185,16 @@ def audit(task, read=get, load=receipt):
                      trigger=cause, lastTaskResult=task["result"])
         require(task["state"] == "Ready", "TASK_NOT_READY")
         require(type(task["result"]) is int and task["result"] == 0, "TASK_FAILED")
-        state = json.loads(read("state"))
+        state = parse(read("state"))
         require(state["test"] is False, "TEST_DATABASE")
-        # Same byte order as new Guid(ReadOnlySpan<byte>) in Nightly.ForDay.
-        seed = sha256(f"StrategyLab/night-v1/{day}".encode()).digest()[:16]
-        key = str(uuid.UUID(bytes_le=seed))
+        key = daily_id(day)
         spec = dict(mode="research", symbol="ALL", family="combined",
                     min=5, max=120, step=1, day=day)
         matches = [j for j in state["jobs"] if j["id"] == key or
                    (j["spec"]["mode"] == "research" and j["spec"]["day"] == day)]
         require(len(matches) == 1, "JOB_COUNT")
         job = matches[0]
-        require(job["id"] == key and job["spec"] == spec, "JOB_MISMATCH")
+        require(job["id"] == key and same_spec(job["spec"], spec), "JOB_MISMATCH")
         facts["job"] = key
         require(job["state"] == "completed", "JOB_INCOMPLETE")
         require(type(job["attempts"]) is int and 1 <= job["attempts"] <= 3, "INVALID_DATA")

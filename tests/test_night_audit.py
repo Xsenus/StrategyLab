@@ -73,6 +73,33 @@ class AuditTests(unittest.TestCase):
         self.publish(False)
         self.assertEqual(self.check("MATCH")["variants"], 3)
 
+    def test_error_field_cannot_report_success(self):
+        for value in ("MATCH", "private", None):
+            self.assertEqual(night.audit({"error": value})["status"], "INVALID_DATA")
+
+    def test_ambiguous_documents_are_rejected_before_acceptance(self):
+        data = json.dumps(self.state).encode().replace(b'"test": false', b'"test": true, "test": false')
+        self.files["state"] = data
+        result = night.audit(self.task, self.files.__getitem__, lambda key: self.receipt)
+        self.assertEqual(result["status"], "INVALID_DATA")
+        self.job["spec"]["step"] = True
+        self.publish()
+        self.check("JOB_MISMATCH")
+
+    def test_no_float_counts_or_events(self):
+        self.job["variants"] = 6.0
+        self.check("VARIANTS")
+        self.job["variants"] = 6
+        self.task["events"][0]["id"] = 107.0
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_receipt_must_be_single_valued(self):
+        data = json.dumps(self.receipt).replace('"pid": 812', '"pid": 813, "pid": 812')
+        self.files["state"] = json.dumps(self.state).encode()
+        with patch.object(Path, "read_bytes", return_value=data.encode()):
+            result = night.audit(self.task, self.files.__getitem__)
+        self.assertEqual(result["status"], "ORIGIN_UNCONFIRMED")
+
     def test_manual_missing_and_unrelated_events(self):
         self.task["events"][0]["id"] = 110
         self.assertEqual(self.check("TIMER_UNCONFIRMED")["trigger"], "manual")
