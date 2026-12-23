@@ -1,5 +1,6 @@
 """The patched UTC clock exercises the calendar only; it is never evidence of a pilot."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -143,3 +144,80 @@ class ObservationTests(unittest.TestCase):
         self.time.side_effect = None
         self.move(1)
         self.assertEqual(obs.report(self.root)["missing_first_30"], ["2026-12-20"])
+
+    def test_hash_consistent_30_empty_days_are_not_successes(self):
+        with obs.connection(self.root) as db:
+            digest = db.execute("SELECT head FROM pilot").fetchone()[0]
+            for index in range(30):
+                self.move(index)
+                now = obs.clock()
+                raw = obs.encode(dict(
+                    attempt=1, mode="DEMO", source="synthetic", recorded=now.isoformat(),
+                    candle=str(now.date() - DAY), timely=True, status="READY", rows={}, batch={},
+                ))
+                digest = obs.sha(digest.encode() + raw)
+                db.execute("INSERT INTO event VALUES(?,?,?)", (index + 1, raw, digest))
+            db.execute("UPDATE pilot SET head=?", (digest,))
+        with self.assertRaisesRegex(DataError, "OBS_BATCH"):
+            obs.report(self.root)
+
+    def test_invalid_inputs_cannot_be_committed_as_ready(self):
+        self.move()
+        with patch.object(obs, "inputs", return_value={}):
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_BATCH")
+        with patch.object(obs, "positions", return_value={}):
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_REPLAY")
+        self.assertEqual(obs.report(self.root)["timely_first_30"], 0)
+        self.assertEqual(len(obs.observe(self.root)["rows"]), 6)
+
+    def test_restore_checks_rows_and_types_even_with_updated_digest(self):
+        self.move()
+        original = obs.observe(self.root)
+        for rows in ({}, dict(original["rows"], extra={}),
+                     {k: dict(v, tradable=1) for k, v in original["rows"].items()}):
+            with obs.connection(self.root) as db:
+                raw = obs.encode(dict(original, rows=rows))
+                digest = obs.sha(obs.sha(obs.encode(self.spec)).encode() + raw)
+                db.execute("UPDATE event SET payload=?, digest=?", (raw, digest))
+                db.execute("UPDATE pilot SET head=?", (digest,))
+            with self.assertRaisesRegex(DataError, "OBS_REPLAY"):
+                obs.report(self.root)
+
+    def test_complete_source_profiles(self):
+        self.move()
+        valid = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        for invalid in (
+            dict(closes=["1"] * 19), dict(closes=["3"] * 21), dict(closes=["nan"] * 20),
+            dict(closes=["0"] * 20), dict(tradable=1), dict(snapshot="a" * 64),
+        ):
+            batch = json.loads(json.dumps(valid))
+            batch["SIM-A"].update(invalid)
+            with self.assertRaises(DataError):
+                obs.validate_batch("synthetic", obs.clock(), batch)
+        local = {s + "/USDT": dict(valid["SIM-A"], snapshot=str(i) * 64,
+                                    available_utc=self.first.isoformat())
+                 for i, s in enumerate(obs.PAIRS)}
+        self.assertEqual(len(obs.validate_batch("local", self.first, local)), 6)
+        for name in ("snapshot", "available_utc", "tradable", "closes"):
+            batch = json.loads(json.dumps(local))
+            del batch["BTC/USDT"][name]
+            with self.assertRaises(DataError):
+                obs.validate_batch("local", self.first, batch)
+        for invalid in (dict(snapshot=None), dict(snapshot="1" * 64),
+                        dict(available_utc="bad"), dict(available_utc=(self.first + DAY).isoformat())):
+            batch = json.loads(json.dumps(local))
+            batch["BTC/USDT"].update(invalid)
+            with self.assertRaises(DataError):
+                obs.validate_batch("local", self.first, batch)
+
+    def test_deadline_is_inclusive_for_both_report_and_observe(self):
+        for i in range(28):
+            self.move(i)
+            obs.observe(self.root)
+        self.move(29, 160)
+        self.assertEqual(obs.report(self.root)["status"], "IN_PROGRESS")
+        self.time.return_value += timedelta(microseconds=1)
+        self.assertEqual(obs.report(self.root)["status"], "TIMING_FAILED")
+        self.move(29, 160)
+        self.assertTrue(obs.observe(self.root)["timely"])
+        self.assertEqual(obs.report(self.root)["status"], "DEMO_ONLY")
