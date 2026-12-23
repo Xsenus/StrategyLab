@@ -1,0 +1,163 @@
+"""Offline integration with the actual Release build and invented price series."""
+
+import json
+import sys
+import tempfile
+import unittest
+from decimal import Decimal, localcontext
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import lean_replay as lean  # noqa: E402
+from compare_lean import compare, diagnose, differences  # noqa: E402
+from portfolio import simulate  # noqa: E402
+from vision import DAY, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
+
+
+def sample():
+    return dict(
+        dataset="a" * 64, mode="fixture", symbol="BTC/USDT",
+        bars=[dict(day=str(START + i * DAY), close=str(p), volume="1")
+              for i, p in enumerate((100, 150, 165, 330))],
+        rules=[dict(family="fixture", period=0, bps=10)],
+    )
+
+
+def artificial(stop=STOP):
+    return {s: [dict(day_utc=str(START + i * DAY), close=str(100 + (i * n) % 23),
+                     volume="0" if i == 130 else "1", tradable="false" if i == 130 else "true")
+                for i in range((stop - START).days)] for n, s in enumerate(SYMBOLS, 1)}
+
+
+class LeanTests(unittest.TestCase):
+    def test_inclusive_cent_boundary_and_marked_quantities(self):
+        expected = dict(day="2019-01-03", signalDay="2019-01-02", signal=0, action="NONE",
+                        cost=10.0, cash=10000.0, equity=10000.0, quantity=1.0)
+        for direction in (-1, 1):
+            for value, blocked in (("0.0099", False), ("0.0100", False), ("0.0101", True),
+                                   ("0.010000000000000000001", True)):
+                for key in ("cost", "cash", "quantity", "equity"):
+                    delta = Decimal(value) * direction
+                    if key == "quantity":
+                        delta /= 100
+                    amount = Decimal(str(expected[key])) + delta
+                    with localcontext() as context:
+                        context.prec = 5
+                        actual = dict(expected, **{key: amount})
+                        self.assertEqual(differences(expected, actual, "100"), [key] if blocked else [])
+        self.assertEqual(differences(expected, dict(expected, cash=10000.01, equity=9999.99), 1), [])
+        actual = dict(expected, quantity=Decimal("1.00000001"))
+        self.assertEqual(differences(expected, actual, "1000000.000000000001"), ["quantity"])
+        for invalid in (True, "10000", float("nan"), Decimal("Infinity")):
+            with self.assertRaisesRegex(DataError, "LEAN_NUMERIC"):
+                differences(expected, dict(expected, cash=invalid), "1")
+
+    def test_replay_preserves_clr_decimal_text(self):
+        request = sample()
+        raw = lean.invoke(request, raw=True)
+        row = json.loads(raw, parse_float=Decimal)["scenarios"][0]["rows"][0]
+        self.assertNotEqual(row["quantity"], Decimal(str(float(row["quantity"]))))
+
+    def test_exact_snapshot_both_pairs_no_latest(self):
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=artificial()) as read):
+            root, version = Path(work), "b" * 64
+            digest = lean.replay(root, version)
+            read.assert_called_once_with(root, version, validation=False)
+            folder = root / "reports" / "lean" / digest
+            manifest = (folder / "manifest.json").read_bytes()
+            self.assertEqual(sha(manifest), digest)
+            self.assertEqual(json.loads(manifest)["dataset"], version)
+            for name in ("BTC.json", "ETH.json"):
+                raw = (folder / name).read_bytes()
+                self.assertEqual(sha(raw), json.loads(manifest)["files"][name])
+                data = json.loads(raw)
+                self.assertEqual(data["engine"], "QuantConnect")
+                self.assertEqual(len(data["scenarios"]), 16)
+                for case in data["scenarios"]:
+                    self.assertEqual(len(case["rows"]), 731)
+                    self.assertEqual(case["rows"][-1]["day"], "2020-12-31")
+                    self.assertEqual(case["rows"][-1]["action"], "MARK")
+            self.assertFalse((root / "latest").exists())
+            with patch("compare_lean.read_dataset", return_value=artificial()):
+                result = compare(root, digest)
+                self.assertEqual(result["status"], "MATCH")
+                self.assertEqual(result["bars"], 32 * 731)
+                (folder / "ETH.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                    compare(root, digest)
+
+    def test_six_folds_same_signals_and_accounting(self):
+        data = artificial(VALIDATION_END)
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data) as read):
+            root, version = Path(work), "b" * 64
+            digest = lean.replay(root, version, validation=True)
+            result = compare(root, digest)
+            read.assert_called_once_with(root / "validation", version, validation=True)
+            self.assertEqual(result["status"], "MATCH", result)
+            self.assertEqual(result["bars"], 36 * 1095)
+
+    def test_known_round_trip_and_blocked_entry(self):
+        for volume in ("1", "0"):
+            request = sample()
+            request["bars"][1]["volume"] = volume
+            actual = lean.invoke(request)["scenarios"][0]["rows"]
+            _, rows = simulate([100, 150, 165, 330], [1, 0, 1, 0],
+                               [True, volume == "1", True, True], 1, 10)
+            self.assertEqual([r["action"] for r in actual],
+                             ["BUY", "SELL", "MARK"] if volume == "1"
+                             else ["BLOCKED", "NONE", "MARK"])
+            for i, (row, observed) in enumerate(zip(rows, actual, strict=True), 1):
+                expected = dict(row, day=str(START + i * DAY), signalDay=str(START + (i - 1) * DAY))
+                price = float(request["bars"][i]["close"])
+                self.assertEqual(differences(expected, observed, price), [])
+            value = 10000 * 1.1 * 0.999 / 1.001 if volume == "1" else 10000
+            self.assertAlmostEqual(actual[-1]["equity"], value, places=8)
+
+    def test_forbidden_date_bad_volume_and_unknown_input(self):
+        cases = [dict(sample(), url="other"), dict(sample(), mode="live")]
+        bad_day = sample()
+        bad_day["bars"][-1]["day"] = "2024-01-01"
+        bad_volume = sample()
+        bad_volume["bars"][1]["volume"] = "-1"
+        for request in [*cases, bad_day, bad_volume]:
+            with self.assertRaisesRegex(DataError, "LEAN_INPUT"):
+                lean.invoke(request)
+
+    def test_no_path_or_implicit_snapshot(self):
+        with patch.object(lean, "read_dataset", side_effect=AssertionError):
+            for version in (None, "latest", "../history", "a" * 63):
+                with self.assertRaisesRegex(DataError, "INVALID_ID"):
+                    lean.replay(Path("."), version)
+
+    def test_isolate_mismatch_and_keep_original_blocked(self):
+        data = artificial()
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            digest = lean.replay(root, "b" * 64)
+            from compare_lean import decisions
+
+            def faulty(prices, family, period, validation):
+                result = decisions(prices, family, period, validation)
+                if family == "sma" and period == 20:
+                    result[129] = 1 - result[129]
+                return result
+
+            with patch("compare_lean.decisions", faulty):
+                result = compare(root, digest)
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertEqual(result["first_error"], "2019-01-01")
+                issue = diagnose(root, result["digest"], 1, "2019-01-01")
+                self.assertTrue(issue["reproduced"])
+                self.assertIn("signal", issue["current_fields"])
+            replayed = diagnose(root, result["digest"], 1, "2019-01-01")
+            self.assertEqual(replayed["status"], "BLOCKED")
+            self.assertFalse(replayed["reproduced"])
+            self.assertEqual(replayed["current_fields"], [])
+            with self.assertRaisesRegex(DataError, "LEAN_CASE"):
+                diagnose(root, result["digest"], 0, "2019-01-01")
