@@ -183,17 +183,41 @@ class CalendarRecovery(unittest.TestCase):
         self.assertEqual(inventory(self.copy), saved)
         self.assertEqual(archive.execute("restore", self.copy, receipt["head"], retry)["status"], "RESTORED")
 
+    def test_empty_reservation_during_publication_survives(self):
+        obs.observe(self.source)
+        head = obs.report(self.source)["head"]
+        publish = archive.publish_new
+        for action, root, target in (("backup", self.source, self.copy),
+                                     ("restore", self.copy, self.output)):
+            before = inventory(root)
+            reserved = []
+
+            def race(stage, path, conflict):
+                path.mkdir()
+                reserved.append(path.stat())
+                publish(stage, path, conflict)
+
+            with patch.object(archive, "publish_new", race), self.assertRaisesRegex(
+                    DataError, "OBS_ARCHIVE_DESTINATION"):
+                archive.execute(action, root, head, target)
+            self.assertEqual(reserved[0].st_ino, target.stat().st_ino)
+            self.assertEqual(list(target.iterdir()), [])
+            self.assertEqual(inventory(root), before)
+            self.assertFalse(list(self.base.glob(".pending-*")))
+            target.rmdir()
+            archive.execute(action, root, head, target)
+
     def test_concurrent_backups_and_restores_do_not_replace_the_winner(self):
         obs.observe(self.source)
         head = obs.report(self.source)["head"]
-        original = Path.rename
+        original = archive.publish_new
         for action, root, target, status in (("backup", self.source, self.copy, "BACKED_UP"),
                                              ("restore", self.copy, self.output, "RESTORED")):
             barrier = Barrier(2, timeout=30)
 
-            def rename(path, to):
+            def rename(path, to, conflict):
                 barrier.wait()
-                return original(path, to)
+                return original(path, to, conflict)
 
             def attempt():
                 try:
@@ -201,7 +225,7 @@ class CalendarRecovery(unittest.TestCase):
                 except DataError as error:
                     return str(error)
 
-            with patch.object(Path, "rename", rename), ThreadPoolExecutor(2) as pool:
+            with patch.object(archive, "publish_new", rename), ThreadPoolExecutor(2) as pool:
                 tasks = [pool.submit(attempt) for _ in range(2)]
                 self.assertCountEqual([future.result() for future in tasks],
                                       [status, "OBS_ARCHIVE_DESTINATION"])
