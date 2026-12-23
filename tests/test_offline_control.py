@@ -140,6 +140,7 @@ class Control(unittest.TestCase):
         def observe(command, *, cwd, env, **options):
             self.assertEqual(env["PIP_CONFIG_FILE"], control.os.devnull)
             self.assertEqual(env["PIP_NO_INDEX"], "1")
+            self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
             self.assertNotIn("PIP_EXTRA_INDEX_URL", env)
             self.assertEqual((cwd / "lock.txt").read_bytes(),
                              (control.ROOT / "checks/requirements-control-win311.txt").read_bytes())

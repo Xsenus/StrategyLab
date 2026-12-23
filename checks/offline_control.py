@@ -175,7 +175,10 @@ def windows_control(wheels, destination):
     with tempfile.TemporaryDirectory(prefix=".control-env-", dir=parent) as tmp:
         work = Path(tmp).resolve()
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
-        env.update(TEMP=str(work), TMP=str(work), PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1")
+        # venv starts ensurepip in a separate interpreter without our -B.
+        # Keep its bytecode out of the base installation, including portable kits.
+        env.update(TEMP=str(work), TMP=str(work), PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1",
+                   PYTHONDONTWRITEBYTECODE="1")
         (work / "lock.txt").write_bytes(lock)
         python = work / "venv/Scripts/python.exe"
         pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
