@@ -215,6 +215,13 @@ File.Delete(pinnedPath);
 await Call(start, 404, study, key:"not-the-original");
 Check(!File.Exists(pinnedPath) && db.Count == 1);
 var jobBeforeRestore = db.Job!;
+// The file API reads the same stored passport even for already completed research.
+foreach (var day in new[] { "2020-02-29", "2026-02-29", "2026-04-31", "20260210", "2026-1-02", "2026-02-01 " })
+{
+    var research = new Spec("research", "ALL", "combined", 5, 120, 1, day);
+    var stored = Study.StoredSpec(JsonSerializer.SerializeToElement(research, Study.Format));
+    Check(stored == (day == "2020-02-29" ? research : null));
+}
 var nullDay = JsonElement.Parse(jobBeforeRestore.Spec.GetRawText()[..^1] + ",\"day\":null}");
 db.Job = jobBeforeRestore with { Spec = nullDay };
 await Call(start, 409, study, key:"first");
@@ -264,6 +271,7 @@ var completed = db.Job;
 db.Job = completed with { Spec = nullDay };
 await Call(start, 409, study, key:"first");
 await Call(artifacts, 503, run);
+await Call(artifacts + "/bootstrap", 503, run);
 db.Job = completed;
 async Task RejectSummary(object invalid, Spec spec, int count)
 {

@@ -98,6 +98,9 @@ class RegistryRollback(unittest.TestCase):
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
         runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
+        history = "previous = await db.Previous("
+        assert runner.count(history) == 1
+        runner = runner.replace(history, "Probe.HistoryRequested = true; " + history)
         acquire = "var acquired = await AcquireInputs("
         assert runner.count(acquire) == 1
         runner = runner.replace(acquire, "Probe.InputsRequested = true; " + acquire)
@@ -355,6 +358,11 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("extra-field", "numeric-string", "invalid-grid"):
             with self.subTest(cause=cause):
                 self.check_attempt("snapshot", cause, "failed ARTIFACT 0 0")
+
+    def test_invalid_research_day_stops_before_history_even_with_matching_id(self):
+        for day in ("2026-02-29", "20260210", "2026-04-31"):
+            with self.subTest(day=day):
+                self.check_attempt("snapshot", "research-day:" + day, "failed ARTIFACT 0 0")
 
     def test_null_day_cannot_reach_inputs_in_either_grid_mode(self):
         for mode in ("explore", "validation"):

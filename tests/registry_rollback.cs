@@ -25,6 +25,12 @@ payload = cause switch
     _ => payload
 };
 var job = new Work(Guid.NewGuid(), Guid.NewGuid(), payload, args[3]);
+if (cause.StartsWith("research-day:", StringComparison.Ordinal))
+{
+    // Match the request ID to the bad date. A mismatched ID would mask the defect.
+    var request = Nightly.ForDay(cause["research-day:".Length..]);
+    job = job with { Id = request.Id, Spec = JsonSerializer.Serialize(request.Spec, Study.Format) };
+}
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
@@ -83,10 +89,11 @@ if (stage is "snapshot" or "collision")
         if (cause == "lost" && (pool.Lease != Probe.Successor || pool.Failures != 0))
             throw new Exception("Stale failure affected the new attempt");
     }
-    if (cause is "null-day" or "extra-field" or "numeric-string" or "invalid-grid")
+    if (cause is "null-day" or "extra-field" or "numeric-string" or "invalid-grid" ||
+        cause.StartsWith("research-day:", StringComparison.Ordinal))
     {
-        if (Probe.InputsRequested || Probe.Started || Probe.Sent)
-            throw new Exception($"Invalid job reached inputs={Probe.InputsRequested}, start={Probe.Started}, send={Probe.Sent}");
+        if (Probe.HistoryRequested || Probe.InputsRequested || Probe.Started || Probe.Sent)
+            throw new Exception($"Invalid job reached history={Probe.HistoryRequested}, inputs={Probe.InputsRequested}, start={Probe.Started}, send={Probe.Sent}");
     }
     if (cause == "count-conflict" &&
         (pool.Rollbacks != 1 || pool.Updates != 1 || pool.Commits != 0 || pool.Active))
@@ -139,7 +146,7 @@ static class Probe
     internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static CancellationToken Reading;
     internal static int Renewals;
-    internal static volatile bool InputsRequested, Waiting, Ready, Started, Sent, Waited, TimedOut;
+    internal static volatile bool HistoryRequested, InputsRequested, Waiting, Ready, Started, Sent, Waited, TimedOut;
 
     internal static bool Invalid;
 

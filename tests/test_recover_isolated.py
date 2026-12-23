@@ -155,6 +155,22 @@ class QueueRecovery(QueueFixture, unittest.TestCase):
     def test_model_and_exclusions_rebuild_every_byte(self):
         self.run_recovery(True)
 
+    def test_recovery_checks_calendar_before_opening_the_snapshot(self):
+        stage = self.home / ".restore-empty"
+        stage.mkdir()
+        args = [isolated.dotnet(), isolated.HOST, "--recover-research", stage]
+        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TMP", "TEMP") if k in os.environ}
+        # A real leap day reaches the missing snapshot (3). Bad requests stop earlier (2).
+        for change, expected in (({"day": "2020-02-29"}, 3), ({"day": "2026-02-29"}, 2),
+                                 ({"day": "20260210"}, 2), ({"day": "2026-04-31"}, 2),
+                                 ({"day": None}, 2), ({"step": "1"}, 2), ({"extra": True}, 2),
+                                 ({"family": "all"}, 2)):
+            with self.subTest(change=change):
+                job = dict(spec=dict(SPEC, **change), dataset=self.version, previous=[])
+                result = subprocess.run(args, cwd=self.home, env=env, input=compact(job),
+                                        capture_output=True, timeout=15)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (expected, b"", b""))
+
     def test_request_limit_counts_bytes_and_rejects_before_end_of_input(self):
         # A valid request reaches the missing snapshot (3). Oversized input
         # must stop earlier (2), even when it would fit as decoded characters.
