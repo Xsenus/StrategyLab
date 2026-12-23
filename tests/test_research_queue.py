@@ -10,6 +10,64 @@ from test_queued_model import NIGHT, QueueFixture, vision
 from search import compact, search
 
 
+@unittest.skipUnless(sys.platform == "win32", "Requires Windows pipes")
+class ReplayDeadline(unittest.TestCase):
+    def test_receive_budget_starts_after_staging_and_rejects_late_callback(self):
+        from contextlib import nullcontext
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from grid_exchange import HEADER
+        import model_windows as sandbox
+        from research_exchange import Plan
+        import research_windows as host
+
+        plan = Plan(dict(NIGHT, day="2026-02-05"), vision.sha(b"demo"), [], False)
+        for wait, callback, accepted in ((1, 0, True), (179, 0.9, True), (180, 0, False),
+                                         (179, 1, False), (179, 22, False)):
+            with self.subTest(wait=wait, callback=callback), tempfile.TemporaryDirectory() as tmp:
+                elapsed = 0
+                delivered = []
+
+                def stage(folder, *, research):
+                    nonlocal elapsed
+                    self.assertTrue(research)
+                    folder.mkdir()
+                    elapsed += 181
+
+                def launch(folder, sid, source, *, feed, seconds):
+                    self.assertEqual((elapsed, seconds), (181, 180))
+
+                    def finished(process, delay):
+                        nonlocal elapsed
+                        elapsed += wait
+                        return 0
+
+                    def consume(data):
+                        nonlocal elapsed
+                        delivered.append(data)
+                        elapsed += callback
+                        feed(data)
+
+                    read, write = os.pipe()
+                    with os.fdopen(read, "rb", buffering=0) as reader, os.fdopen(write, "wb", buffering=0) as writer, \
+                            patch.object(sandbox, "wait", finished), patch.object(sandbox, "exit_code", return_value=True):
+                        writer.write(HEADER.pack(b"V", 1) + b"x")
+                        sandbox._receive(None, reader, consume, seconds)
+
+                with patch.object(sandbox, "_workspace", return_value=nullcontext((Path(tmp), "profile"))), \
+                        patch.object(sandbox, "container", return_value=nullcontext(None)), \
+                        patch.object(host, "stage_runtime", stage), patch.object(sandbox, "launch", launch), \
+                        patch.object(sandbox, "time", SimpleNamespace(monotonic=lambda: elapsed)):
+                    if accepted:
+                        self.assertEqual(host.role(plan, b"{}", True).result, b"x")
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            host.role(plan, b"{}", True)
+                self.assertEqual(len(delivered), int(wait < 180))
+
+
 @unittest.skipUnless(sys.platform == "win32", "Requires Windows AppContainer")
 class ResearchQueue(QueueFixture, unittest.TestCase):
     def setUp(self):
