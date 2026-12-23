@@ -142,6 +142,30 @@ class LeanTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "LEAN_INPUT"):
                 lean.invoke(request)
 
+    def test_native_full_range_sma_rounding_remains_blocked(self):
+        data = artificial()
+        bars = data["BTC/USDT"]
+        for bar in bars:
+            bar["close"] = "9999999999999998.000000000000"
+        bars[128]["close"] = "9999999999999997.999999999999"
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            key = lean.replay(root, "d" * 64)
+            result = compare(root, key)
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertEqual(result["first_error"], "2019-01-01")
+            path = root / "reports" / "comparison" / result["digest"] / "comparison.json"
+            first = json.loads(path.read_bytes())["cases"][0]["issues"][0]
+            self.assertEqual(first["python"]["signal"], 1)
+            self.assertEqual(first["lean"]["signal"], 0)
+            self.assertTrue(first["lean"]["smaPrecisionLoss"])
+            self.assertIn("smaPrecisionLoss", first["fields"])
+            self.assertIn("signal", first["fields"])
+            self.assertEqual(differences(first["python"], dict(first["python"], smaPrecisionLoss=True),
+                                         bars[130]["close"]), ["smaPrecisionLoss"])
+
     def test_no_path_or_implicit_snapshot(self):
         with patch.object(lean, "read_dataset", side_effect=AssertionError):
             for version in (None, "latest", "../history", "a" * 63):

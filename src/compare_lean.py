@@ -28,6 +28,11 @@ def amount(value):
 def differences(expected, actual, price):
     changed = [key for key in ("day", "signalDay", "signal", "action")
                if actual[key] != expected[key]]
+    precision_loss = actual.get("smaPrecisionLoss", False)
+    if type(precision_loss) is not bool:
+        raise DataError("LEAN_NUMERIC")
+    if precision_loss:
+        changed.append("smaPrecisionLoss")
     with localcontext() as ctx:
         ctx.prec = 96
         close = amount(Decimal(str(price)))
