@@ -1,0 +1,246 @@
+"""Synthetic tests for the standalone Windows model boundary. No network or database."""
+
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+if sys.platform == "win32":
+    sys.path.insert(0, str(SRC))
+    import model_windows as model
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows AppContainer")
+class IsolatedModel(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(tempfile, "tempdir", str(self.home)))
+        self.profiles = []
+        original_delete = model.delete_profile
+
+        def remove(name):
+            result = original_delete(name)
+            self.profiles.append((name, result))
+            return result
+
+        self.enterContext(patch.object(model, "delete_profile", remove))
+
+    def check_clean(self, count):
+        self.assertEqual(len(self.profiles), count)
+        self.assertEqual(len({name for name, result in self.profiles}), count)
+        for name, result in self.profiles:
+            self.assertEqual(result, 0)
+            self.assertFalse((Path(os.environ["LOCALAPPDATA"]) / "Packages" / name).exists())
+        self.assertEqual(list(self.home.glob("sl-model-*")), [])
+
+    def use_fixture(self, script):
+        entry = self.home / "model_windows.py"
+        shutil.copyfile(model.__file__, entry)
+        (self.home / "agents_lab.py").write_text(script, encoding="utf-8")
+        self.enterContext(patch.object(model, "__file__", str(entry)))
+
+    def test_normal_model_matches_direct_calls(self):
+        import agents_lab
+        from indicators import COMBOS
+        from research import candidate
+        from vision import SYMBOLS
+
+        options = [candidate(s, f, n) for s in SYMBOLS for f in COMBOS for n in range(5, 121)]
+        training = [dict(candidate("ETH/USDT", "sma", n), edge=1., stress=2., late=.1,
+                         dd=0., holdDD=0., cycles=5) for n in range(10, 66)]
+        for reference, isolated, args in (
+            (agents_lab.propose, model.propose, (options, training, 733421, 3)),
+            (agents_lab.critique, model.critique, (dict(training[0], net=1.), [1.] * 366, 733421)),
+        ):
+            self.assertEqual(isolated(*args), reference(*args))
+        self.check_clean(2)
+
+    def test_only_selected_fields_and_read_only_input(self):
+        self.enterContext(patch.dict(os.environ, {"SL_TEST_CANARY": "synthetic"}))
+        canary = self.home / "operator.txt"
+        canary.write_bytes(b"synthetic")
+        self.use_fixture(f"""
+from pathlib import Path
+import os, subprocess, sys
+def propose(options, training, seed, budget):
+    blocked = []
+    for path, mode in [(Path({str(canary)!r}), "rb"), (Path(__file__), "r+b")]:
+        try:
+            with path.open(mode):
+                blocked.append(False)
+        except PermissionError:
+            blocked.append(True)
+    try:
+        os.write(sys.stdin.fileno(), b"x")
+        blocked.append(False)
+    except OSError:
+        blocked.append(True)
+    try:
+        subprocess.run([sys.executable, "-V"], capture_output=True, timeout=5,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        blocked.append(False)
+    except OSError as exc:
+        blocked.append(exc.winerror)
+    return [blocked, os.getenv("SL_TEST_CANARY"), options, training]
+""")
+        item = dict(id="synthetic", family="sma", period=10, symbol="ETH/USDT")
+        row = dict(item, edge=1., stress=2., late=.1, dd=0., holdDD=0., cycles=5)
+        answer = model.propose([dict(item, prices=[10])], [dict(row, proposal="unused")], 1, 3)
+        self.assertEqual(answer, [[True, True, True, 367], None, [item], [row]])
+        self.check_clean(1)
+
+    def test_rejects_bad_output_and_times_out(self):
+        self.use_fixture("""
+import os, sys, time
+def propose(options, training, seed, budget):
+    if seed == 1:
+        sys.stdout.buffer.write(b"x" * 100000)
+    elif seed == 2:
+        print('{"a":1,"a":2}', end="", flush=True)
+        os._exit(0)
+    elif seed == 3:
+        time.sleep(20)
+    else:
+        raise RuntimeError()
+    return []
+""")
+        with self.assertRaisesRegex(ValueError, "AUDIT_MODEL_ISOLATION"):
+            model._request("propose", ["x" * model.MAX_INPUT])
+        self.check_clean(0)
+        for seed in range(1, 5):
+            with self.subTest(seed=seed), patch.object(model, "WALL_SECONDS", 1 if seed == 3 else 30):
+                with self.assertRaisesRegex(ValueError, "AUDIT_MODEL_ISOLATION") as captured:
+                    model.propose([], [], seed, 3)
+                cause = captured.exception.__cause__
+                if seed == 3:
+                    self.assertIsInstance(cause, TimeoutError)
+                else:
+                    self.assertEqual(str(cause), {1: "AUDIT_MODEL_REPLY", 2: "", 4: "AUDIT_MODEL_EXIT"}[seed])
+                self.check_clean(seed)
+
+    def test_queue_requires_the_host_before_creating_a_profile(self):
+        with patch.dict(os.environ, {"STRATEGYLAB_WINDOWS_QUEUE": "1"}), \
+                patch.object(model, "create_profile", side_effect=AssertionError("Unmanaged profile")):
+            for name in (None, "", "wrong", "StrategyLab.Model." + "a" * 31):
+                with self.subTest(name=name):
+                    if name is None:
+                        os.environ.pop("STRATEGYLAB_MODEL_PIPE", None)
+                    else:
+                        os.environ["STRATEGYLAB_MODEL_PIPE"] = name
+                    with self.assertRaisesRegex(ValueError, "AUDIT_MODEL_ISOLATION") as raised:
+                        model.propose([], [], 1, 3)
+                    self.assertEqual(str(raised.exception.__cause__), "AUDIT_MODEL_PIPE")
+            self.check_clean(0)
+
+    def test_isolated_model_inside_the_windows_worker_budget(self):
+        # Exercise the actual environment allowlist and Windows job without a queue or DB.
+        host = SRC.parent / "checks" / "WorkerBudgetProbe"
+        subprocess.run(["dotnet", "build", host, "-c", "Release"], check=True,
+                       stdout=subprocess.PIPE, timeout=90)
+        root = self.home
+        src = root / "src"
+        src.mkdir()
+        for name in ("model_windows.py", "worker_windows.py"):
+            shutil.copyfile(SRC / name, src / name)
+        (src / "search.py").write_text("""
+import ctypes as c
+from contextlib import contextmanager
+import json
+import msvcrt
+import os
+from pathlib import Path
+import sys
+import time
+import model_windows as model
+
+assert "STRATEGYLAB_PASSWORD" not in os.environ
+assert "STRATEGYLAB_MODEL_PIPE" in os.environ
+mode = sys.stdin.read()
+original = model._workspace
+
+@contextmanager
+def observe():
+    with original() as (root, profile):
+        assert profile and root.parent == Path.cwd()
+        with open("allocated.jsonl", "a", encoding="utf-8") as file:
+            print(json.dumps([str(root), profile]), file=file)
+        if mode == "early":
+            os._exit(0)
+        yield root, profile
+
+def wait_for_model(process, reader):
+    handle = msvcrt.get_osfhandle(reader.fileno())
+    available = model.D()
+    while not available.value:
+        model.check(model.peek(handle, None, 0, None, c.byref(available), None))
+        if model.wait(process, 10) != 258:
+            raise RuntimeError("model exited")
+    if os.read(reader.fileno(), available.value) != b"ready":
+        raise RuntimeError("not running")
+    print("model-ready", flush=True)
+    time.sleep(40)
+    raise RuntimeError("expected termination")
+
+model._workspace = observe
+if mode == "interrupt":
+    model._receive = wait_for_model
+for i in range(2):
+    assert model.propose([], [], 1, 3 if mode != "interrupt" else 4) == [True, True]
+print("OK")
+""", encoding="ascii")
+        (src / "agents_lab.py").write_text("""
+import ctypes as c
+import os, sys, time
+import numpy
+
+def propose(options, training, seed, budget):
+    status = c.c_int()
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    if not kernel.IsProcessInJob(c.c_void_p(-1), None, c.byref(status)):
+        raise OSError()
+    if budget == 4:
+        sys.stdout.buffer.write(b"ready")
+        sys.stdout.buffer.flush()
+        time.sleep(40)
+    return [bool(status.value), "STRATEGYLAB_PASSWORD" not in os.environ and
+            "STRATEGYLAB_MODEL_PIPE" not in os.environ]
+""", encoding="ascii")
+        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+        env.update(STRATEGYLAB_PASSWORD="SYNTHETIC", TEMP=str(root), TMP=str(root))
+        sentinel = root / "sl-model-unrelated"
+        sentinel.mkdir()
+        (sentinel / "unchanged").touch()
+        records = root / "allocated.jsonl"
+        for mode, output, count in (("normal", b"OK", 2), ("early", b"", 1), ("interrupt", b"stopped", 1)):
+            with self.subTest(mode=mode):
+                records.unlink(missing_ok=True)
+                option = "stop-model" if mode == "interrupt" else "model"
+                result = subprocess.run(
+                    [shutil.which("dotnet"), host / "bin/Release/net10.0/WorkerBudgetProbe.dll",
+                     sys.executable, root, "4096", option], cwd=root, input=mode.encode(), env=env,
+                    capture_output=True, timeout=80)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), output)
+                pairs = [json.loads(line) for line in records.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(pairs), count)
+                self.assertEqual(len({name for path, name in pairs}), count)
+                for path, name in pairs:
+                    self.assertFalse(Path(path).exists())
+                    self.assertFalse((Path(os.environ["LOCALAPPDATA"]) / "Packages" / name).exists())
+                self.assertTrue((sentinel / "unchanged").is_file())
+
+    def test_runtime_prunes_unrelated_trees(self):
+        for name in ("test", "tests", "site-packages", "__pycache__", "ensurepip"):
+            directory = self.home / name
+            directory.mkdir()
+            (directory / "unrelated.py").touch()
+        allowed = self.home / "library.py"
+        allowed.touch()
+        (self.home / "notes.txt").touch()
+        self.assertEqual(list(model._modules(self.home, {".py"})), [allowed])
