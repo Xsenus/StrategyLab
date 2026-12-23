@@ -170,16 +170,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, "AUDIT_FAILED", stop);
                     return;
                 }
-                using var doc = JsonDocument.Parse(storage.Summary(digest));
-                var m = doc.RootElement;
-                if (m.GetProperty("dataset").GetString() != job.Dataset ||
-                    m.GetProperty("spec").Deserialize<Spec>(JsonSerializerOptions.Web) !=
-                    JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web))
-                    throw new InvalidDataException();
-                var rows = m.GetProperty("rows");
+                var report = new ReportFiles(storage, digest, job.Dataset, spec);
+                var rows = report.Rows;
                 if (spec.Mode == "research")
                 {
-                    var study = m.GetProperty("research");
+                    var study = report.Summary.GetProperty("research");
                     var enabled = study.GetProperty("model").GetBoolean();
                     if (profiles != null && !await profiles.ConfirmAsync(enabled, token))
                     {
@@ -192,14 +187,10 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                         picks.Any(r => previous.Contains(r.GetProperty("id").GetString())))
                         throw new InvalidDataException();
                 }
-                foreach (var row in rows.EnumerateArray())
-                {
-                    token.ThrowIfCancellationRequested();
-                    storage.Artifact(digest, row.GetProperty("id").GetString()!, row.GetProperty("hash").GetString()!);
-                }
+                report.CheckVariants(token);
                 token.ThrowIfCancellationRequested();
-                if (m.TryGetProperty("bootstrap", out var hash)) storage.Artifact(digest, "bootstrap", hash.GetString()!);
-                await db.Complete(job, m.GetProperty("fingerprint").GetString()!, digest, rows.GetArrayLength(), token);
+                report.ReadBootstrap();
+                await db.Complete(job, report.Fingerprint, digest, rows.GetArrayLength(), token);
             }
             finally
             {

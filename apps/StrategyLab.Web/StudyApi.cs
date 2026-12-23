@@ -77,11 +77,67 @@ record Study(Spec Passport, string Dataset, int Budget)
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"StrategyLab/study-run-v1/{study}/{key}")).AsSpan(0, 16));
 }
 
+// Validate the same manifest and member identities before committing a job
+// and before exposing its files. The worker performs the numerical audit.
+sealed class ReportFiles
+{
+    static readonly JsonDocumentOptions Options = new() { AllowDuplicateProperties = false };
+    readonly Storage storage;
+    readonly string digest;
+    readonly Spec spec;
+
+    public JsonElement Summary { get; }
+    public JsonElement Rows => Summary.GetProperty("rows");
+    public string Fingerprint => Summary.GetProperty("fingerprint").GetString()!;
+    public string? BootstrapHash { get; }
+
+    public ReportFiles(Storage storage, string digest, string dataset, Spec spec)
+    {
+        this.storage = storage;
+        this.digest = digest;
+        this.spec = spec;
+        Summary = JsonElement.Parse(storage.Summary(digest), Options);
+        int count = Rows.GetArrayLength();
+        var hasBootstrap = Summary.TryGetProperty("bootstrap", out var hash);
+        if (Summary.GetProperty("dataset").GetString() != dataset ||
+            Summary.GetProperty("spec").Deserialize<Spec>(Study.Format) != spec ||
+            !Storage.IsDigest(Fingerprint) ||
+            Summary.GetProperty("protocol").GetString() != StudyApi.ProtocolSha256 ||
+            (spec.Mode == "validation") != hasBootstrap ||
+            (spec.Mode == "research" ? count is not (3 or 6) : !spec.Valid() || spec.VariantCount() != count))
+            throw new InvalidDataException();
+        if (hasBootstrap)
+        {
+            BootstrapHash = hash.GetString();
+            if (!Storage.IsDigest(BootstrapHash)) throw new InvalidDataException();
+        }
+    }
+
+    public byte[]? ReadBootstrap() => BootstrapHash == null ? null :
+        storage.Artifact(digest, "bootstrap", BootstrapHash);
+
+    public void CheckVariants(CancellationToken token, Action<string, string>? onFile = null)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in Rows.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            var name = item.GetProperty("id").GetString();
+            var sha256 = item.GetProperty("hash").GetString()!;
+            if (name == null || !names.Add(name) || !spec.Includes(name) || !Storage.IsDigest(sha256))
+                throw new InvalidDataException();
+            using var detail = JsonDocument.Parse(storage.Artifact(digest, name, sha256), Options);
+            if (detail.RootElement.GetProperty("id").GetString() != name) throw new InvalidDataException();
+            onFile?.Invoke(name, sha256);
+        }
+    }
+}
+
 static partial class StudyApi
 {
     // Same pin as src/search.py. The route probe checks both against the exact
     // bytes of protocol/search-v1.json, independently of any report metadata.
-    const string ProtocolSha256 = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49";
+    internal const string ProtocolSha256 = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49";
 
     static IResult Error(int status, string error) => Results.Json(new { error }, statusCode: status);
 
@@ -161,39 +217,19 @@ static partial class StudyApi
     {
         var id = run.Id;
         var digest = run.Digest ?? throw new InvalidDataException();
-        var options = new JsonDocumentOptions { AllowDuplicateProperties = false };
-        var summary = JsonElement.Parse(storage.Summary(digest), options);
-        var spec = run.Spec.Deserialize<Spec>(Study.Format);
-        var hasBootstrap = summary.TryGetProperty("bootstrap", out var hash);
-        if (summary.GetProperty("dataset").GetString() != run.Dataset ||
-            spec == null || summary.GetProperty("spec").Deserialize<Spec>(Study.Format) != spec ||
-            !Storage.IsDigest(run.Fingerprint) || summary.GetProperty("fingerprint").GetString() != run.Fingerprint ||
-            summary.GetProperty("protocol").GetString() != ProtocolSha256 ||
-            (spec.Mode == "validation") != hasBootstrap ||
-            (spec.Mode == "research" ? run.Variants is not (3 or 6) : !spec.Valid() || spec.VariantCount() != run.Variants) ||
-            summary.GetProperty("rows").GetArrayLength() != run.Variants)
+        var spec = run.Spec.Deserialize<Spec>(Study.Format) ?? throw new InvalidDataException();
+        var report = new ReportFiles(storage, digest, run.Dataset, spec);
+        if (report.Fingerprint != run.Fingerprint || report.Rows.GetArrayLength() != run.Variants)
             throw new InvalidDataException();
         var files = new List<object>();
-        byte[]? bootstrap = null;
-        if (hasBootstrap)
-        {
-            bootstrap = storage.Artifact(digest, "bootstrap", hash.GetString()!);
-            files.Add(new { name = "bootstrap", sha256 = hash.GetString(), url = $"/runs/{id}/artifacts/bootstrap" });
-        }
-        else if (bootstrapOnly) return (summary, null, files);
+        var bootstrap = report.ReadBootstrap();
+        if (bootstrap != null)
+            files.Add(new { name = "bootstrap", sha256 = report.BootstrapHash, url = $"/runs/{id}/artifacts/bootstrap" });
+        else if (bootstrapOnly) return (report.Summary, null, files);
         files.Add(new { name = "summary", sha256 = digest, url = $"/api/jobs/{id}" });
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in summary.GetProperty("rows").EnumerateArray())
-        {
-            var name = item.GetProperty("id").GetString();
-            var sha256 = item.GetProperty("hash").GetString()!;
-            if (name == null || !names.Add(name) || !spec.Includes(name) || !Storage.IsDigest(sha256))
-                throw new InvalidDataException();
-            using var detail = JsonDocument.Parse(storage.Artifact(digest, name, sha256), options);
-            if (detail.RootElement.GetProperty("id").GetString() != name) throw new InvalidDataException();
-            files.Add(new { name, sha256, url = $"/api/jobs/{id}/variants/{name}" });
-        }
-        return (summary, bootstrap, files);
+        report.CheckVariants(CancellationToken.None, (name, sha256) =>
+            files.Add(new { name, sha256, url = $"/api/jobs/{id}/variants/{name}" }));
+        return (report.Summary, bootstrap, files);
     }
 
     public static void MapStudyApi(this WebApplication app, Storage storage, Registry db)

@@ -48,15 +48,26 @@ for name in Path("inputs.txt").read_text(encoding="utf-8").splitlines():
             copy.unlink()
         else:
             raise ValueError("input can be replaced")
-detail = b"{}"
-summary = json.dumps(dict(
-    spec=request["spec"], dataset=request["dataset"], fingerprint="a" * 64,
-    rows=[dict(id="ETH-momentum-10", hash=sha256(detail).hexdigest())],
-)).encode()
+spec = request["spec"]
+keys = ["ETH-momentum-10"]
+if spec["mode"] == "validation":
+    keys = [f"{symbol}-{family}-{(n * pct + 50) // 100}"
+            for symbol in ("BTC", "ETH")
+            for family, periods in (("sma", [20, 50, 100]), ("momentum", [20, 60, 120]))
+            for n in periods for pct in (75, 100, 125)]
+files = {key: json.dumps(dict(id=key)).encode() for key in keys}
+rows = [dict(id=key, hash=sha256(content).hexdigest()) for key, content in files.items()]
+report = dict(spec=spec, dataset=request["dataset"], fingerprint="a" * 64, rows=rows,
+              protocol="cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49")
+if spec["mode"] == "validation":
+    files["bootstrap"] = b"{}"
+    report["bootstrap"] = sha256(files["bootstrap"]).hexdigest()
+summary = json.dumps(report).encode()
 digest = sha256(summary).hexdigest()
 dest = Path(sys.argv[-1]) / "search" / digest
 dest.mkdir(parents=True, exist_ok=True)
-(dest / "ETH-momentum-10.json").write_bytes(detail)
+for key, content in files.items():
+    (dest / (key + ".json")).write_bytes(content)
 (dest / "summary.json").write_bytes(summary)
 print(digest)
 """
@@ -143,7 +154,7 @@ class RegistryRollback(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
         if stage not in ("lease", "exit"):
-            self.assertEqual(started.exists(), stage == "collision" or cause == "response"
+            self.assertEqual(started.exists(), stage == "collision" or cause in ("response", "count-conflict")
                              or not expected.startswith("failed "))
 
     def test_worker_must_send_one_final_digest_and_no_other_output(self):
@@ -279,6 +290,40 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("deadline", "shutdown"):
             with self.subTest(cause=cause):
                 self.check_attempt("commit", cause, "commit completed - 1")
+
+    def test_invalid_files_cannot_complete_a_run_with_a_valid_digest(self):
+        target = self.work / "src" / ("grid_windows.py" if sys.platform == "win32" else "search.py")
+        original = target.read_bytes()
+        final = b"summary = json.dumps(report).encode()"
+        self.assertEqual(original.count(final), 1)
+        cases = [
+            ("explore", 'report["protocol"] = "0"*64'),
+            ("explore", 'report["fingerprint"] = "z"*64'),
+            ("explore", 'report["spec"]["extra"] = True'),
+            ("explore", 'report["rows"] = []'),
+            ("explore", 'report["bootstrap"] = sha256(b"{}").hexdigest(); files["bootstrap"] = b"{}"'),
+            ("explore", 'files["BTC-momentum-10"] = files[keys[0]]; rows[0]["id"] = "BTC-momentum-10"'),
+            ("explore", 'files[keys[0]] = b\'{"id":"other"}\'; rows[0]["hash"] = sha256(files[keys[0]]).hexdigest()'),
+            ("explore", 'files[keys[0]] = b\'{"id":"other","id":"ETH-momentum-10"}\'; '
+                        'rows[0]["hash"] = sha256(files[keys[0]]).hexdigest()'),
+            ("explore", 'summary = b\'{"rows":[],\' + json.dumps(report).encode()[1:]'),
+            ("validation", 'rows.pop()'),
+            ("validation", 'rows[-1] = rows[0]'),
+            ("validation", 'del report["bootstrap"]'),
+        ]
+        try:
+            for mode, change in cases:
+                with self.subTest(mode=mode, change=change):
+                    edit = change.encode("ascii")
+                    if not change.startswith("summary ="):
+                        edit += b"\n" + final
+                    target.write_bytes(original.replace(final, edit))
+                    self.check_attempt("snapshot", "response", "failed ARTIFACT 0 0", mode)
+        finally:
+            target.write_bytes(original)
+
+    def test_conflicting_registered_variant_count_rolls_back(self):
+        self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")
 
     def test_normal_publication(self):
         self.check_attempt("update", "none", "commit completed - 1")
