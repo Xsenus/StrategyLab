@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import UTC, date, datetime, time
+from itertools import pairwise
 import json
 from pathlib import Path
 import sys
@@ -52,6 +53,7 @@ def daily(day, entries, now):
     entries.sort(key=lambda e: (e[0], e[1]["observation"]))
     identity = terminal = None
     checks = []
+    updates = []
     for _, data, job in entries:
         if job is not None:
             job = dict(job, created=datetime.fromisoformat(job["created"]),
@@ -59,10 +61,17 @@ def daily(day, entries, now):
             key = job["id"], job["dataset"], job["created"]
             require(identity is None or identity == key, "CALENDAR_CONFLICT")
             identity = key
+            updates.append((job["updated"], job["attempts"]))
         if data["status"] in TERMINAL:
             require(terminal is None or terminal == job, "CALENDAR_CONFLICT")
             terminal = job
         checks.append(data)
+    # Old snapshots can be observed again later. Use registry time to
+    # check retries, allowing equal timestamps and progress resets.
+    updates.sort()
+    require(all(a[1] <= b[1] for a, b in pairwise(updates)), "CALENDAR_CONFLICT")
+    if terminal is not None:
+        require(updates[-1] == (terminal["updated"], terminal["attempts"]), "CALENDAR_CONFLICT")
     complete = next((c for c in checks if c["status"] == "COMPLETE"), None)
     if complete:
         status = "TIMELY" if complete["byDeadline"] else "LATE"
