@@ -85,7 +85,7 @@ def daily(day, entries, now):
                 firstCompleteUtc=complete["observedUtc"] if complete else None, checks=checks)
 
 
-def review(root, index, digest, first):
+def review(root, index, digest, first, *, include_jobs=False):
     now = morning.utc_clock()
     root = root.resolve()
     folder = index.resolve().parent
@@ -106,7 +106,11 @@ def review(root, index, digest, first):
         key = require_id(item["observation"])
         require(key not in seen, "CALENDAR_DUPLICATE")
         seen.add(key)
-        calendar[day].append(read_entry(root, folder, item, day, demo, now))
+        stamp, check, job = read_entry(root, folder, item, day, demo, now)
+        if include_jobs:
+            # Expose only the already verified receipt job to the pilot cross-check.
+            check["job"] = job
+        calendar[day].append((stamp, check, job))
     days = [daily(day, entries, now) for day, entries in calendar.items()]
     timely = sum(row["status"] == "TIMELY" for row in days)
     any_timely = sum(any(c["byDeadline"] for c in row["checks"]) for row in days)

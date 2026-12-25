@@ -10,7 +10,7 @@ import sys
 import morning
 import morning_calendar
 import observation
-from dataset import require_id
+from dataset import ROOT, require_id, verified
 from vision import DataError
 
 
@@ -37,7 +37,83 @@ def verdict(reports, controls, together):
     return "DEMO_ONLY" if "DEMO_ONLY" in statuses else "REVIEW_REQUIRED"
 
 
-def review(pilot, head, root, index, digest):
+def registry_days(root, path, digest, previous, prior_digest, reports):
+    """Run L21 on the full export, then project just the pilot's research jobs."""
+    # The standalone L21 tools live beside src. Keep the calendar-only CLI
+    # independent of checks until the operator explicitly supplies an export.
+    checks = str(ROOT / "checks")
+    if checks not in sys.path:
+        sys.path.insert(0, checks)
+    try:
+        from attempt_ledger import build
+    except ImportError as error:
+        raise DataError("PILOT_REGISTRY_DEPENDENCIES") from error
+
+    raw = verified(path, require_id(digest))
+    earlier = verified(previous, require_id(prior_digest)) if previous is not None else None
+    ledger = build(root, raw, previous=earlier)
+    # L21 omits progress (including failed and cancelled jobs). Read it from
+    # the same verified bytes, never by reopening the mutable export path.
+    archive = json.loads(raw, object_pairs_hook=morning.unique)
+    by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
+    days = set(by_id.values())
+    selected = {}
+    now = morning.timestamp(reports["checkedUtc"])
+    for row in archive["jobs"]:
+        spec = row["spec"]
+        claimed = spec.get("day") if spec["mode"] == "research" else None
+        day = by_id.get(row["id"])
+        if day is None and claimed not in days:
+            continue
+        error = f"PILOT_REGISTRY_MISMATCH {day or claimed}"
+        morning.require(day == claimed and day not in selected, error)
+        result = ledger["results"].get(row["fingerprint"])
+        job = {key: row[key] for key in ("id", "dataset", "state", "attempts", "progress", "error")}
+        job.update(created=morning.timestamp(row["created_at"], error),
+                   updated=morning.timestamp(row["updated_at"], error),
+                   digest=result["digest"] if result else None,
+                   variants=len(result["rows"]) if result else 0)
+        morning.require(job["created"].astimezone(morning.NSK).date().isoformat() == day
+                        and job["updated"] <= now
+                        and (job["state"] != "completed" or job["error"] is None), error)
+        selected[day] = job
+    info = dict(sha256=ledger["registry"], jobs=len(archive["jobs"]), inWindow=len(selected))
+    if previous is not None:
+        info["previousSha256"] = prior_digest
+    return selected, info
+
+
+def match_registry(row, final):
+    # A missing entry in /api/state (last 100 jobs) is not evidence that
+    # the registry is empty. Nor does an export prove a report was observed.
+    day = row["day"]
+    error = f"PILOT_REGISTRY_MISMATCH {day}"
+    link = "NO_REGISTRY_JOB" if final is None else "NO_JOB_OBSERVED"
+    for check in row["checks"]:
+        saved = check["job"]
+        if saved is None:
+            continue
+        seen = dict(saved, created=morning.timestamp(saved["created"]),
+                    updated=morning.timestamp(saved["updated"]))
+        morning.require(final is not None, error)
+        if check["status"] in morning_calendar.TERMINAL:
+            morning.require(seen == final, error)
+            link = "TERMINAL_MATCH"
+        else:
+            morning.require(all(seen[k] == final[k] for k in ("id", "dataset", "created"))
+                            and seen["updated"] <= final["updated"]
+                            and seen["attempts"] <= final["attempts"], error)
+            if link == "NO_JOB_OBSERVED":
+                link = "INTERMEDIATE_ONLY"
+    return dict(registryLink=link, registryState=final["state"] if final else None,
+                registryAttempts=final["attempts"] if final else None)
+
+
+def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None,
+           previous_registry=None, previous_digest=None):
+    morning.require((registry is None) == (registry_digest is None)
+                    and (previous_registry is None) == (previous_digest is None)
+                    and (previous_registry is None or registry is not None), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
     controls = observation.report(pilot, first_30=True)
@@ -46,7 +122,7 @@ def review(pilot, head, root, index, digest):
     spec = controls["spec"]
     started = datetime.fromisoformat(spec["started"])
     first = date.fromisoformat(spec["first_report"])
-    reports = morning_calendar.review(root, index, digest, first)
+    reports = morning_calendar.review(root, index, digest, first, include_jobs=registry is not None)
     morning.require(controls["last_report_date"] == reports["lastDay"], "PILOT_WINDOW")
     by_day = {row["day"]: row for row in controls["calendar"]}
     upcoming = dict(status="UPCOMING", attempts=0, timely=False, errors=[])
@@ -57,7 +133,7 @@ def review(pilot, head, root, index, digest):
                "costs_days_1_15", "costs_days_16_30", "max_drawdown_pct")
     totals = {key: {k: item[k] for k in metrics}
               for key, item in controls["controls_first_30"].items()}
-    return dict(
+    result = dict(
         schema="pilot-review-v1", checkedUtc=reports["checkedUtc"], mode=spec["mode"],
         firstDay=reports["firstDay"], lastDay=reports["lastDay"], required=reports["required"],
         morning=dict(scope=reports["scope"], indexSha256=reports["indexSha256"],
@@ -68,6 +144,14 @@ def review(pilot, head, root, index, digest):
         timelyTogether=together, calendar=days, accepted=False,
         status=verdict(reports, controls, together),
     )
+    if registry is not None:
+        jobs, info = registry_days(root.resolve(), registry, registry_digest, previous_registry,
+                                   previous_digest, reports)
+        for day, report in zip(days, reports["calendar"], strict=True):
+            day.update(match_registry(report, jobs.get(day["day"])))
+        info["terminalMatches"] = sum(d["registryLink"] == "TERMINAL_MATCH" for d in days)
+        result["registry"] = info
+    return result
 
 
 def main(argv=None):
@@ -77,11 +161,18 @@ def main(argv=None):
     cli.add_argument("--root", type=Path, required=True, help="L27 report directory")
     cli.add_argument("--index", type=Path, required=True, help="L27 calendar index")
     cli.add_argument("--sha256", required=True, help="Pinned SHA-256 of the L27 index")
+    cli.add_argument("--registry", type=Path, help="Full registry export from the drained queue")
+    cli.add_argument("--registry-sha256", help="Independently retained SHA-256 of the full export")
+    cli.add_argument("--previous-registry", type=Path, help="Older trusted export of the same queue")
+    cli.add_argument("--previous-sha256", help="Independently retained SHA-256 of the older export")
     args = cli.parse_args(argv)
     try:
-        result = review(args.pilot, args.head, args.root, args.index, args.sha256)
+        result = review(args.pilot, args.head, args.root, args.index, args.sha256,
+                        registry=args.registry, registry_digest=args.registry_sha256,
+                        previous_registry=args.previous_registry, previous_digest=args.previous_sha256)
     except DataError as error:
-        print(str(error).partition(" ")[0], file=sys.stderr)
+        code = str(error).partition(" ")[0]
+        print(error if code == "PILOT_REGISTRY_MISMATCH" else code, file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, ArithmeticError,
             AttributeError, RuntimeError):
