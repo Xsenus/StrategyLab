@@ -62,10 +62,15 @@ if (stage == "lease" || stage == "exit")
     bool stopped = false;
     try { await execution.WaitAsync(TimeSpan.FromSeconds(12)); }
     catch (OperationCanceledException) when (host.IsCancellationRequested) { stopped = true; }
-    if (cause is "late" or "history-late" or "history-snapshot") Probe.Resume.SetResult();
+    if (cause is "late" or "history-late" or "history-read" or "history-snapshot") Probe.Resume.SetResult();
     if (historyLease)
     {
-        await Probe.HistoryClosed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        // Disposing the connection precedes the continuation in Open.
+        // Observe the entire cleanup, including any late snapshot disposal.
+        var cleanup = Probe.Cleanup ?? throw new Exception("Missing late input cleanup");
+        await cleanup.WaitAsync(TimeSpan.FromSeconds(3));
+        if (!Probe.HistoryClosed || Probe.LateEof != (cause is "history-late" or "history-read"))
+            throw new Exception("Missing connection disposal or late successful history read");
         if (!Probe.FullHistoryQuery) throw new Exception("Filtered jobs before checking stored passports");
         if (!Probe.HistoryRequested || Probe.Renewals != 2 || !Probe.Reading.IsCancellationRequested ||
             Probe.OpenedSnapshot != (cause == "history-snapshot"))
@@ -160,7 +165,8 @@ static class Probe
     internal static readonly Guid Successor = Guid.NewGuid();
     internal static readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal static readonly TaskCompletionSource HistoryClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal static Task? Cleanup;
+    internal static bool HistoryClosed, LateEof;
     internal static volatile bool OpenedSnapshot, FullHistoryQuery;
     internal static CancellationToken Reading;
     internal static int Renewals;
@@ -180,6 +186,23 @@ static class Probe
         if (Stage != "collision" || !Invalid) return;
         if (Cause == "stop-win32") throw new System.ComponentModel.Win32Exception(5);
         if (Cause == "stop-io") throw new IOException("Exit check failed");
+    }
+
+    internal static async Task<bool> ReadHistory(System.Data.Common.DbDataReader reader, CancellationToken token)
+    {
+        if (Cause is not ("history-late" or "history-read")) return await reader.ReadAsync(token);
+        if (Cause == "history-read")
+        {
+            Reading = token;
+            Waiting = true;
+            await Resume.Task;
+            Waiting = false;
+        }
+        // A driver can report EOF after revocation. A cancelled read here
+        // would hide a missing guard between Previous and Inputs.
+        var more = await reader.ReadAsync(CancellationToken.None);
+        LateEof = !more && token.IsCancellationRequested;
+        return more;
     }
 
     internal static async Task Snapshot(CancellationToken token)
@@ -311,7 +334,7 @@ namespace Npgsql
         public bool History;
         public ValueTask DisposeAsync()
         {
-            if (History) Probe.HistoryClosed.TrySetResult();
+            if (History) Probe.HistoryClosed = true;
             return ValueTask.CompletedTask;
         }
     }
@@ -428,7 +451,7 @@ namespace Npgsql
             Probe.FullHistoryQuery = normalized.Contains("left join search_result") &&
                 normalized.TrimEnd(';').EndsWith(" where j.state='completed'", StringComparison.Ordinal);
             db.History = true;
-            if (Probe.Cause != "history-snapshot")
+            if (Probe.Cause is "history-lost" or "history-late")
             {
                 Probe.Reading = token;
                 Probe.Waiting = true;

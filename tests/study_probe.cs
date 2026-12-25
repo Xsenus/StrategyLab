@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Routing;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 var builder = WebApplication.CreateBuilder();
 builder.Logging.ClearProviders();
@@ -204,6 +205,38 @@ async Task ProbeHistory(string protocol)
         catch (JsonException) { }
     }
     RejectHistory(first, gridRun with { Variants = 2 });
+    // The digest, passport, count and row IDs agree. Only mode-specific
+    // fields distinguish these from the legitimate three-row grid.
+    foreach (var field in new[] { "research", "proposal" })
+    {
+        var mixed = JsonNode.Parse(gridBytes)!;
+        if (field == "research")
+            mixed[field] = new JsonObject { ["previous"] = new JsonArray(), ["model"] = false };
+        else
+            mixed["rows"]![2]![field] = null;
+        var body = JsonSerializer.SerializeToUtf8Bytes(mixed, Study.Format);
+        var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(body)));
+        File.WriteAllBytes(Path.Combine(dir.FullName, "summary.json"), body);
+        RejectHistory(first, gridRun with { Digest = Hash(body) });
+
+        // Conversely a night requires both objects, before any detail I/O.
+        var night = JsonNode.Parse(storage.Summary(next.Digest!))!;
+        var source = field == "research" ? night : night["rows"]![2]!;
+        foreach (var missing in new[] { true, false })
+        {
+            if (missing) Check(source.AsObject().Remove(field));
+            else source[field] = null;
+            var damaged = JsonSerializer.SerializeToUtf8Bytes(night, Study.Format);
+            var nightDir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(damaged)));
+            File.WriteAllBytes(Path.Combine(nightDir.FullName, "summary.json"), damaged);
+            try
+            {
+                ReportFiles.Published(storage, next with { Digest = Hash(damaged) });
+                throw new Exception("Incomplete research accepted");
+            }
+            catch (InvalidDataException) { }
+        }
+    }
     RejectHistory(next);
     RejectHistory(first, first);
     RejectHistory(first, next with { Id = Guid.NewGuid() });
@@ -402,6 +435,12 @@ async Task RejectSummary(object invalid, Spec spec, int count)
     db.Job = completed;
 }
 await RejectSummary(new { dataset = version, spec = nullDay, rows = new[] {row},
+    protocol, fingerprint = Hash(bytes) }, request.Passport, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
+    research = new { previous = Array.Empty<string>(), model = false }, protocol, fingerprint = Hash(bytes) },
+    request.Passport, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport,
+    rows = new[] {new {row.id, row.hash, proposal = new {row.id, arm = "baseline", day = "2020-02-29"}}},
     protocol, fingerprint = Hash(bytes) }, request.Passport, 1);
 // Internally consistent files and registry. Only the protocol is not pinned.
 await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},

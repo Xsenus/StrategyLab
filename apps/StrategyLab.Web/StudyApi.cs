@@ -121,16 +121,26 @@ sealed class ReportFiles
         Summary = JsonElement.Parse(SummaryBytes, Options);
         int count = Rows.GetArrayLength();
         var hasBootstrap = Summary.TryGetProperty("bootstrap", out var hash);
+        var night = spec.Mode == "research";
         if (Summary.GetProperty("dataset").GetString() != dataset ||
             Study.StoredSpec(Summary.GetProperty("spec")) != spec ||
             !Storage.IsDigest(Fingerprint) ||
             Summary.GetProperty("protocol").GetString() != StudyApi.ProtocolSha256 ||
             (spec.Mode == "validation") != hasBootstrap ||
-            (spec.Mode == "research" ? count is not (3 or 6) : !spec.Valid() || spec.VariantCount() != count))
+            (night ? count is not (3 or 6) : !spec.Valid() || spec.VariantCount() != count))
             throw new InvalidDataException();
-        if (spec.Mode == "research")
+        // History skips grid details. Check the mode on the summary itself,
+        // including every row, even when all referenced hashes agree.
+        if (Summary.TryGetProperty("research", out var research) != night ||
+            (night && research.ValueKind != JsonValueKind.Object))
+            throw new InvalidDataException();
+        foreach (var row in Rows.EnumerateArray())
+            if (row.ValueKind != JsonValueKind.Object || row.TryGetProperty("proposal", out var proposal) != night ||
+                (night && proposal.ValueKind != JsonValueKind.Object))
+                throw new InvalidDataException();
+        if (night)
         {
-            foreach (var entry in Summary.GetProperty("research").GetProperty("previous").EnumerateArray())
+            foreach (var entry in research.GetProperty("previous").EnumerateArray())
                 if (entry.GetString() is not string key || !spec.Includes(key) || !exclusions.Add(key))
                     throw new InvalidDataException();
         }
