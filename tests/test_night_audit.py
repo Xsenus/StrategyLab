@@ -259,7 +259,26 @@ class AuditTests(unittest.TestCase):
             self.job["attempts"] = n
             self.check("INVALID_DATA")
         self.job["attempts"] = 3
+        self.check("RETRY_WINDOW")
+        self.job["updated"] = "2026-12-22T19:01:05Z"
+        self.task["events"][-1]["time"] = "2026-12-22T19:01:10Z"
         self.check("MATCH")
+
+    def test_renewed_lease_requires_a_full_expiry_per_retry(self):
+        self.task["events"][-1]["time"] = "2026-12-22T19:02:00Z"
+        # PostgreSQL uses microseconds and the recovery predicate is strict.
+        for attempts, clock, status in (
+            (1, "19:00:02", "MATCH"),
+            (2, "19:00:31.999999", "RETRY_WINDOW"),
+            (2, "19:00:32", "RETRY_WINDOW"),
+            (2, "19:00:32.000001", "MATCH"),
+            (3, "19:01:02", "RETRY_WINDOW"),
+            (3, "19:01:02.000001", "RETRY_WINDOW"),
+            (3, "19:01:02.000002", "MATCH"),
+        ):
+            with self.subTest(attempts=attempts, clock=clock):
+                self.job.update(attempts=attempts, updated=f"2026-12-22T{clock}Z")
+                self.check(status)
 
     def test_matching_invalid_snapshot_still_rejected(self):
         for value in (None, "", "z" * 64, "f" * 63, "a" * 65, "A" * 64, True, 10):
