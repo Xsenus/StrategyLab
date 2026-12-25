@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -12,6 +13,9 @@ from itertools import combinations
 from pathlib import Path
 
 NSK = timezone(timedelta(hours=7))
+# Registry.Claim only recovers a lease with updated_at < now() - 30s.
+# PostgreSQL timestamps advance in microseconds, including at the boundary.
+MIN_REISSUE = timedelta(seconds=30, microseconds=1)
 # Keep the offline audit usable without NumPy. Its positive control hashes the
 # same protocol/search-v1.json bytes as the search engine's PLAN_SHA check.
 PROTOCOL_SHA = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49"
@@ -78,10 +82,48 @@ def get(path):
         conn.close()
 
 
+@dataclass(frozen=True, order=True)
+class Instant:
+    """Novosibirsk time plus the last 100 ns digit of a Windows timestamp."""
+
+    local: datetime
+    tick: int = 0
+
+    def date(self):
+        return self.local.date()
+
+    def shift(self, delta):
+        return Instant(self.local + delta, self.tick)
+
+    def within(self, other, tolerance):
+        return other.shift(-tolerance) <= self <= other.shift(tolerance)
+
+    def isoformat(self):
+        if not self.tick:
+            return self.local.isoformat()
+        wall, offset = self.local.isoformat(timespec="microseconds").split("+")
+        return f"{wall}{self.tick}+{offset}"
+
+
 def timestamp(value):
+    # Reject offsets that fromisoformat would silently normalize. Extra
+    # trailing zeros are harmless, but no nonzero digit may be discarded.
+    match = re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:[.,][0-9]{1,6}([0-9])?0*)?(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?", value
+    )
+    if not match:
+        raise ValueError("Invalid timestamp")
     dt = datetime.fromisoformat(value)
     require(dt.tzinfo is not None, "TIME_ZONE")
-    return dt.astimezone(NSK)
+    return Instant(dt.astimezone(NSK), int(match[1] or 0))
+
+
+def job_timestamp(value):
+    # Both the queue and the receipt carry the PostgreSQL INSERT time.
+    instant = timestamp(value)
+    require(instant.tick == 0, "NIGHT_REGISTRY_MISMATCH")
+    return instant
 
 
 def trigger(events, start):
@@ -90,7 +132,7 @@ def trigger(events, start):
     if not isinstance(events, list) or any(type(e["id"]) is not int for e in events):
         return unknown
     starts = [e for e in events if e["id"] == 100
-              and abs((timestamp(e["time"]) - start).total_seconds()) <= 2]
+              and timestamp(e["time"]).within(start, timedelta(seconds=2))]
     if len(starts) != 1:
         return unknown
     instance = starts[0]["instance"]
@@ -108,8 +150,8 @@ def trigger(events, start):
         if not all(type(i) is int for i in ids) or not 0 < ids[0] < ids[1] < ids[2]:
             return unknown
     timer, launched, end = [timestamp(e["time"]) for e in ordered]
-    if (start - timedelta(seconds=30) <= timer <= launched < end
-            and start <= end <= start + timedelta(minutes=41)):
+    if (start.shift(-timedelta(seconds=30)) <= timer <= launched < end
+            and start <= end <= start.shift(timedelta(minutes=41))):
         return "timer", launched, end, instance
     return unknown
 
@@ -180,12 +222,12 @@ def origin(task, instance, job, launched, created, load):
         recorded = timestamp(p["time"])
         proof = load(job["id"])
         require(proof["id"] == job["id"] and proof["dataset"] == job["dataset"]
-                and timestamp(proof["created"]) == created
+                and job_timestamp(proof["created"]) == created
                 and type(proof["pid"]) is int and proof["pid"] == pid, failure)
         started = timestamp(proof["started"])
         require(timestamp(timer["time"]) <= recorded <= created and started <= created
-                and abs(recorded - started) <= timedelta(seconds=2)
-                and abs(recorded - launched) <= timedelta(seconds=2), failure)
+                and recorded.within(started, timedelta(seconds=2))
+                and recorded.within(launched, timedelta(seconds=2)), failure)
         return pid
     except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError, StopIteration):
         raise AuditError(failure) from None
@@ -199,7 +241,7 @@ def audit(task, read=get, load=receipt):
             raise AuditError(task["error"])
         start = timestamp(task["start"])
         day = start.date().isoformat()
-        planned = start.replace(hour=2, minute=0, second=0, microsecond=0)
+        planned = Instant(start.local.replace(hour=2, minute=0, second=0, microsecond=0))
         cause, launched, end, instance = trigger(task["events"], start)
         facts.update(planned=planned.isoformat() if start >= planned else None,
                      started=start.isoformat(),
@@ -224,10 +266,13 @@ def audit(task, read=get, load=receipt):
         facts["digest"] = job["digest"]
         require(cause == "timer", "TIMER_UNCONFIRMED")
         require(start >= planned, "DELAYED_OR_UNKNOWN")
-        created, updated = timestamp(job["created"]), timestamp(job["updated"])
+        created, updated = job_timestamp(job["created"]), job_timestamp(job["updated"])
         facts.update(instance=instance, launched=launched.isoformat(), finished=end.isoformat(),
                      jobCreated=created.isoformat(), jobUpdated=updated.isoformat())
         require(max(start, launched) <= created <= updated <= end, "JOB_OUTSIDE_RUN")
+        # Each new attempt needs a distinct expiry. Measure across the job,
+        # not across the operator's incident or the scheduler's entire run.
+        require(created.shift(MIN_REISSUE * (job["attempts"] - 1)) <= updated, "RETRY_WINDOW")
         facts["launcherPid"] = origin(task, instance, job, launched, created, load)
         return dict(facts, status="MATCH")
     except AuditError as exc:

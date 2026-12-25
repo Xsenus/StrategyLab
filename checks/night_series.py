@@ -123,7 +123,52 @@ def verify_case(item, report):
         require(report["attempts"] == 2, "RESTART_ATTEMPTS")
 
 
-def review(root, journal, digest):
+def check_registry(root, observed, registry, digest, previous, previous_digest):
+    """Match the captured rows to the same pinned bytes checked by L21, without publishing a ledger."""
+    # A basic three-night replay should not need the numerical engine.
+    try:
+        from attempt_ledger import build
+        from morning import timestamp as job_time
+    except ImportError as exc:
+        raise AuditError("REGISTRY_DEPENDENCIES") from exc
+
+    raw = verified(registry, require_id(digest))
+    earlier = verified(previous, require_id(previous_digest)) if previous is not None else None
+    ledger = build(root, raw, previous=earlier)
+    # build() verifies all result links, uniqueness per research day (even
+    # failed jobs), and the exclusions up to and including the first night.
+    requests = {request["id"]: request for request in ledger["requests"]}
+    # A research day has one unique job and report. Registry.Complete uses
+    # now() for both rows of the same transaction. An unrelated grid result
+    # can be reused across multiple jobs, so only check the observed nights.
+    published = {row["fingerprint"]: row["created_at"] for row in parse(raw)["results"]}
+
+    # PostgreSQL and the corresponding launcher receipt use microseconds.
+    # Reject sub-microsecond changes before fromisoformat can truncate them.
+    def instant(value):
+        return job_time(value, "NIGHT_REGISTRY_MISMATCH")
+
+    for record in observed:
+        job = record["job"]
+        entry = requests.get(job["id"])
+        require(entry is not None and entry["state"] == "completed" and entry["reason"] is None
+                and night.same_spec(entry["spec"], job["spec"]) and entry["dataset"] == job["dataset"]
+                and entry["executions"] == job["attempts"] and entry["published"] == job["variants"]
+                and instant(entry["created"]) == instant(job["created"]) == instant(record["origin"]["created"])
+                and instant(entry["updated"]) == instant(job["updated"]) == instant(published[entry["result"]])
+                and ledger["results"][entry["result"]]["digest"] == job["digest"],
+                "NIGHT_REGISTRY_MISMATCH")
+    receipt = dict(checkedRegistry=ledger["registry"], registryJobs=len(requests))
+    if previous is not None:
+        receipt["checkedPreviousRegistry"] = previous_digest
+    return receipt
+
+
+def review(root, journal, digest, *, registry=None, registry_digest=None,
+           previous_registry=None, previous_digest=None):
+    require((registry is None) == (registry_digest is None)
+            and (previous_registry is None) == (previous_digest is None)
+            and (previous_registry is None or registry is not None), "REGISTRY_ARGUMENTS")
     book = parse(verified(journal, digest))
     require(set(book) == {"schema", "scope", "nights"} and type(book["schema"]) is int
             and book["schema"] == 1 and book["scope"] in SCOPES, "INVALID_JOURNAL")
@@ -133,7 +178,7 @@ def review(root, journal, digest):
     first = date.fromisoformat(items[0]["day"])
     seen = set()
     known = None
-    summaries = []
+    summaries, observed = [], []
     for offset, item in enumerate(items):
         require(item["day"] == (first + timedelta(days=offset)).isoformat(), "DAY_SEQUENCE")
         key = item["evidence"]
@@ -146,12 +191,16 @@ def review(root, journal, digest):
         seen.add(report["instance"])
         require(known is None or previous == known, "HISTORY_GAP")
         known = previous | selected
+        observed.append(record)
         summaries.append(dict(day=item["day"], case=item["case"], job=report["job"],
                               attempts=report["attempts"], variants=report["variants"],
                               digest=report["digest"]))
     # Operator statements about connectivity / interruption are not telemetry.
-    return dict(status="DEMO_CONSISTENT" if book["scope"] == "demo" else "REVIEW_REQUIRED",
-                journal=digest, nights=summaries, conditions="operator_declared", accepted=False)
+    result = dict(status="DEMO_CONSISTENT" if book["scope"] == "demo" else "REVIEW_REQUIRED",
+                  journal=digest, nights=summaries, conditions="operator_declared", accepted=False)
+    if registry is not None:
+        result.update(check_registry(root, observed, registry, registry_digest, previous_registry, previous_digest))
+    return result
 
 
 def main(argv=None):
@@ -162,6 +211,10 @@ def main(argv=None):
     check = commands.add_parser("review")
     check.add_argument("--journal", type=Path, required=True)
     check.add_argument("--sha256", required=True)
+    check.add_argument("--registry", type=Path, help="Full registry export after the third night")
+    check.add_argument("--registry-sha256", help="Independently retained SHA-256 of the full export")
+    check.add_argument("--previous-registry", type=Path, help="Older trusted export of the same queue")
+    check.add_argument("--previous-sha256", help="Independently retained SHA-256 of the older export")
     for parser in (save, check):
         parser.add_argument("--root", type=Path, required=True)
     args = cli.parse_args(argv)
@@ -169,14 +222,16 @@ def main(argv=None):
         if args.action == "capture":
             result = capture(args.root, args.scope, night.task_info())
         else:
-            result = review(args.root, args.journal, args.sha256)
+            result = review(args.root, args.journal, args.sha256, registry=args.registry,
+                            registry_digest=args.registry_sha256, previous_registry=args.previous_registry,
+                            previous_digest=args.previous_sha256)
     except AuditError as exc:
         result = dict(status=str(exc))
     except DataError as exc:
         result = dict(status=str(exc).split()[0])
     except (OSError, HTTPException, subprocess.SubprocessError):
         result = dict(status="SOURCE_UNAVAILABLE")
-    except (KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
         result = dict(status="INVALID_DATA")
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("CAPTURED", "DEMO_CONSISTENT", "REVIEW_REQUIRED") else 1
