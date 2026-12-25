@@ -224,6 +224,57 @@ class MorningTests(unittest.TestCase):
             self.assertEqual(m.Decimal(idea["simulatedFees"]), fees)
         self.assertEqual(note["paidCalls"], 0)
 
+    def test_completed_summary_reconciles_accounts_even_after_rehash(self):
+        # Force real fills in both arms. The periodic fixture can be all cash.
+        series = candles()
+        for bars in series.values():
+            for i, bar in enumerate(bars):
+                price = 1000 + (i % 200) ** 2
+                bar.update(close=str(price), high=str(price + 1), low=str(price - 1))
+        with patch("search.read_dataset", return_value=series):
+            key = search(self.root, self.job["spec"], sha(b"synthetic fills"))
+        folder = self.folder.parent / key
+        original = json.loads((folder / "summary.json").read_bytes())
+        job = dict(self.job, dataset=original["dataset"], digest=key)
+        digest, _, proof = self.recorded([job])
+        verified = m.verify_observation(self.root, self.state, digest, self.day, False, proof["sha256"])
+        self.assertEqual(verified["status"], "COMPLETE")
+
+        for arm in m.ARMS:
+            row = next(r for r in original["rows"] if r["proposal"]["arm"] == arm and r["cycles"])
+            name = row["id"] + ".json"
+            for field in ("fee", "sell_fee", "quantity", "cash", "equity", "close", "curve"):
+                with self.subTest(arm=arm, field=field):
+                    detail = json.loads((folder / name).read_bytes())
+                    action = "SELL" if field == "sell_fee" else "BUY"
+                    trade = next(t for t in detail["trades"] if t["action"] == action)
+                    if field == "curve":
+                        detail["curve"][12] += 5
+                    elif field == "sell_fee":
+                        trade["fee"] *= 2
+                    else:
+                        trade[field] = 100 if field == "cash" else 0
+                    data = compact(detail)
+                    with patch.dict(row, hash=sha(data)):
+                        summary = compact(original)
+                    bad = sha(summary)
+                    files = {path.name: path.read_bytes() for path in folder.glob("*.json")}
+                    files.update({name: data, "summary.json": summary})
+                    m.publish(folder.parent / bad, files)
+                    raw = compact(dict(test=True, jobs=[dict(job, digest=bad)]))
+                    self.state.write_bytes(raw)
+                    inputs = self.root, self.state, sha(raw), self.day, False
+                    with patch("morning.publish", side_effect=AssertionError("unexpected publication")):
+                        with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
+                            m.generate(*inputs)
+                        with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
+                            m.verify_observation(*inputs, proof["sha256"])
+
+    def test_inconsistent_starting_capital_blocks_summary(self):
+        summary = json.loads((self.folder / "summary.json").read_bytes())
+        summary["capital"] += 1
+        self.assert_rehashed_rejected(summary, "MORNING_ACCOUNT")
+
     def test_incomplete_costs_are_unknown(self):
         for status in ("failed", "cancelled", "queued", "running", "absent"):
             job = dict(self.job, state=status, digest=None, variants=0, progress=38)
