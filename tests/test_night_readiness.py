@@ -1,6 +1,7 @@
 """Synthetic L28 preflight. No real task, event log, database or credentials."""
 
 from contextlib import redirect_stdout
+import csv
 import io
 import json
 from pathlib import Path
@@ -37,9 +38,10 @@ class ReadinessTests(unittest.TestCase):
         for name in ("versions", "snapshots"):
             shutil.copytree(self.source / name, self.data / name)
         (self.data / "latest").write_text(self.version, encoding="ascii")
-        release = self.root / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
-        release.parent.mkdir(parents=True)
-        release.write_bytes(b"synthetic release")
+        release = self.root / ready.RELEASE
+        release.mkdir(parents=True)
+        for name in ready.BUNDLE:
+            shutil.copyfile(CHECKS.parent / ready.RELEASE / name, release / name)
         self.credentials = self.root / "strategylab_dev.dpapi"
         self.credentials.write_bytes(b"must-not-be-read")
         self.marker = self.root / "nightly.local.json"
@@ -61,7 +63,8 @@ class ReadinessTests(unittest.TestCase):
         raw = buf.getvalue()
         self.assertNotIn("must-not-be-read", raw)
         self.assertNotIn(self.root.name, raw)
-        self.assertNotIn(self.version, raw)
+        self.assertNotIn(version or self.version, raw)
+        self.assertNotIn("private", raw)
         result = json.loads(raw)
         self.assertEqual(result["status"], status, result)
         self.assertEqual(code, int(status != "CHECKS_PASSED"))
@@ -110,14 +113,72 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(self.invoke()["snapshot"], "UNAVAILABLE")
         self.location.return_value = str(self.data)
         self.assertEqual(self.invoke("CHECKS_PASSED")["snapshot"], "VERIFIED")
-        with patch.object(ready, "read_dataset", side_effect=AssertionError):
+        with patch.object(ready, "queue_inputs", side_effect=AssertionError):
             self.assertEqual(self.invoke(version="0" * 64)["snapshot"], "WRONG_VERSION")
         with patch.object(ready, "latest", side_effect=[self.version, "0" * 64]):
             self.assertEqual(self.invoke()["snapshot"], "WRONG_VERSION")
         (self.data / "SYNTHETIC-DEMO.txt").touch()
         self.assertEqual(self.invoke()["snapshot"], "DEMO")
         next((self.data / "snapshots").glob("*/bars.csv")).write_bytes(b"changed")
+        self.assertEqual(self.invoke()["snapshot"], "QUEUE_REJECTED")
+
+    def test_queue_success_does_not_skip_python_bar_checks(self):
+        # Force the CSV reader to reject validly hashed input after .NET has
+        # finished checking the snapshot. Still return one diagnostic.
+        self.addCleanup(csv.field_size_limit, csv.field_size_limit(4))
         self.assertEqual(self.invoke()["snapshot"], "UNAVAILABLE")
+
+    def test_release_requires_all_four_files_and_a_working_probe(self):
+        for name in ready.BUNDLE:
+            path = self.root / ready.RELEASE / name
+            original = path.read_bytes()
+            with self.subTest(name=name):
+                path.unlink()
+                with patch.object(ready.subprocess, "run", side_effect=AssertionError):
+                    self.assertFalse(self.invoke()["launch"]["release"])
+                    path.touch()
+                    self.assertEqual(self.invoke()["snapshot"], "PROBE_UNAVAILABLE")
+                path.write_bytes(original)
+        (self.root / ready.RELEASE / "StrategyLab.Web.runtimeconfig.json").write_bytes(b"{")
+        self.assertEqual(self.invoke()["snapshot"], "PROBE_UNAVAILABLE")
+
+    def test_queue_rejects_bad_row_count_even_with_new_pin_and_matching_hashes(self):
+        release = self.data / "versions" / self.version
+        manifest = json.loads((release / "manifest.json").read_bytes())
+        quality = json.loads((release / "quality.json").read_bytes())
+        quality["BTC/USDT"]["rows"] -= 1
+        report = vision.encode(quality)
+        manifest["quality_sha256"] = vision.sha(report)
+        body = vision.encode(manifest)
+        version = vision.sha(body)
+        copy = release.parent / version
+        copy.mkdir()
+        (copy / "manifest.json").write_bytes(body)
+        (copy / "quality.json").write_bytes(report)
+        (self.data / "latest").write_text(version, encoding="ascii")
+        # Python alone checks the file hash but not this declaration. The
+        # actual queue refuses it before the worker gets to see the data.
+        self.assertEqual(len(dataset.read_dataset(self.data, version)), 2)
+        with patch.object(ready, "read_dataset", side_effect=AssertionError):
+            self.assertEqual(self.invoke(version=version)["snapshot"], "QUEUE_REJECTED")
+        self.assertFalse(self.lock.exists())
+
+    def test_unavailable_or_ambiguous_probe_cannot_confirm_readiness(self):
+        ok = b"NIGHT_INPUTS_OK\n"
+        with (patch.dict("os.environ", STRATEGYLAB_PASSWORD="private", STRATEGYLAB_DATA="terminal"),
+              patch.object(ready.subprocess, "run") as run):
+            for status, out, err in [(0, b"", b""), (0, ok * 2, b""), (0, ok, b"private"),
+                                     (1, ok, b""), (3, b"", b"old version")]:
+                run.return_value = subprocess.CompletedProcess([], status, out, err)
+                self.assertEqual(self.invoke()["snapshot"], "PROBE_UNAVAILABLE")
+            run.side_effect = subprocess.TimeoutExpired("private", 45)
+            self.assertEqual(self.invoke()["snapshot"], "PROBE_UNAVAILABLE")
+            self.assertEqual(run.call_args.args[0][-3:], ["--queue", "check-inputs", self.version])
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("STRATEGYLAB_PASSWORD", env)
+            self.assertEqual(env["STRATEGYLAB_DATA"], str(self.data))
+        with patch.object(ready.shutil, "which", return_value=None):
+            self.assertEqual(self.invoke()["snapshot"], "PROBE_UNAVAILABLE")
 
     def test_missing_host_and_invalid_id_fail_closed(self):
         self.invoke("INVALID_ID", version="short")

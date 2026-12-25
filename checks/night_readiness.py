@@ -1,6 +1,7 @@
 """Read-only checks before L28. Neither start a job nor certify an observation."""
 
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,9 @@ from vision import DataError  # noqa: E402
 SYSTEM = ("launcher", "timeZone", "runtime", "python")
 TASKS = ("ENABLED", "DISABLED", "ABSENT", "MISMATCH", "UNKNOWN")
 LOGS = ("READABLE", "DISABLED", "UNKNOWN")
+RELEASE = Path("apps/StrategyLab.Web/bin/Release/net10.0")
+BUNDLE = ("StrategyLab.Web.dll", "StrategyLab.Web.runtimeconfig.json",
+          "StrategyLab.Web.deps.json", "Npgsql.dll")
 
 
 def environment():
@@ -59,6 +63,33 @@ def saved_data():
     return None
 
 
+def release_present(root):
+    return all(regular(root / RELEASE / name) for name in BUNDLE)
+
+
+def queue_inputs(root, data, expected):
+    # This is the diagnostic shell's .NET host. The task's saved PATH is
+    # checked independently by night_environment.ps1.
+    dotnet = shutil.which("dotnet")
+    if not dotnet or not release_present(root):
+        return "PROBE_UNAVAILABLE"
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() in {"SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR"}}
+    env.update(STRATEGYLAB_DATA=str(data), DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    try:
+        child = subprocess.run(
+            [dotnet, str(root / RELEASE / "StrategyLab.Web.dll"), "--queue", "check-inputs", expected],
+            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "PROBE_UNAVAILABLE"
+    if child.returncode == 0 and not child.stderr and child.stdout.splitlines() == [b"NIGHT_INPUTS_OK"]:
+        return "OK"
+    if child.returncode == 3 and not child.stdout and child.stderr.splitlines() == [b"NIGHT_INPUTS_REJECTED"]:
+        return "QUEUE_REJECTED"
+    return "PROBE_UNAVAILABLE"
+
+
 def snapshot(root, expected):
     try:
         # Match Start-Lab's working directory and configuration precedence.
@@ -79,6 +110,9 @@ def snapshot(root, expected):
         data = root / path
         if latest(data) != expected:
             return "WRONG_VERSION"
+        check = queue_inputs(root, data, expected)
+        if check != "OK":
+            return check
         read_dataset(data, expected)
         if latest(data) != expected:
             return "WRONG_VERSION"
@@ -88,7 +122,7 @@ def snapshot(root, expected):
             return "VERIFIED"
         return "DEMO"
     except (OSError, ImportError, ValueError, ArithmeticError, KeyError, TypeError,
-            RecursionError, AttributeError, DataError):
+            RecursionError, AttributeError, csv.Error, DataError):
         return "UNAVAILABLE"
 
 
@@ -147,7 +181,7 @@ def check(expected):
         facts.update(registration="UNKNOWN", eventLog="UNKNOWN")
     task = facts["registration"]
     launch = {key: facts[key] for key in SYSTEM}
-    launch["release"] = regular(root / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll")
+    launch["release"] = release_present(root)
     launch["credentialFile"] = regular(root / "strategylab_dev.dpapi")
     data = snapshot(root, expected)
     gate = queue(root)

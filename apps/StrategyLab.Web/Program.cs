@@ -9,6 +9,11 @@ var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);
 if (args.Contains("--queue"))
 {
+    if (args is ["--queue", "check-inputs", var version])
+    {
+        Environment.ExitCode = await NightInputs.Check(version);
+        return;
+    }
     if (args.Length != 2 || args[0] != "--queue" ||
         args[1].ToLowerInvariant() is not ("stop" or "resume" or "status"))
     {
