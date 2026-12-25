@@ -1,8 +1,7 @@
 """Read-only review of the first thirty daily L27 morning reports."""
 
 import argparse
-from datetime import UTC, date, datetime, time
-from itertools import pairwise
+from datetime import UTC, date, datetime, time, timedelta
 import json
 from pathlib import Path
 import sys
@@ -14,8 +13,33 @@ from vision import DAY, DataError
 
 DAYS = 30
 MINIMUM = 29
+# Registry.Claim uses a strict 30 s cutoff. PostgreSQL advances in microseconds.
+MIN_REISSUE = timedelta(seconds=30, microseconds=1)
 FIELDS = {"day", "state", "stateSha256", "observation"}
 TERMINAL = {"COMPLETE", "CONTROL_ONLY", "cancelled", "failed"}
+
+
+def check_attempt(job, previous, code):
+    """Bound retries using registry updates, independent of receipt read order."""
+    attempts = job["attempts"]
+    if job["state"] == "queued":
+        # Claim recovers and reissues the single active job in one transaction.
+        require(attempts == 0 and job["updated"] == job["created"], code)
+    elif job["state"] != "cancelled":
+        require(attempts > 0, code)
+    # The first lease may begin at creation. A later heartbeat in that
+    # attempt (or a subsequent one) moves the earliest possible reissue.
+    since, attempt = job["created"], 1
+    if previous is not None:
+        require(previous["updated"] <= job["updated"] and previous["attempts"] <= attempts, code)
+        if previous["attempts"]:
+            since, attempt = previous["updated"], previous["attempts"]
+    expiries = max(0, attempts - attempt)
+    if job["error"] == "INTERRUPTED":
+        # The third expiry ends the job without incrementing attempts.
+        require(job["state"] == "failed" and attempts == 3, code)
+        expiries += 1
+    require(job["updated"] - since >= expiries * MIN_REISSUE, code)
 
 
 def state_file(folder, name):
@@ -61,17 +85,20 @@ def daily(day, entries, now):
             key = job["id"], job["dataset"], job["created"]
             require(identity is None or identity == key, "CALENDAR_CONFLICT")
             identity = key
-            updates.append((job["updated"], job["attempts"]))
-        if data["status"] in TERMINAL:
-            require(terminal is None or terminal == job, "CALENDAR_CONFLICT")
-            terminal = job
+            if data["status"] in TERMINAL:
+                require(terminal is None or terminal == job, "CALENDAR_CONFLICT")
+                terminal = job
+            else:
+                updates.append(job)
         checks.append(data)
-    # Old snapshots can be observed again later. Use registry time to
-    # check retries, allowing equal timestamps and progress resets.
-    updates.sort()
-    require(all(a[1] <= b[1] for a, b in pairwise(updates)), "CALENDAR_CONFLICT")
+    # Repeated terminal observations represent the same transition.
+    updates.sort(key=lambda j: (j["updated"], j["attempts"]))
     if terminal is not None:
-        require(updates[-1] == (terminal["updated"], terminal["attempts"]), "CALENDAR_CONFLICT")
+        updates.append(terminal)
+    previous = None
+    for job in updates:
+        check_attempt(job, previous, "CALENDAR_CONFLICT")
+        previous = job
     complete = next((c for c in checks if c["status"] == "COMPLETE"), None)
     if complete:
         status = "TIMELY" if complete["byDeadline"] else "LATE"

@@ -121,10 +121,58 @@ class PilotRegistryTests(unittest.TestCase):
     def test_unobserved_result_cannot_upgrade_a_gap(self):
         for state, link in (("absent", "NO_JOB_OBSERVED"), ("queued", "INTERMEDIATE_ONLY")):
             self.entries.clear()
-            self.add(state=state, progress=0, attempts=0, digest=None, variants=0)
+            # At enqueue both timestamps come from the same INSERT.
+            self.add(state=state, progress=0, attempts=0, digest=None, variants=0,
+                     updated=self.final["created_at"])
             result = self.review()
             self.assertEqual(result["calendar"][0]["registryLink"], link)
             self.assertEqual((result["registry"]["terminalMatches"], result["timelyTogether"]), (0, 0))
+
+    def test_retry_window_rejects_a_changed_timestamp_before_the_first_claim(self):
+        # The old queued example had the *completion* time on a job with no claims.
+        self.add(state="queued", progress=0, attempts=0, digest=None, variants=0)
+        self.review("CALENDAR_CONFLICT")
+
+    def test_result_time_is_bound_to_the_night_even_without_observations(self):
+        for observed in (False, True):
+            if observed:
+                self.add()
+            for stamp in ("2026-10-31T19:59:59.999999Z", "2026-10-31T20:00:00.000001Z",
+                          "2026-10-31T20:00:00.0000001Z"):
+                with self.subTest(observed=observed, stamp=stamp), patch.dict(self.results[0], created_at=stamp):
+                    self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
+            with patch.dict(self.results[0], created_at="2026-11-01T03:00:00.0000000+07:00"):
+                self.assertEqual(self.review()["timelyTogether"], int(observed))
+
+    def test_retry_window_for_unobserved_and_partly_observed_registry_jobs(self):
+        date_error = "PILOT_REGISTRY_MISMATCH 2026-11-01"
+        with patch.dict(self.jobs[0], created_at="2026-10-31T19:59:30Z"):
+            self.review(date_error)
+        with patch.dict(self.jobs[0], created_at="2026-10-31T19:59:29.999999Z"):
+            self.assertEqual(self.review()["calendar"][0]["registryLink"], "NO_JOB_OBSERVED")
+        # A long total duration cannot explain reissuing a still live lease.
+        self.add(state="running", progress=5, attempts=1, digest=None, variants=0,
+                 updated="2026-11-01T02:59:29.999999+07:00")
+        self.assertEqual(self.review()["calendar"][0]["registryLink"], "INTERMEDIATE_ONLY")
+        self.add(delay=1, state="running", progress=90, attempts=1, digest=None, variants=0,
+                 updated="2026-10-31T19:59:30Z")
+        self.review(date_error)
+
+    def test_retry_window_for_interrupted_third_lease_and_cancel_before_first_claim(self):
+        day = FIRST.date() + DAY
+        job = dict(self.final, id=morning.night_id(day), spec=dict(morning.NIGHT, day=str(day)),
+                   state="failed", progress=8, fingerprint=None, error="INTERRUPTED", attempts=3,
+                   created_at="2026-11-01T19:00:00Z", updated_at="2026-11-01T20:00:00Z")
+        self.jobs.append(job)
+        with patch.dict(job, state="cancelled", progress=0, attempts=0, error=None):
+            self.assertEqual(self.review()["calendar"][1]["registryState"], "cancelled")
+        with patch.dict(job, attempts=2):
+            self.review("PILOT_REGISTRY_MISMATCH 2026-11-02")
+        self.add(1, state="running", progress=8, attempts=3, digest=None, variants=0,
+                 updated="2026-11-01T19:59:30Z")
+        self.review("PILOT_REGISTRY_MISMATCH 2026-11-02")
+        with patch.dict(job, updated_at="2026-11-01T20:00:00.000001Z"):
+            self.assertEqual(self.review()["calendar"][1]["registryLink"], "INTERMEDIATE_ONLY")
 
     def test_changed_terminal_even_when_both_separate_checks_pass(self):
         self.add()
