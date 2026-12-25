@@ -3,6 +3,7 @@
 from datetime import date
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -11,8 +12,54 @@ from unittest.mock import patch
 
 import morning as m
 from test_night import candles
-from search import compact, search
+from search import compact, replay, search
 from vision import DataError, sha
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_all_short_execution_calendars_match_unrounded_returns(self):
+        # Four decision days followed by a mark-only close. Include a late
+        # first fill, an entirely blocked account and blocked exits.
+        prices = [91.0, 100.125, 113.0, 70.0, 106.3, 83.0]
+        for flags in product((False, True), repeat=4):
+            tradable = [True, *flags, True]
+            metrics, _, hold, base = replay(prices, [1] * 6, tradable, 1, 10)
+            references = {}
+            for targets in product((0, 1), repeat=4):
+                with self.subTest(flags=flags, targets=targets):
+                    _, ledger, _, returns = replay(prices, [*targets, 0, 0], tradable, 1, 10)
+                    row = dict(symbol="BTC/USDT", hold=metrics["net_pct"], holdDD=metrics["max_dd_pct"],
+                               edge=float((returns - base).mean() * 10_000))
+                    trades = [dict(t, day=str(m.TEST + i * m.DAY)) for i, t in enumerate(ledger)
+                              if t["action"] in ("BUY", "SELL", "BLOCKED")]
+                    detail = dict(prices=prices[1:], trades=trades, hold=hold.round(4).tolist())
+                    m.verify_benchmark(row, detail, references)
+                    with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                        m.verify_benchmark(dict(row, edge=row["edge"] + 0.001), detail, references)
+
+    def test_variants_of_one_symbol_share_prices_and_first_possible_fill(self):
+        row = dict(symbol="BTC/USDT", hold=0, holdDD=0, edge=0)
+        detail = dict(prices=[100, 100, 100], trades=[], hold=[m.INITIAL] * 3)
+        references = {}
+        m.verify_benchmark(row, detail, references)
+        other = dict(detail, prices=[100, 101, 100])
+        m.verify_benchmark(dict(row, symbol="ETH/USDT"), other, references)
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(row, other, references)
+        metrics, _, hold, returns = replay([100.0] * 4, [1] * 4, [True] * 4, 1, 10)
+        entered = dict(row, hold=metrics["net_pct"], holdDD=metrics["max_dd_pct"],
+                       edge=float((-returns).mean() * 10_000))
+        active = dict(detail, hold=hold.round(4).tolist())
+        m.verify_benchmark(entered, active, {})
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(entered, active, references)
+        blocked = dict(day=str(m.TEST), action="BLOCKED", cash=m.INITIAL, quantity=0)
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(entered, dict(active, trades=[blocked]), {})
+        for action in ("BUY", "SELL"):
+            trade = dict(day=str(m.TEST), action=action, cash=0, quantity=1)
+            with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                m.verify_benchmark(row, dict(detail, trades=[trade]), {})
 
 
 class MorningTests(unittest.TestCase):
@@ -268,6 +315,44 @@ class MorningTests(unittest.TestCase):
                         with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
                             m.generate(*inputs)
                         with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
+                            m.verify_observation(*inputs, proof["sha256"])
+
+    def test_benchmark_and_edge_are_replayed_even_with_matching_arm_totals(self):
+        digest, _, proof = self.recorded([self.job])
+        self.assertEqual(m.verify_observation(self.root, self.state, digest, self.day, False,
+                                             proof["sha256"])["status"], "COMPLETE")
+        source = {p.name: p.read_bytes() for p in self.folder.glob("*.json")}
+        for arm in m.ARMS:
+            for field in ("hold", "holdDD", "points", "missing", "edge"):
+                with self.subTest(arm=arm, field=field):
+                    summary = json.loads(source["summary.json"])
+                    group = [r for r in summary["rows"] if r["proposal"]["arm"] == arm]
+                    row = group[0]
+                    name = row["id"] + ".json"
+                    detail = json.loads(source[name])
+                    if field == "points":
+                        detail["hold"][17] += 0.5
+                    elif field == "missing":
+                        del detail["hold"]
+                    elif field == "edge":
+                        row["edge"] += 2000
+                        values = [r["edge"] for r in group]
+                        summary["research"]["arms"][arm].update(
+                            positive=sum(x > 0 for x in values), meanEdge=sum(values) / len(values))
+                    else:
+                        row[field] += 1
+                    data = compact(detail)
+                    row["hash"] = sha(data)
+                    body = compact(summary)
+                    bad = sha(body)
+                    m.publish(self.folder.parent / bad, {**source, name: data, "summary.json": body})
+                    raw = compact(dict(test=True, jobs=[dict(self.job, digest=bad)]))
+                    self.state.write_bytes(raw)
+                    inputs = self.root, self.state, sha(raw), self.day, False
+                    with patch("morning.publish", side_effect=AssertionError("unexpected publication")):
+                        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                            m.generate(*inputs)
+                        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
                             m.verify_observation(*inputs, proof["sha256"])
 
     def test_inconsistent_starting_capital_blocks_summary(self):
