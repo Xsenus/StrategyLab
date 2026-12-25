@@ -175,6 +175,20 @@ class NightSeriesTests(unittest.TestCase):
                 self.items[1]["evidence"] = save(self.root, fixture)["evidence"]
                 self.review()
 
+    def test_incident_edges_are_compared_at_windows_precision(self):
+        offline, restart = self.items[1:]
+        offline["from"] = "2020-02-28T19:00:02.0000001Z"
+        with self.assertRaisesRegex(night.AuditError, "OUTAGE_WINDOW"):
+            self.review()
+        offline["from"] = "2020-02-28T19:00:02Z"
+        # Both endpoints lie strictly inside the run, one tick apart.
+        restart["from"] = "2020-02-29T19:00:02.0000001Z"
+        restart["until"] = "2020-03-01T02:00:02.0000002+07:00"
+        self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+        restart["until"] = restart["from"]
+        with self.assertRaisesRegex(night.AuditError, "RESTART_WINDOW"):
+            self.review()
+
     def test_incident_windows_and_unexplained_retries(self):
         for i, change, error in ((1, {"from": "2020-02-28T19:00:03Z"}, "OUTAGE_WINDOW"),
                                  (1, {"until": "2020-02-28T19:00:54Z"}, "OUTAGE_WINDOW"),
