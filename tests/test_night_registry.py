@@ -161,7 +161,7 @@ class NightRegistryTests(unittest.TestCase):
                 self.journal.write_bytes(self.book)
                 self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
 
-    def test_completed_grid_rejects_research_fields_even_when_both_digests_match(self):
+    def add_completed_grid(self):
         # A separate, non-night job in the full export must pass L21 too.
         spec = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)
         version = self.data["jobs"][0]["dataset"]
@@ -175,6 +175,24 @@ class NightRegistryTests(unittest.TestCase):
                                       error=None, fingerprint=key, created_at=stamp, updated_at=stamp))
         result = dict(fingerprint=key, digest=digest, variants=1, created_at=stamp)
         self.data["results"].append(result)
+        return folder, summary, result
+
+    def test_grid_result_can_be_reused_after_its_original_publication(self):
+        _, _, result = self.add_completed_grid()
+        first = self.data["jobs"][-1]
+        self.assertEqual(first["updated_at"], result["created_at"])
+        # A second request references the original result, with no second publication.
+        self.data["jobs"].append(dict(first, id=str(uuid.UUID(int=901)),
+                                      created_at="2020-03-02T03:01:00+00:00",
+                                      updated_at="2020-03-02T03:01:10+00:00"))
+        self.data["results"].reverse()
+        review = self.run_review()
+        self.assertEqual((review["status"], review["registryJobs"]), ("DEMO_CONSISTENT", 6))
+        self.assertIs(review["accepted"], False)
+        self.assertEqual(review["checkedRegistry"], sha(encode(self.data)))
+
+    def test_completed_grid_rejects_research_fields_even_when_both_digests_match(self):
+        folder, summary, result = self.add_completed_grid()
         clean = self.run_review()
         self.assertEqual((clean["status"], clean["registryJobs"]), ("DEMO_CONSISTENT", 5))
         self.assertIs(clean["accepted"], False)
