@@ -137,7 +137,7 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         return ReportFiles.Previous(storage, runs, day, cancellation);
     }
 
-    public async Task<Work?> Claim(CancellationToken token = default)
+    public async Task<Work?> Claim(CancellationToken token)
     {
         using var admission = await gate.Enter(token);
         if (admission.Length != 0) return null;

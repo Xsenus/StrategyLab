@@ -399,5 +399,16 @@ class RegistryRollback(unittest.TestCase):
             for timing in ("pending", "race", "dispatched")
         ])
 
+    def test_service_shutdown_during_claim_settles_without_dispatch(self):
+        for phase in ("pending", "recover", "claim", "claim-ready", "claim-commit"):
+            with self.subTest(phase=phase):
+                run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                                      "service-stop", phase, self.dev, "explore"],
+                                     cwd=self.work, capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                commits = int(phase == "claim-commit")
+                rollbacks = int(phase not in ("pending", "claim-commit"))
+                self.assertEqual(run.stdout.strip(), f"commits={commits} rollbacks={rollbacks} dispatch=0")
+
     def test_normal_publication(self):
         self.check_attempt("update", "none", "commit completed - 1")
