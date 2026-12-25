@@ -5,6 +5,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -17,12 +18,23 @@ sys.path.insert(0, str(ROOT / "src"))
 from dataset import latest, read_dataset, require_id  # noqa: E402
 from vision import DataError  # noqa: E402
 
-SYSTEM = ("launcher", "timeZone", "runtime", "python")
+SYSTEM = ("launcher", "timeZone", "runtime", "python", "workerTemp")
 TASKS = ("ENABLED", "DISABLED", "ABSENT", "MISMATCH", "UNKNOWN")
 LOGS = ("READABLE", "DISABLED", "UNKNOWN")
 RELEASE = Path("apps/StrategyLab.Web/bin/Release/net10.0")
 BUNDLE = ("StrategyLab.Web.dll", "StrategyLab.Web.runtimeconfig.json",
           "StrategyLab.Web.deps.json", "Npgsql.dll")
+
+
+def diagnostic_temp():
+    # subprocess.run's timeout starts too late to protect process creation.
+    # Inspect the diagnostic shell separately from the account's saved values.
+    if os.name != "nt":
+        return True
+    path = os.environ.get("TMP") or os.environ.get("TEMP") or ""
+    return (re.match(r"[A-Za-z]:[\\/]", path) is not None
+            and len(path.encode("utf-16-le", "surrogatepass")) <= 260 * 2
+            and os.path.isdir(path))
 
 
 def environment():
@@ -70,6 +82,8 @@ def release_present(root):
 def queue_inputs(root, data, expected):
     # This is the diagnostic shell's .NET host. The task's saved PATH is
     # checked independently by night_environment.ps1.
+    if not diagnostic_temp():
+        return "PROBE_UNAVAILABLE"
     dotnet = shutil.which("dotnet")
     if not dotnet or not release_present(root):
         return "PROBE_UNAVAILABLE"
@@ -172,7 +186,10 @@ def marker(root, task):
 def check(expected):
     root = ROOT
     require_id(expected)
+    diagnostic = diagnostic_temp()
     try:
+        if not diagnostic:
+            raise OSError("Unusable diagnostic temp directory")
         facts = environment()
         host = "CHECKED"
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
@@ -181,9 +198,10 @@ def check(expected):
         facts.update(registration="UNKNOWN", eventLog="UNKNOWN")
     task = facts["registration"]
     launch = {key: facts[key] for key in SYSTEM}
+    launch["diagnosticTemp"] = diagnostic
     launch["release"] = release_present(root)
     launch["credentialFile"] = regular(root / "strategylab_dev.dpapi")
-    data = snapshot(root, expected)
+    data = snapshot(root, expected) if diagnostic else "PROBE_UNAVAILABLE"
     gate = queue(root)
     sync = marker(root, task)
     local = all(launch.values()) and data == "VERIFIED" and gate in ("NEW", "OPEN")

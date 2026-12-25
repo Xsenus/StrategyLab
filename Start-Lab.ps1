@@ -20,6 +20,13 @@ if ($Queue) {
     }
     return
 }
+if ($Nightly -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    . (Join-Path $PSScriptRoot 'checks/night_temp.ps1')
+    if (!(Test-LabNightTemp)) {
+        [Console]::Error.WriteLine('NIGHT_TEMP_UNAVAILABLE')
+        exit 1
+    }
+}
 $secretFile = Join-Path $PSScriptRoot "$db.dpapi"
 if (-not $env:STRATEGYLAB_DATA) {
     if (Test-Path -LiteralPath 'history.local.json') {

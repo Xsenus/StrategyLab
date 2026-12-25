@@ -18,7 +18,7 @@ CHECKS = Path(__file__).resolve().parents[1] / "checks"
 sys.path.insert(0, str(CHECKS))
 import night_readiness as ready  # noqa: E402
 
-GOOD = dict(launcher=True, python=True, runtime=True, timeZone=True,
+GOOD = dict(workerTemp=True, launcher=True, python=True, runtime=True, timeZone=True,
             registration="ENABLED", eventLog="READABLE")
 MARKER = b'{"time":"02:00","zone":"Asia/Novosibirsk"}'
 
@@ -93,6 +93,27 @@ class ReadinessTests(unittest.TestCase):
                     MARKER.replace(b"{", b'{"time":"02:00",')):
             self.marker.write_bytes(raw)
             self.assertEqual(self.invoke()["marker"], "INVALID")
+
+    def test_cannot_start_diagnostic_children_with_bad_terminal_temp(self):
+        with (patch.object(ready, "diagnostic_temp", return_value=False),
+              patch.object(ready.subprocess, "run", side_effect=AssertionError)):
+            report = self.invoke()
+            self.assertFalse(report["launch"]["diagnosticTemp"])
+            self.assertIsNone(report["launch"]["workerTemp"])
+            self.assertEqual(report["host"], "UNAVAILABLE")
+            self.assertEqual(report["snapshot"], "PROBE_UNAVAILABLE")
+            self.host.assert_not_called()
+            self.location.assert_not_called()
+            self.assertEqual(ready.queue_inputs(self.root, self.data, self.version), "PROBE_UNAVAILABLE")
+
+    def test_saved_temp_does_not_inherit_a_good_terminal_result(self):
+        report = self.invoke(workerTemp=False)
+        self.assertTrue(report["launch"]["diagnosticTemp"])
+        self.assertFalse(report["launch"]["workerTemp"])
+        self.assertEqual(report["snapshot"], "VERIFIED")
+        self.marker.unlink()
+        self.assertEqual(self.invoke(registration="ABSENT", workerTemp=False)["host"], "CHECKED")
+        self.invoke("NOT_SCHEDULED", registration="ABSENT")
 
     def test_stopped_queue_and_unusable_credential_file(self):
         self.lock.write_bytes(b"1")
@@ -194,7 +215,9 @@ class ReadinessTests(unittest.TestCase):
     def test_invalid_facts_never_count_as_success(self):
         encode = vision.encode
         self.assertEqual(ready.parse_host(encode(GOOD)), GOOD)
-        for raw in (b'{}', encode(dict(GOOD, timeZone=1)), encode(dict(GOOD, launcher="true")),
+        old = {key: value for key, value in GOOD.items() if key != "workerTemp"}
+        for raw in (b'{}', encode(old), encode(dict(GOOD, workerTemp="true")),
+                    encode(dict(GOOD, timeZone=1)), encode(dict(GOOD, launcher="true")),
                     encode(dict(GOOD, eventLog="yes")), encode(dict(GOOD, registration="OTHER")),
                     encode(dict(GOOD, path="private")), b'{"launcher":false,' + encode(GOOD)[1:]):
             with self.assertRaises(ValueError):
@@ -221,6 +244,10 @@ class WindowsInputsTests(unittest.TestCase):
                 source = source.replace(old, new)
             (checks / "night_environment.ps1").write_text(source, encoding="utf-8")
             shutil.copyfile(CHECKS / "night_contract.ps1", checks / "night_contract.ps1")
+            (checks / "night_temp.ps1").write_text(
+                "function Test-LabNightTemp { param([switch] $Saved)\n"
+                "if (!$Saved) { exit 96 }\nif ($case -eq 'denied') { throw 'private' }\n"
+                "return $case -ne 'wrong' }\n", encoding="ascii")
             (root / "Set-NightSchedule.ps1").write_text(
                 "param($Action)\nif ($Action -cne 'CheckLauncher') {exit 99}\n"
                 "if ($probe -eq 'ok') { 'STRATEGYLAB_LAUNCHER_OK' } else { throw 'unavailable' }",
@@ -280,5 +307,6 @@ foreach ($case in 'ready','absent','disabled','denied','wrong') {
             self.assertEqual([x["eventLog"] for x in replies],
                              ["READABLE", "READABLE", "DISABLED", "UNKNOWN", "READABLE"])
             self.assertEqual([x["launcher"] for x in replies], [True, True, True, False, True])
+            self.assertEqual([x["workerTemp"] for x in replies], [True, True, True, False, False])
             self.assertTrue(all(not x["runtime"] and not x["python"] for x in replies))
             self.assertFalse((root / "nightly.local.json").exists())

@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'night_contract.ps1')
+. (Join-Path $PSScriptRoot 'night_temp.ps1')
 function Get-LabRegistration {
     $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -EQ 'StrategyLab-Nightly')
     if (!$tasks.Count) { return 'ABSENT' }
@@ -57,6 +58,7 @@ function Get-LabNightPython {
 }
 
 $facts = @{}
+$facts.workerTemp = try { Test-LabNightTemp -Saved } catch { $false }
 $facts.registration = try { Get-LabRegistration } catch { 'UNKNOWN' }
 $facts.eventLog = try { Get-LabNightLog } catch { 'UNKNOWN' }
 $facts.timeZone = try { (Get-TimeZone).Id -eq 'N. Central Asia Standard Time' } catch { $false }
