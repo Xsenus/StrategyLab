@@ -149,6 +149,40 @@ class NightRegistryTests(unittest.TestCase):
                 self.journal.write_bytes(self.book)
                 self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
 
+    def test_completed_grid_rejects_research_fields_even_when_both_digests_match(self):
+        # A separate, non-night job in the full export must pass L21 too.
+        spec = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)
+        version = self.data["jobs"][0]["dataset"]
+        digest = search(self.root, spec, version)
+        folder = self.root / "search" / digest
+        summary = json.loads((folder / "summary.json").read_bytes())
+        key = summary["fingerprint"]
+        stamp = "2020-03-02T03:00:00+00:00"
+        self.data["jobs"].append(dict(id=str(uuid.UUID(int=900)), spec=spec, dataset=version,
+                                      state="completed", progress=100, attempts=1, lease=None,
+                                      error=None, fingerprint=key, created_at=stamp, updated_at=stamp))
+        result = dict(fingerprint=key, digest=digest, variants=1, created_at=stamp)
+        self.data["results"].append(result)
+        clean = self.run_review()
+        self.assertEqual((clean["status"], clean["registryJobs"]), ("DEMO_CONSISTENT", 5))
+        self.assertIs(clean["accepted"], False)
+        for field, payload in (("research", dict(previous=[], model=False)),
+                               ("proposal", dict(id=summary["rows"][0]["id"], arm="baseline",
+                                                 day="2020-02-29", prediction=None))):
+            for value in (payload, None):
+                with self.subTest(field=field, value=value):
+                    changed = deepcopy(summary)
+                    target = changed if field == "research" else changed["rows"][0]
+                    target[field] = value
+                    raw = encode(changed)
+                    other = shutil.copytree(folder, folder.parent / sha(raw))
+                    (other / "summary.json").write_bytes(raw)
+                    # run_review also pins the new registry bytes.
+                    with patch.dict(result, digest=sha(raw)):
+                        self.assertEqual(self.run_review(code=1), {"status": "REGISTRY_GRID"})
+                    self.assertFalse((self.root / "attempts").exists())
+        self.assertEqual(self.run_review(), clean)
+
     def test_receipt_pins_and_previous_export(self):
         previous = self.root / "earlier.json"
         raw = encode(dict(schema=1, jobs=self.data["jobs"][:2], results=self.data["results"][:2]))
