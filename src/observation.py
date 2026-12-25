@@ -166,8 +166,18 @@ def signal(rule, closes):
     return target
 
 
-def check_fill(previous, bar, target, row):
-    """Independent cash-flow identity using the snapshot close and rational arithmetic."""
+def check_fill(previous, bar, target, next_target, row):
+    """Check the engine's recorded decision and balances against its original inputs."""
+    ensure(isinstance(row, dict) and set(row) == {
+        "day", "signal_day", "target", "next_target", "close", "tradable", "action",
+        "cost", "cash", "quantity", "equity", "peak", "drawdown_pct",
+    }, "OBS_REPLAY")
+    signal_day = str(date.fromisoformat(bar["day_utc"]) - DAY) if target is not None else None
+    ensure(row["signal_day"] == signal_day
+           and type(row["target"]) is type(target) and row["target"] == target
+           and type(row["next_target"]) is int and row["next_target"] == next_target, "OBS_SIGNAL")
+    ensure(row["day"] == bar["day_utc"] and row["tradable"] is (bar["tradable"] == "true")
+           and isinstance(row["close"], str), "OBS_EXECUTION")
     price = Fraction(bar["close"])
     cash = Fraction(previous["cash"]) if previous else Fraction(str(INITIAL))
     units = Fraction(previous["quantity"]) if previous else Fraction()
@@ -183,9 +193,13 @@ def check_fill(previous, bar, target, row):
             action, cost = "SELL", units * price / 1000
             cash, units = units * price - cost, Fraction()
     ensure(action == row["action"] and Fraction(row["close"]) == price, "OBS_EXECUTION")
+    equity = value - cost
+    peak = max(Fraction(previous["peak"]) if previous else Fraction(str(INITIAL)), equity)
+    drawdown = 100 * (1 - equity / peak)
     for field, expected in (("cost", cost), ("cash", cash), ("quantity", units),
-                            ("equity", value - cost)):
-        ensure(abs(Fraction(row[field]) - expected) <= max(Fraction(1), abs(expected)) / 10**25,
+                            ("equity", equity), ("peak", peak), ("drawdown_pct", drawdown)):
+        ensure(isinstance(row[field], str) and Decimal(row[field]).is_finite()
+               and abs(Fraction(row[field]) - expected) <= max(Fraction(1), abs(expected)) / 10**25,
                "OBS_BALANCE")
 
 
@@ -227,8 +241,11 @@ def positions(previous, day, batch):
             adjacent = old and old["day"] == str(day - 2 * DAY)
             # Never trade a stale signal or invent a closing price for an absent day.
             target = old["next_target"] if adjacent else None
-            row = account(old, bar, target, signal(rule, item["closes"]))
-            check_fill(old, bar, target, row)
+            next_target = signal(rule, item["closes"])
+            # Both inputs contain only scalar values. Keep the originals for
+            # verification even if a faulty engine changes a supplied field.
+            row = account(old.copy() if old else None, bar.copy(), target, next_target)
+            check_fill(old, bar, target, next_target, row)
             result[key] = row
     return result
 

@@ -113,6 +113,92 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(report["calendar"][-1]["errors"], ["OBS_REVISION", "OBS_BALANCE"])
         self.assertEqual(report["controls_to_date"]["SIM-A:hold"]["fills"], 1)
 
+    def test_bad_signal_never_becomes_a_cash_trade_after_retry(self):
+        real = obs.account
+
+        def change_decision(previous, bar, target, next_target):
+            row = real(previous, bar, target, next_target)
+            if previous is None and next_target == 0:
+                row["next_target"] = 1
+            return row
+
+        self.move()
+        with patch.object(obs, "account", side_effect=change_decision):
+            rejected = obs.observe(self.root)
+            self.assertEqual(rejected["status"], "OBS_SIGNAL")
+            self.assertNotIn("rows", rejected)
+            self.assertEqual(obs.report(self.root)["controls_to_date"], {})
+        self.assertEqual(obs.observe(self.root)["attempt"], 2)
+        self.move(1)
+        result = obs.observe(self.root)
+        self.assertEqual(obs.observe(self.root), result)
+        review = obs.report(self.root, first_30=True)
+        self.assertEqual(review["calendar"][0]["errors"], ["OBS_SIGNAL"])
+        self.assertEqual(review["recovered_first_30"], [str(self.first.date())])
+        for symbol in ("SIM-A", "SIM-B"):
+            cash = review["controls_first_30"][symbol + ":cash"]
+            self.assertEqual((cash["fills"], cash["long_signals"], cash["last"]["action"]), (0, 0, "NONE"))
+            self.assertEqual(Fraction(cash["last"]["cash"]), Fraction(obs.INITIAL))
+            self.assertEqual(review["controls_first_30"][symbol + ":hold"]["fills"], 1)
+
+    def test_decisions_calendar_and_risk_checked_against_independent_inputs(self):
+        self.move()
+        previous = obs.observe(self.root)["rows"]
+        self.move(1)
+        batch = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        snapshot = obs.encode([previous, batch])
+        real = obs.account
+        cases = [
+            ("target", False, "OBS_SIGNAL"), ("target", None, "OBS_SIGNAL"),
+            ("next_target", False, "OBS_SIGNAL"), ("next_target", 1, "OBS_SIGNAL"),
+            ("signal_day", None, "OBS_SIGNAL"), ("day", "2026-01-02", "OBS_EXECUTION"),
+            ("tradable", 1, "OBS_EXECUTION"), ("tradable", False, "OBS_EXECUTION"),
+            ("peak", "12345", "OBS_BALANCE"), ("drawdown_pct", "42", "OBS_BALANCE"),
+            ("cost", False, "OBS_BALANCE"), ("quantity", 0, "OBS_BALANCE"),
+            ("mutate_previous", "12500", "OBS_BALANCE"), ("mutate_bar", "123", "OBS_EXECUTION"),
+        ]
+        for field, value, code in cases:
+            previous, batch = json.loads(snapshot)
+
+            def fault(old, bar, target, next_target):
+                if target != 0 or next_target != 0:
+                    return real(old, bar, target, next_target)
+                if field == "mutate_previous":
+                    old["cash"] = value
+                elif field == "mutate_bar":
+                    bar["close"] = value
+                row = real(old, bar, target, next_target)
+                if field in row:
+                    row[field] = value
+                return row
+
+            with self.subTest(field=field, value=value), patch.object(obs, "account", side_effect=fault):
+                with self.assertRaisesRegex(DataError, code):
+                    obs.positions(previous, obs.clock().date(), batch)
+                self.assertEqual(obs.encode([previous, batch]), snapshot)
+
+    def test_replay_rejects_a_persistent_engine_error_in_a_matching_journal(self):
+        self.move()
+        event = obs.observe(self.root)
+        real = obs.account
+
+        def fault(*args):
+            return dict(real(*args), drawdown_pct="42")
+
+        for row in event["rows"].values():
+            row["drawdown_pct"] = "42"
+        with obs.connection(self.root) as db:
+            raw = obs.encode(event)
+            spec = db.execute("SELECT spec FROM pilot").fetchone()[0]
+            digest = obs.sha(obs.sha(spec).encode() + raw)
+            db.execute("UPDATE event SET payload=?, digest=?", (raw, digest))
+            db.execute("UPDATE pilot SET head=?", (digest,))
+        with patch.object(obs, "account", side_effect=fault):
+            with self.assertRaisesRegex(DataError, "OBS_BALANCE"):
+                obs.report(self.root, first_30=True)
+        with self.assertRaisesRegex(DataError, "OBS_REPLAY"):
+            obs.report(self.root)
+
     def test_pilot_fixed_window_29_timely_never_approves_synthetic(self):
         for index in range(31):
             self.move(index, 161 if index in (29, 30) else 160)
