@@ -24,13 +24,13 @@ class CalendarInputTests(unittest.TestCase):
         self.time.return_value = self.first
         (self.root / "inbox").mkdir()
 
-    def prepare(self, day, blank=None):
+    def prepare(self, day, blank=None, *, volumes=None):
         items = {}
         for pair in obs.PAIRS:
             lines = [HEADER]
             for i in range(obs.WINDOW, 0, -1):
                 price = 100 + (day - self.first.date()).days + obs.WINDOW - i
-                volume = 0 if i == 1 and pair == blank else 1
+                volume = (volumes or {}).get((pair, day - i * DAY), 0 if i == 1 and pair == blank else 1)
                 lines.append(f"BINANCE,{pair}/USDT,{day - i * DAY},{price},{price},{price},{price},{volume}")
             source = self.root / (pair + ".csv")
             source.write_text("\n".join(lines), encoding="ascii")
@@ -56,6 +56,55 @@ class CalendarInputTests(unittest.TestCase):
         self.assertEqual(second["rows"]["BTC/USDT:sma20"]["action"], "BUY")
         self.assertEqual(second["rows"]["BTC/USDT:sma20"]["signal_day"], str(day - DAY))
         self.assertEqual(obs.report(self.root, day)["attempts"][-1], first)
+
+    def test_past_fills_and_blocks_must_still_agree_with_both_snapshots(self):
+        day = self.first.date()
+        self.prepare(day)
+        self.assertEqual(obs.observe(self.root)["status"], "READY")
+        self.time.return_value += DAY
+        self.prepare(day + DAY, "ETH")
+        prior = obs.observe(self.root)
+        self.assertEqual(prior["rows"]["ETH/USDT:hold"]["action"], "BLOCKED")
+        self.assertEqual(prior["rows"]["BTC/USDT:hold"]["action"], "BUY")
+        accounts = obs.report(self.root)["controls_to_date"]
+
+        # The next snapshot first contradicts the block, then the purchase.
+        self.time.return_value += DAY
+        for changes in ({}, {("ETH", day): 0, ("BTC", day): 0}):
+            self.prepare(day + 2 * DAY, volumes=changes)
+            failed = obs.observe(self.root)
+            self.assertEqual(failed["status"], "OBS_REVISION")
+            self.assertNotIn("rows", failed)
+            self.assertEqual(obs.report(self.root)["controls_to_date"], accounts)
+        # A positive volume changing to another positive value preserves tradability.
+        self.prepare(day + 2 * DAY, volumes={("ETH", day): 0, ("BTC", day): 7})
+        corrected = obs.observe(self.root)
+        self.assertEqual((corrected["status"], corrected["attempt"]), ("READY", 3))
+        self.assertEqual(obs.observe(self.root), corrected)
+        self.assertEqual(obs.report(self.root, day + DAY)["attempts"], [prior])
+        report = obs.report(self.root, first_30=True)
+        self.assertEqual(report["recovered_first_30"], [str(day + 2 * DAY)])
+        self.assertEqual(report["calendar"][-1]["errors"], ["OBS_REVISION"] * 2)
+        for label in ("BTC", "ETH"):
+            self.assertEqual(report["controls_first_30"][label + "/USDT:hold"]["fills"], 1)
+
+    def test_tradability_uses_candle_dates_across_gaps_and_at_window_boundary(self):
+        day = self.first.date()
+        candle = day - DAY
+        for offset in (0, 5):
+            self.time.return_value = self.first + offset * DAY
+            self.prepare(day + offset * DAY, volumes={("ETH", candle): 0})
+            self.assertEqual(obs.observe(self.root)["status"], "READY")
+        self.time.return_value = self.first + 10 * DAY
+        self.assertEqual(obs.observe(self.root)["status"], "OBS_MISSING")
+        # Earliest row still covers the first recorded day, well before the last success.
+        self.time.return_value = self.first + (obs.WINDOW - 1) * DAY
+        self.prepare(self.time.return_value.date())
+        self.assertEqual(obs.observe(self.root)["status"], "OBS_REVISION")
+        # Now that day is outside the window. An unobserved day has no recorded trade.
+        self.time.return_value += DAY
+        self.prepare(self.time.return_value.date(), volumes={("ETH", day): 0})
+        self.assertEqual(obs.observe(self.root)["status"], "READY")
 
     def test_early_publication_wrong_snapshot_and_corruption(self):
         day = self.first.date()
