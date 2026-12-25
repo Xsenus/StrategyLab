@@ -107,7 +107,18 @@ def local_profile(folder, symbol, entry, now):
     return snapshot, meta, available
 
 
-def inputs(root, source, first, now):
+def validate_tradability(history, symbol, rows):
+    # The journal retains the execution flag only for each observed candle.
+    # Gaps and retries make the previous record's index unreliable.
+    flags = {row["day_utc"]: row["tradable"] == "true" for row in rows}
+    for event in reversed(history):
+        if event["candle"] < rows[0]["day_utc"]:
+            break
+        if event["status"] == "READY":
+            ensure(flags.get(event["candle"]) is event["batch"][symbol]["tradable"], "OBS_REVISION")
+
+
+def inputs(root, source, first, now, *, history=()):
     """The report date follows the candle's opening date. Only closed data is admissible."""
     day = now.date()
     ensure(day - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
@@ -136,6 +147,7 @@ def inputs(root, source, first, now):
         ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
         data = verified(snapshot / "bars.csv", meta["bars_sha256"])
         rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
+        validate_tradability(history, meta["symbol"], rows)
         batch[meta["symbol"]] = dict(closes=[r["close"] for r in rows],
                                      tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
                                      available_utc=available.isoformat())
@@ -332,7 +344,7 @@ def observe(root):
         if today and (today[-1]["status"] == "READY" or len(today) >= 3):
             return today[-1]
         try:
-            batch = inputs(root, spec["source"], first, now)
+            batch = inputs(root, spec["source"], first, now, history=events)
             keys = validate_batch(spec["source"], now, batch)
             validate_overlap(events, day, batch)
             rows = positions(balances, day, batch)
