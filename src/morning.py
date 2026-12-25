@@ -15,7 +15,7 @@ import uuid
 
 import numpy as np
 
-from dataset import publish, require_id, verified
+from dataset import publish, read_dataset, require_id, verified
 from indicators import COMBOS
 from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST, candidate
@@ -152,7 +152,26 @@ def verify_benchmark(row, detail, benchmarks):
     require(row["edge"] == float(excess.mean() * 10_000), code)
 
 
-def read_idea(folder, row, seen, day, benchmarks):
+def check_execution(row, detail, bars):
+    """Replay the published rule, without proposing ideas or loading a critic."""
+    from night_verifier import reconstruct
+
+    idea = candidate(row["symbol"], row["family"], row["period"])
+    try:
+        expected, raw = reconstruct(idea, bars, {}, 0, model_factory=lambda: None)
+    except DataError:
+        raise  # Keep more specific diagnostics, including AUDIT_SIGNAL_LEAK.
+    except (ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError) as exc:
+        raise DataError("MORNING_SNAPSHOT_REPLAY") from exc
+    # The critic and the choice of ideas are outside this comparison. The
+    # detail bytes include marks, blocked trades, costs and both stress runs.
+    fields = expected.keys() - {"proposal", "status", "reasons", "critic"}
+    require(raw == compact(detail) and fields <= row.keys()
+            and compact({k: row[k] for k in fields}) == compact({k: expected[k] for k in fields}),
+            "MORNING_SNAPSHOT_MISMATCH")
+
+
+def read_idea(folder, row, seen, day, benchmarks, series):
     require(row["symbol"] in SYMBOLS and row["family"] in COMBOS
             and type(row["period"]) is int and 5 <= row["period"] <= 120)
     key = candidate(row["symbol"], row["family"], row["period"])["id"]
@@ -166,6 +185,8 @@ def read_idea(folder, row, seen, day, benchmarks):
     # quoting charges or revalidating an old observation from those files.
     verify_account(row, detail, TEST, (STOP - TEST).days, code="MORNING_ACCOUNT")
     verify_benchmark(row, detail, benchmarks)
+    if series is not None:
+        check_execution(row, detail, series[row["symbol"]])
     metrics = detail["metrics"]
     require(detail["id"] == key and number(metrics["net_pct"]) and number(metrics["max_dd_pct"])
             and type(metrics["cycles"]) is int and number(row["net"]) and row["net"] == metrics["net_pct"]
@@ -195,7 +216,7 @@ def read_idea(folder, row, seen, day, benchmarks):
     )
 
 
-def read_results(root, job):
+def read_results(root, job, series=None):
     folder = root / "search" / job["digest"]
     summary = artifact(folder, "summary.json", job["digest"])
     require(summary["dataset"] == job["dataset"] and summary["protocol"] == PLAN_SHA
@@ -208,7 +229,8 @@ def read_results(root, job):
     require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")
     seen, benchmarks = set(), {}
-    ideas = [read_idea(folder, row, seen, job["spec"]["day"], benchmarks) for row in summary["rows"]]
+    ideas = [read_idea(folder, row, seen, job["spec"]["day"], benchmarks, series)
+             for row in summary["rows"]]
     require(len(ideas) == job["variants"], "MORNING_VARIANTS")
     for arm in ARMS:
         group = [i for i in ideas if i["arm"] == arm]
@@ -301,14 +323,23 @@ def markdown(note):
     return ("\n".join(lines) + "\n").encode()
 
 
-def prepare(root, state_file, digest, day, demo):
+def prepare(root, state_file, digest, day, demo, *, snapshot=None):
     """Rebuild the exact expected bytes without publishing or reading the clock."""
     state = json.loads(verified(state_file, digest), object_pairs_hook=unique)
     job = select(state, day)
     status = job["state"] if job else "absent"
     ideas = []
+    series = None
+    if snapshot is not None:
+        require(status == "completed", "MORNING_SNAPSHOT_JOB")
+        require(job["dataset"] == snapshot, "MORNING_SNAPSHOT_ID")
+        try:
+            # Load the pinned development release once, never the latest pointer.
+            series = read_dataset(root, snapshot)
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as exc:
+            raise DataError("MORNING_SNAPSHOT_INPUT") from exc
     if status == "completed":
-        model, ideas = read_results(root, job)
+        model, ideas = read_results(root, job, series)
         status = "COMPLETE" if model else "CONTROL_ONLY"
     # Retain only the selected job. Never export unrelated data from /api/state.
     fields = ("id", "state", "attempts", "progress", "error", "dataset", "digest", "variants",
@@ -326,10 +357,13 @@ def prepare(root, state_file, digest, day, demo):
     return folder, note, body, receipt
 
 
-def generate(root, state_file, digest, day, demo):
-    folder, note, body, receipt = prepare(root.resolve(), state_file, digest, day, demo)
+def generate(root, state_file, digest, day, demo, *, snapshot=None):
+    folder, note, body, receipt = prepare(root.resolve(), state_file, digest, day, demo, snapshot=snapshot)
     publish(folder, {"report.md": body, "receipt.json": receipt})
-    return dict(status=note["status"], report=str(folder / "report.md"), receipt=folder.name)
+    result = dict(status=note["status"], report=str(folder / "report.md"), receipt=folder.name)
+    if snapshot is not None:
+        result["verifiedSnapshot"] = snapshot
+    return result
 
 
 def utc_clock():
@@ -393,12 +427,12 @@ def check_night_link(root, note, key):
     require(compact(actual) == compact(expected), "MORNING_NIGHT_JOB")
 
 
-def verify_observation(root, state_file, digest, day, demo, key, night_evidence=None):
+def verify_observation(root, state_file, digest, day, demo, key, night_evidence=None, *, snapshot=None):
     """Verify an earlier observation against the original state without repairing any files."""
     root = root.resolve()
     path = root / "morning-observations" / require_id(key)
     evidence = artifact(path, "observed.json", key)
-    folder, note, body, receipt = prepare(root, state_file, digest, day, demo)
+    folder, note, body, receipt = prepare(root, state_file, digest, day, demo, snapshot=snapshot)
     require(evidence["receipt"] == sha(receipt), "MORNING_RECEIPT")
     stored_receipt(root, folder.name)
     observed = timestamp(evidence["observedUtc"])
@@ -406,6 +440,8 @@ def verify_observation(root, state_file, digest, day, demo, key, night_evidence=
     require(compact(evidence) == compact(expected), "MORNING_OBSERVATION")
     result = dict(status=note["status"], receipt=folder.name, reportSha256=sha(body),
                   observation=dict(expected, sha256=key), verified=True)
+    if snapshot is not None:
+        result["verifiedSnapshot"] = snapshot
     if night_evidence is not None:
         check_night_link(root, note, night_evidence)
         result["matchingNightJob"] = night_evidence
@@ -419,6 +455,8 @@ def main(argv=None):
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--day", required=True, type=date.fromisoformat)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--snapshot-sha256", metavar="SHA256",
+                        help="Replay each rule from the pinned local development dataset")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--record-time", action="store_true",
                       help="Record a separate local UTC observation of the published files")
@@ -432,9 +470,10 @@ def main(argv=None):
     try:
         inputs = args.root, args.state, args.sha256, args.day, args.demo
         if args.verify_observation is not None:
-            result = verify_observation(*inputs, args.verify_observation, args.night_evidence)
+            result = verify_observation(*inputs, args.verify_observation, args.night_evidence,
+                                        snapshot=args.snapshot_sha256)
         else:
-            result = generate(*inputs)
+            result = generate(*inputs, snapshot=args.snapshot_sha256)
             if args.record_time:
                 result["observation"] = observe_receipt(args.root, result["receipt"])
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:

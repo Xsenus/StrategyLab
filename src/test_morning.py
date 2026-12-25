@@ -256,6 +256,82 @@ class MorningTests(unittest.TestCase):
             finally:
                 path.write_bytes(data)
 
+    def test_snapshot_replay_preserves_receipt_and_does_not_consult_model(self):
+        digest, run, proof = self.recorded([self.job], delta=1)
+        version = self.job["dataset"]
+        self.assertNotIn("verifiedSnapshot", run)
+        out = StringIO()
+        with patch("morning.read_dataset", return_value=candles()) as read, \
+                patch("research._model", side_effect=AssertionError), \
+                patch("morning.publish", side_effect=AssertionError), \
+                patch("morning.utc_clock", side_effect=AssertionError), redirect_stdout(out):
+            code = m.main(["--day", str(self.day), "--root", str(self.root),
+                           "--state", str(self.state), "--sha256", digest,
+                           "--verify-observation", proof["sha256"], "--snapshot-sha256", version])
+        self.assertEqual(code, 1)
+        read.assert_called_once_with(self.root.resolve(), version)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["receipt"], run["receipt"])
+        self.assertEqual(result["verifiedSnapshot"], version)
+        self.assertEqual(result["observation"]["sha256"], proof["sha256"])
+        self.assertIs(result["observation"]["observedByDeadline"], False)
+        self.assertNotIn("prices", out.getvalue())
+
+    def test_snapshot_requires_completed_job_and_pinned_local_release(self):
+        version = self.job["dataset"]
+        for jobs, pin, error in (([], version, "MORNING_SNAPSHOT_JOB"),
+                                 ([self.job], "a" * 64, "MORNING_SNAPSHOT_ID"),
+                                 ([self.job], version, "MORNING_SNAPSHOT_INPUT")):
+            raw = compact(dict(test=True, jobs=jobs))
+            self.state.write_bytes(raw)
+            out, errors = StringIO(), StringIO()
+            with self.subTest(error=error), patch("morning.publish", side_effect=AssertionError), \
+                    patch("morning.utc_clock", side_effect=AssertionError), \
+                    redirect_stdout(out), redirect_stderr(errors):
+                code = m.main(["--day", str(self.day), "--root", str(self.root), "--record-time",
+                               "--state", str(self.state), "--sha256", sha(raw), "--snapshot-sha256", pin])
+                self.assertEqual((code, out.getvalue(), errors.getvalue().strip()), (2, "", error))
+
+    def test_snapshot_checks_first_tradable_bar_and_mark_only_price(self):
+        digest, _, proof = self.recorded([self.job])
+        args = self.root, self.state, digest, self.day, False
+        for field in ("tradable", "close"):
+            series = candles()
+            for bars in series.values():
+                if field == "tradable":
+                    bars[-(m.STOP - m.TEST).days]["tradable"] = "false"
+                else:
+                    # Keep the new close strictly inside the candle's high/low.
+                    bars[-1]["close"] = str(float(bars[-1]["close"]) + 0.25)
+            with self.subTest(field=field), patch("morning.read_dataset", return_value=series), \
+                    patch("morning.publish", side_effect=AssertionError):
+                with self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+                    m.generate(*args, snapshot=self.job["dataset"])
+                with self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+                    m.verify_observation(*args, proof["sha256"], snapshot=self.job["dataset"])
+
+    def test_snapshot_replay_failure_never_falls_back_to_portable_check(self):
+        digest, _, _ = self.recorded([self.job])
+        for failure, code in ((ValueError("OHLC_RANGE"), "MORNING_SNAPSHOT_REPLAY"),
+                              (DataError("AUDIT_SIGNAL_LEAK"), "AUDIT_SIGNAL_LEAK")):
+            with self.subTest(code=code), patch("morning.read_dataset", return_value=candles()), \
+                    patch("night_verifier.reconstruct", side_effect=failure), \
+                    patch("morning.publish", side_effect=AssertionError), self.assertRaisesRegex(DataError, code):
+                m.generate(self.root, self.state, digest, self.day, False, snapshot=self.job["dataset"])
+
+    def test_snapshot_rejects_reissued_stress_result_after_portable_check(self):
+        files = {path.name: path.read_bytes() for path in self.folder.glob("*.json")}
+        report = json.loads(files["summary.json"])
+        report["rows"][0]["stress"] += 1
+        files["summary.json"] = compact(report)
+        digest = sha(files["summary.json"])
+        m.publish(self.folder.parent / digest, files)
+        key, _, proof = self.recorded([dict(self.job, digest=digest)])
+        with patch("morning.read_dataset", return_value=candles()), \
+                self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+            m.verify_observation(self.root, self.state, key, self.day, False, proof["sha256"],
+                                 snapshot=self.job["dataset"])
+
     def test_exact_fees_links_and_stable_repeat(self):
         note, body = self.note([self.job])
         self.assertEqual((note, body), self.note([self.job]))
