@@ -187,16 +187,24 @@ internal sealed class ModelProfiles : IAsyncDisposable
     {
         string id = Guid.NewGuid().ToString("N");
         string profile = $"StrategyLab.{id}";
-        string path = Path.Combine(Path.GetTempPath(), $"sl-owner-{id}.lease");
-        FileStream? marker = null;
+        // Use the same explicit location for the marker and workspace.
+        // On this Windows runtime GetTempPath can stall or select a different
+        // directory for long paths. Never fall back to the owner's cwd.
+        string? temp = Environment.GetEnvironmentVariable("TMP");
+        if (string.IsNullOrEmpty(temp)) temp = Environment.GetEnvironmentVariable("TEMP");
+        if (string.IsNullOrWhiteSpace(temp) || !Path.IsPathFullyQualified(temp) || temp[1] != ':')
+            return false;
+        temp = Path.GetFullPath(temp);
+        string path = Path.Combine(temp, $"sl-owner-{id}.lease");
+        var folder = new DirectoryInfo(Path.Combine(temp, "sl-model-" + Path.GetRandomFileName()));
         bool released;
-        try
+        // A crash can happen inside either native creation call. Persist both
+        // intended names first and keep the record locked through cleanup.
+        using (var marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
+            marker.Write(JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, profile, folder = folder.Name }));
+            marker.Flush(flushToDisk: true);
             released = await LendProfile();
-        }
-        finally
-        {
-            marker?.Dispose();
         }
         // Only a completed cleanup reaches this point, even on a lost parent.
         // Leave an unlocked record on failure. Never sweep previous owners.
@@ -206,18 +214,15 @@ internal sealed class ModelProfiles : IAsyncDisposable
         async Task<bool> LendProfile()
         {
             int hr = CreateAppContainerProfile(profile, profile, "Temporary StrategyLab model", 0, 0, out var sid);
-            if (hr != 0) throw new InvalidOperationException($"AppContainer unavailable ({hr})");
+            if (hr != 0) return false;
             try
             {
                 FreeSid(sid);
-                var folder = Directory.CreateTempSubdirectory("sl-model-");
+                // The name is already recorded. Only enter the deletion scope
+                // for an exclusively created directory, never an existing one.
+                if (!CreateDirectoryW(@"\\?\" + folder.FullName, 0)) return false;
                 try
                 {
-                    // Keep the record outside the workspace. Publish neither
-                    // a path nor a profile to the caller before it is durable.
-                    marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    marker.Write(JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, profile, folder = folder.Name }));
-                    marker.Flush(flushToDisk: true);
                     Console.WriteLine(JsonSerializer.Serialize(new[] { profile, folder.FullName }));
                     // Match the server's maximum lifetime for one calculation.
                     return await Task.Run(control.ReadByte).WaitAsync(TimeSpan.FromMinutes(15)) == 2;
@@ -254,6 +259,10 @@ internal sealed class ModelProfiles : IAsyncDisposable
             }
         }
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateDirectoryW(string path, nint securityAttributes);
 
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int CreateAppContainerProfile(string name, string display, string description,
