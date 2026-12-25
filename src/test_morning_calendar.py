@@ -18,14 +18,15 @@ DUE = datetime.combine(FIRST, time(3), UTC)
 TICK = timedelta(microseconds=1)
 
 
-class CalendarTests(unittest.TestCase):
-    def setUp(self):
+class CalendarFixture:
+    def init_calendar(self, first):
+        self.first = first
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.path = self.root / "index.json"
         self.entries = []
-        self.book = dict(schema="morning-calendar-v1", firstDay=str(FIRST),
+        self.book = dict(schema="morning-calendar-v1", firstDay=str(first),
                          scope="demo", observations=self.entries)
 
     def publish(self, job, model):
@@ -51,8 +52,8 @@ class CalendarTests(unittest.TestCase):
         m.publish(self.root / "search" / job["digest"], files)
 
     def add(self, i, delta=timedelta(), status="completed", model=True, test=True, attempts=1, **changes):
-        day = FIRST + i * DAY
-        when = DUE + i * DAY
+        day = self.first + i * DAY
+        when = datetime.combine(day, time(3), UTC)
         job = dict(id=m.night_id(day), spec=dict(m.NIGHT, day=str(day)), dataset="a" * 64,
                    created=(when - timedelta(hours=8)).isoformat(), updated=(when - timedelta(hours=7)).isoformat(),
                    attempts=attempts, error=None, progress=0, state=status, digest=None, variants=0)
@@ -68,6 +69,11 @@ class CalendarTests(unittest.TestCase):
         self.entries.append(dict(day=str(day), state=path.name, stateSha256=sha(state),
                                  observation=saved["sha256"]))
         return job
+
+
+class CalendarTests(CalendarFixture, unittest.TestCase):
+    def setUp(self):
+        self.init_calendar(FIRST)
 
     def review(self, now=DUE + 30 * DAY):
         raw = m.compact(self.book)
