@@ -1,0 +1,169 @@
+"""Join real synthetic reports with synthetic timer events and an offline L21 export."""
+
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from test_history import dataset, response, vision
+from test_night_series import save, scheduled_job
+import night_series as series
+import registry_backup
+from search import search
+from vision import encode, sha
+
+
+class NightRegistryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        with patch.object(vision.Client, "get", side_effect=response):
+            version = dataset.sync(cls.root)
+        jobs, results, items, previous = [], [], [], []
+        # The series begins AFTER one real calculation. A truncated export
+        # can retain all three jobs but omit the source of their exclusions.
+        for i, case in enumerate((None, "normal", "offline", "restart"), -1):
+            fixture = scheduled_job(i)
+            job = fixture.job
+            digest = search(cls.root, job["spec"], version, previous=previous)
+            folder = cls.root / "search" / digest
+            raw = (folder / "summary.json").read_bytes()
+            summary = json.loads(raw)
+            rows, key = summary["rows"], summary["fingerprint"]
+            previous = sorted(previous + [r["id"] for r in rows])
+            job.update(digest=digest, dataset=version, variants=len(rows))
+            results.append(dict(fingerprint=key, digest=digest, variants=len(rows), created_at=job["updated"]))
+            jobs.append(dict(id=job["id"], spec=job["spec"], dataset=version, state="completed",
+                             progress=100, attempts=job["attempts"], lease=None, error=None,
+                             fingerprint=key, created_at=job["created"], updated_at=job["updated"]))
+            if case is None:
+                continue
+            fixture.receipt["dataset"] = version
+            fixture.files = {"state": encode(fixture.state), fixture.path: raw}
+            for row in rows:
+                fixture.files[fixture.path + "/variants/" + row["id"]] = (folder / (row["id"] + ".json")).read_bytes()
+            saved = save(cls.root, fixture)
+            items.append(dict(case=case, **{k: saved[k] for k in ("day", "instance", "evidence")}))
+        items[1].update({"from": "2020-02-28T18:59:00Z", "until": "2020-02-28T19:02:00Z"})
+        items[2].update({"from": "2020-03-01T02:00:10+07:00", "until": "2020-03-01T02:00:40+07:00"})
+        cls.book = encode(dict(schema=1, scope="demo", nights=items))
+        cls.journal = cls.root / "journal.json"
+        cls.journal.write_bytes(cls.book)
+        cls.archive = dict(schema=1, jobs=jobs, results=results)
+
+    def setUp(self):
+        self.data = deepcopy(self.archive)
+        self.registry = self.root / "registry.json"
+
+    def run_review(self, *extra, code=0):
+        raw = encode(self.data)
+        self.registry.write_bytes(raw)
+        args = ["review", "--root", str(self.root), "--journal", str(self.journal),
+                "--sha256", sha(self.book), "--registry", str(self.registry), "--registry-sha256", sha(raw)]
+        output = io.StringIO()
+        with patch.object(registry_backup, "database", side_effect=AssertionError), \
+                patch.object(series.night, "HTTPConnection", side_effect=AssertionError), \
+                patch.object(series.night, "task_info", side_effect=AssertionError), redirect_stdout(output):
+            self.assertEqual(series.main([*args, *extra]), code, output.getvalue())
+        self.assertEqual(self.registry.read_bytes(), raw)
+        self.assertEqual(self.journal.read_bytes(), self.book)
+        return json.loads(output.getvalue())
+
+    def test_entire_export_is_read_only_order_independent_and_not_an_approval(self):
+        jobs = self.data["jobs"]
+        jobs[1]["created_at"] = "2020-02-27T19:00:02.0000000Z"
+        jobs.reverse()
+        self.data["results"].reverse()
+        result = self.run_review()
+        self.assertEqual(result["status"], "DEMO_CONSISTENT")
+        self.assertIs(result["accepted"], False)
+        self.assertEqual(result["checkedRegistry"], sha(encode(self.data)))
+        self.assertEqual(result["registryJobs"], 4)
+        self.assertFalse((self.root / "attempts").exists())
+        self.assertNotIn("prices", json.dumps(result))
+        legacy = series.review(self.root, self.journal, sha(self.book))
+        self.assertEqual(legacy, {k: v for k, v in result.items() if k not in ("checkedRegistry", "registryJobs")})
+
+    def test_missing_first_history_and_duplicate_outside_visible_rows(self):
+        self.data["jobs"].pop(0)
+        self.data["results"].pop(0)
+        self.assertEqual(self.run_review(code=1), {"status": "TRIAL_HISTORY"})
+        self.data = deepcopy(self.archive)
+        job = self.data["jobs"][1]
+        duplicate = dict(job, id=str(uuid.UUID(int=200)), state="cancelled", fingerprint=None,
+                         attempts=0, progress=0)
+        later = "2020-03-02T02:00:02+07:00"
+        other = dict(duplicate, created_at=later, updated_at=later,
+                     spec=dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1))
+        self.data["jobs"] += [dict(other, id=str(uuid.UUID(int=n))) for n in range(1, 102)]
+        self.assertEqual(self.run_review()["registryJobs"], 105)
+        self.data["jobs"].insert(0, duplicate)
+        self.assertEqual(self.run_review(code=1), {"status": "TRIAL_DAY"})
+
+    def test_otherwise_valid_export_disagrees_with_observed_job(self):
+        job = self.data["jobs"][2]
+        for field, value in (("id", str(uuid.UUID(int=800))), ("attempts", 2),
+                             ("created_at", "2020-02-29T02:00:03+07:00"),
+                             ("created_at", "2020-02-29T02:00:02.0000001+07:00"),
+                             ("updated_at", "2020-02-29T02:00:55.0000001+07:00"),
+                             ("updated_at", "2020-02-29T02:00:54+07:00"), ("error", "INTERRUPTED")):
+            with self.subTest(field=field), patch.dict(job, {field: value}):
+                self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
+        # A re-encoded report still satisfies L21 but differs from the captured bytes.
+        result = self.data["results"][2]
+        folder = self.root / "search" / result["digest"]
+        raw = (folder / "summary.json").read_bytes() + b"\n"
+        other = shutil.copytree(folder, folder.parent / sha(raw))
+        (other / "summary.json").write_bytes(raw)
+        with patch.dict(result, digest=sha(raw)):
+            self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
+        # The last night can disappear without breaking earlier reports.
+        self.data["jobs"].pop()
+        self.data["results"].pop()
+        self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
+
+    def test_reissued_evidence_cannot_hide_a_fractional_change(self):
+        original = self.book
+        item = json.loads(original)["nights"][1]
+        source = series.directory(self.root, item["evidence"]) / "night.json"
+        for section in ("job", "origin"):
+            with self.subTest(section=section):
+                record = json.loads(source.read_bytes())
+                record[section]["created"] = "2020-02-29T02:00:02.0000001+07:00"
+                raw = encode(record)
+                folder = series.directory(self.root, sha(raw))
+                folder.mkdir()
+                (folder / "night.json").write_bytes(raw)
+                book = json.loads(original)
+                book["nights"][1]["evidence"] = sha(raw)
+                self.book = encode(book)
+                self.journal = self.root / "reissued.json"
+                self.journal.write_bytes(self.book)
+                self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
+
+    def test_receipt_pins_and_previous_export(self):
+        previous = self.root / "earlier.json"
+        raw = encode(dict(schema=1, jobs=self.data["jobs"][:2], results=self.data["results"][:2]))
+        previous.write_bytes(raw)
+        pair = ["--previous-registry", str(previous), "--previous-sha256", sha(raw)]
+        self.assertEqual(self.run_review(*pair)["checkedPreviousRegistry"], sha(raw))
+        self.data["jobs"][0]["attempts"] = 2
+        self.assertEqual(self.run_review(*pair, code=1), {"status": "TRIAL_REGISTRY_CHANGED"})
+        previous.write_bytes(b"{}")
+        self.assertEqual(self.run_review(*pair, code=1), {"status": "DIGEST_MISMATCH"})
+        self.assertEqual(self.run_review("--previous-registry", str(previous), code=1),
+                         {"status": "REGISTRY_ARGUMENTS"})
+        for options in (dict(registry=self.registry), dict(registry_digest="0" * 64),
+                        dict(previous_registry=previous, previous_digest=sha(raw))):
+            with self.subTest(options=options), self.assertRaisesRegex(series.AuditError, "REGISTRY_ARGUMENTS"):
+                series.review(self.root, self.journal, sha(self.book), **options)
+        with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+            series.review(self.root, self.journal, sha(self.book), registry=self.registry, registry_digest="0" * 64)

@@ -17,7 +17,7 @@ import night_series as series
 from vision import DataError, encode, sha
 
 
-def example(root, index, *, history=None):
+def scheduled_job(index):
     fixture = fixtures.AuditTests()
     fixture.setUp()
     day = (date(2020, 2, 28) + timedelta(days=index)).isoformat()
@@ -38,6 +38,13 @@ def example(root, index, *, history=None):
     fixture.receipt.update(id=key, created=fixture.job["created"], started=start)
     fixture.path = "jobs/" + key
     fixture.files.clear()
+    return fixture
+
+
+def example(root, index, *, history=None):
+    fixture = scheduled_job(index)
+    day = fixture.job["spec"]["day"]
+
     def rule(n):
         return f"BTC-sma-and-momentum-{n + 5}"
 
