@@ -73,11 +73,14 @@ class PilotRegistryTests(unittest.TestCase):
     def export(self):
         return encode(dict(schema=1, jobs=self.jobs, results=self.results))
 
-    def review(self, failure=None, flags=None):
+    def review(self, failure=None, flags=None, *, snapshots=None):
         data = self.export()
         self.path.write_bytes(data)
-        index = morning.compact(dict(schema="morning-calendar-v1", firstDay=str(FIRST.date()),
-                                     scope="demo", observations=self.entries))
+        book = dict(schema="morning-calendar-v1", firstDay=str(FIRST.date()),
+                    scope="demo", observations=self.entries)
+        if snapshots is not None:
+            book.update(schema="morning-calendar-v2", snapshots=snapshots)
+        index = morning.compact(book)
         self.index.write_bytes(index)
         args = ["--pilot", str(self.pilot), "--head", self.head, "--root", str(self.root),
                 "--index", str(self.index), "--sha256", sha(index)]
@@ -198,6 +201,35 @@ class PilotRegistryTests(unittest.TestCase):
             flags += ["--previous-events", str(previous), "--previous-events-sha256",
                       sha(previous.read_bytes())]
         return flags
+
+    def test_snapshot_calendar_with_registry_and_origin(self):
+        # Two observations of the same late job must replay just once. The
+        # registry can confirm a result without making that result timely.
+        self.add(delay=1)
+        self.add(delay=2)
+        origin = dict(event="one", kind="origin", job=self.final["id"], source="manual",
+                      at="2026-11-01T02:05:00+07:00")
+        flags = self.event_flags([origin])
+        portable = self.review(flags=flags)
+        self.assertNotIn("replay", portable["morning"])
+        self.assertNotIn("verifiedSnapshot", portable["calendar"][0])
+        pins = {str(FIRST.date()): self.version}
+        if not hasattr(morning, "load_snapshot"):
+            # Installations with only the portable L27 reader must reject v2.
+            self.review("CALENDAR_INDEX", flags, snapshots=pins)
+            return
+        self.review("CALENDAR_SNAPSHOTS", flags, snapshots={})
+        with patch.object(morning, "check_execution", wraps=morning.check_execution) as replay:
+            result = self.review(flags=flags, snapshots=pins)
+        self.assertEqual(replay.call_count, 6)
+        self.assertEqual(result["morning"].pop("replay"), dict(days=1, variants=6, versions=1))
+        first = result["calendar"][0]
+        self.assertEqual(first.pop("verifiedSnapshot"), self.version)
+        self.assertEqual((first["morningStatus"], first["registryLink"], first["events"]["source"]),
+                         ("LATE", "TERMINAL_MATCH", "manual"))
+        self.assertEqual((result["timelyTogether"], result["accepted"]), (0, False))
+        self.assertNotEqual(result["morning"].pop("indexSha256"), portable["morning"].pop("indexSha256"))
+        self.assertEqual(result, portable)
 
     def test_event_window_spans_local_midnight_with_a_pause_in_progress(self):
         self.add()

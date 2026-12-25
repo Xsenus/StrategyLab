@@ -196,6 +196,13 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
         timelyTogether=together, calendar=days, accepted=False,
         status=verdict(reports, controls, together),
     )
+    # Project only the evidence already verified by L27. Never read a second
+    # copy of the index or repeat a calculation for each observed receipt.
+    if "replay" in reports:
+        result["morning"]["replay"] = reports["replay"]
+        for day, report in zip(days, reports["calendar"], strict=True):
+            if "verifiedSnapshot" in report:
+                day["verifiedSnapshot"] = report["verifiedSnapshot"]
     if registry is not None:
         data = ledger_tools().read_events(events, event_digest, previous_events, previous_event_digest)
         jobs, info = registry_days(root.resolve(), registry, registry_digest, previous_registry,
