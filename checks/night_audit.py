@@ -13,6 +13,9 @@ from itertools import combinations
 from pathlib import Path
 
 NSK = timezone(timedelta(hours=7))
+# Registry.Claim only recovers a lease with updated_at < now() - 30s.
+# PostgreSQL timestamps advance in microseconds, including at the boundary.
+MIN_REISSUE = timedelta(seconds=30, microseconds=1)
 # Keep the offline audit usable without NumPy. Its positive control hashes the
 # same protocol/search-v1.json bytes as the search engine's PLAN_SHA check.
 PROTOCOL_SHA = "cc9cbb6783ede25ab3c12ed5a5a7ddab02c7d7ecd827031946ddad57ac753a49"
@@ -267,6 +270,9 @@ def audit(task, read=get, load=receipt):
         facts.update(instance=instance, launched=launched.isoformat(), finished=end.isoformat(),
                      jobCreated=created.isoformat(), jobUpdated=updated.isoformat())
         require(max(start, launched) <= created <= updated <= end, "JOB_OUTSIDE_RUN")
+        # Each new attempt needs a distinct expiry. Measure across the job,
+        # not across the operator's incident or the scheduler's entire run.
+        require(created.shift(MIN_REISSUE * (job["attempts"] - 1)) <= updated, "RETRY_WINDOW")
         facts["launcherPid"] = origin(task, instance, job, launched, created, load)
         return dict(facts, status="MATCH")
     except AuditError as exc:

@@ -138,6 +138,10 @@ def check_registry(root, observed, registry, digest, previous, previous_digest):
     # build() verifies all result links, uniqueness per research day (even
     # failed jobs), and the exclusions up to and including the first night.
     requests = {request["id"]: request for request in ledger["requests"]}
+    # A research day has one unique job and report. Registry.Complete uses
+    # now() for both rows of the same transaction. An unrelated grid result
+    # can be reused across multiple jobs, so only check the observed nights.
+    published = {row["fingerprint"]: row["created_at"] for row in parse(raw)["results"]}
 
     # PostgreSQL and the corresponding launcher receipt use microseconds.
     # Reject sub-microsecond changes before fromisoformat can truncate them.
@@ -151,7 +155,7 @@ def check_registry(root, observed, registry, digest, previous, previous_digest):
                 and night.same_spec(entry["spec"], job["spec"]) and entry["dataset"] == job["dataset"]
                 and entry["executions"] == job["attempts"] and entry["published"] == job["variants"]
                 and instant(entry["created"]) == instant(job["created"]) == instant(record["origin"]["created"])
-                and instant(entry["updated"]) == instant(job["updated"])
+                and instant(entry["updated"]) == instant(job["updated"]) == instant(published[entry["result"]])
                 and ledger["results"][entry["result"]]["digest"] == job["digest"],
                 "NIGHT_REGISTRY_MISMATCH")
     receipt = dict(checkedRegistry=ledger["registry"], registryJobs=len(requests))

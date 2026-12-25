@@ -92,6 +92,18 @@ class NightRegistryTests(unittest.TestCase):
         legacy = series.review(self.root, self.journal, sha(self.book))
         self.assertEqual(legacy, {k: v for k, v in result.items() if k not in ("checkedRegistry", "registryJobs")})
 
+    def test_renewed_lease_and_publication_have_one_transaction_time(self):
+        # Nightly results are unique by day. Use the fingerprint, never array position.
+        self.data["results"].reverse()
+        result = self.data["results"][0]
+        self.assertEqual(result["fingerprint"], self.data["jobs"][-1]["fingerprint"])
+        for stamp in ("2020-02-29T19:00:54.999999Z", "2020-02-29T19:00:55.000001Z",
+                      "2020-02-29T19:00:55.0000001Z", "2020-03-02T00:00:00Z"):
+            with self.subTest(stamp=stamp), patch.dict(result, created_at=stamp):
+                self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
+        result["created_at"] = "2020-02-29T19:00:55.0000000Z"
+        self.assertEqual(self.run_review()["status"], "DEMO_CONSISTENT")
+
     def test_missing_first_history_and_duplicate_outside_visible_rows(self):
         self.data["jobs"].pop(0)
         self.data["results"].pop(0)
