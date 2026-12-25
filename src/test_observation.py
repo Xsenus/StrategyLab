@@ -352,6 +352,17 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "OBS_(CLOCK|SPEC)"):
                 obs.report(self.root)
 
+    def test_publication_time_is_exact_and_requires_an_offset(self):
+        for value in ("2026-12-20T00:20:00Z", "2026-12-20T00:20+00:00",
+                      "2026-12-19T20:20:00-04:00", "2026-12-20T05:50:00.0000000+0530"):
+            with self.subTest(value=value):
+                self.assertEqual(obs.publication_time(value), self.first)
+        for value in ("2026-12-20T00:20:00", "2026-12-20T00:20:00-00:00:00.000001",
+                      "2026-12-20T00:20:00+24", "2026-12-20T01:20:00+0060",
+                      "2026-12-20T00:20:00.0000001Z", "2026-12-32T00:20:00Z", None):
+            with self.subTest(value=value), self.assertRaisesRegex(DataError, "OBS_AVAILABILITY"):
+                obs.publication_time(value)
+
     def test_complete_source_profiles(self):
         self.move()
         valid = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
@@ -373,6 +384,7 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaises(DataError):
                 obs.validate_batch("local", self.first, batch)
         for invalid in (dict(snapshot=None), dict(snapshot="1" * 64),
+                        dict(available_utc="2026-12-20T00:20:00-00:00:00.500000"),
                         dict(available_utc="bad"), dict(available_utc=(self.first + DAY).isoformat())):
             batch = json.loads(json.dumps(local))
             batch["BTC/USDT"].update(invalid)

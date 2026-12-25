@@ -99,6 +99,61 @@ class CalendarInputTests(unittest.TestCase):
                 self.assertEqual(obs.observe(self.root)["status"], "OBS_PROFILE")
         self.assertEqual(obs.report(self.root)["calendar"][0]["errors"], ["OBS_PROFILE"] * 3)
 
+    def test_second_symbol_blocks_all_prices_and_failed_attempt_is_recoverable(self):
+        day = self.first.date()
+        items, path = self.prepare(day)
+        path_eth = self.root / "snapshots" / items["ETH"]["snapshot"] / "manifest.json"
+        original = path_eth.read_bytes()
+        manifest = json.loads(original)
+        with patch.object(obs, "verified", side_effect=AssertionError("prices")), \
+                patch.object(obs.subprocess, "run", side_effect=AssertionError("import")):
+            items["ETH"]["available_utc"] = str(day) + "T00:20:00.000001Z"
+            path.write_text(json.dumps(items), encoding="ascii")
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_AVAILABILITY")
+            items["ETH"]["available_utc"] = str(day) + "T07:20:00.0000000+07:00"
+            path.write_text(json.dumps(items), encoding="ascii")
+            path_eth.write_text(json.dumps(dict(manifest, first="2026-01-01")), encoding="ascii")
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_PROFILE")
+        self.assertEqual(obs.report(self.root)["controls_to_date"], {})
+        path_eth.write_bytes(original)
+        recovered = obs.observe(self.root)
+        self.assertEqual((recovered["status"], recovered["attempt"], len(recovered["rows"])),
+                         ("READY", 3, 6))
+        self.assertEqual(recovered["batch"]["ETH/USDT"]["available_utc"], self.first.isoformat())
+        report = obs.report(self.root, first_30=True)
+        self.assertEqual(report["recovered_first_30"], [str(day)])
+        self.assertEqual(report["calendar"][0]["errors"], ["OBS_AVAILABILITY", "OBS_PROFILE"])
+
+    def test_either_manifest_must_pass_before_first_import(self):
+        day = self.first.date()
+        items, _ = self.prepare(day)
+        for symbol in obs.PAIRS:
+            path = self.root / "snapshots" / items[symbol]["snapshot"] / "manifest.json"
+            original = path.read_bytes()
+            manifest = json.loads(original)
+            for change in (dict(zero_volume_days=False), dict(zero_volume_days=0.0),
+                           dict(zero_volume_days=-1), dict(zero_volume_days=21), dict(timeframe="1h"),
+                           dict(duplicates=1), dict(rows=19), dict(id="a" * 64),
+                           dict(source_sha256="b" * 64), dict(bars_sha256="invalid")):
+                with self.subTest(symbol=symbol, change=change), \
+                        patch.object(obs, "verified", side_effect=AssertionError("prices")), \
+                        patch.object(obs.subprocess, "run", side_effect=AssertionError("import")):
+                    path.write_text(json.dumps(dict(manifest, **change)), encoding="ascii")
+                    with self.assertRaises(obs.DataError):
+                        obs.inputs(self.root, "local", day, self.first)
+            path.write_bytes(original)
+
+    def test_offset_must_not_move_publication_across_cutoff(self):
+        day = self.first.date()
+        items, path = self.prepare(day)
+        for bad in ("00:20:00-00:00:00.5", "01:20:00+00:60", "00:20:00.0000001Z"):
+            with self.subTest(bad=bad):
+                items["ETH"]["available_utc"] = f"{day}T{bad}"
+                path.write_text(json.dumps(items), encoding="ascii")
+                self.assertEqual(obs.observe(self.root)["status"], "OBS_AVAILABILITY")
+        info = obs.report(self.root, first_30=True)
+        self.assertEqual((info["error_attempts_first_30"], info["controls_first_30"]), (3, {}))
+
     def test_wrong_period_denied_before_reading_prices(self):
         day = self.first.date()
         items, _ = self.prepare(day)

@@ -68,58 +68,77 @@ def saved_utc(value):
 
 
 def publication_time(value):
-    # Accept finer precision only when discarding zeroes leaves the instant unchanged.
-    ensure(isinstance(value, str) and not re.search(r"[.,][0-9]{6}[0-9]*[1-9]", value), "OBS_AVAILABILITY")
+    # fromisoformat can normalize +00:60 or drop a subsecond offset at UTC.
+    # Check the spelling before conversion, just as for L27 receipts.
+    ensure(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-?[0-9]{2}-?[0-9]{2}[Tt ][0-9]{2}:?[0-9]{2}"
+        r"(?::?[0-9]{2}(?:[.,][0-9]{1,6}0*)?)?"
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)", value
+    ), "OBS_AVAILABILITY")
     try:
-        return datetime.fromisoformat(value)
+        when = datetime.fromisoformat(value)
     except ValueError as exc:
         raise DataError("OBS_AVAILABILITY") from exc
+    ensure(when.tzinfo is not None, "OBS_AVAILABILITY")
+    return when
+
+
+def local_profile(folder, symbol, entry, now):
+    ensure(isinstance(entry, dict) and "snapshot" in entry and "available_utc" in entry, "OBS_PROFILE")
+    day = now.date()
+    available = publication_time(entry["available_utc"]).astimezone(UTC)
+    ensure(available <= now and available.date() == day, "OBS_AVAILABILITY")
+    snapshot = folder / require_id(entry["snapshot"])
+    meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
+    ensure(set(meta) == {"schema", "venue", "symbol", "timeframe", "as_of_utc", "first", "last",
+                         "rows", "duplicates", "zero_volume_days", "source_sha256", "bars_sha256", "id"}
+           and meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
+           and meta["symbol"] == symbol + "/USDT" and meta["timeframe"] == "1d"
+           and meta["as_of_utc"] == str(day) and meta["first"] == str(day - WINDOW * DAY)
+           and meta["last"] == str(day - DAY)
+           and type(meta["rows"]) is int and meta["rows"] == WINDOW
+           and type(meta["duplicates"]) is int and meta["duplicates"] == 0
+           and type(meta["zero_volume_days"]) is int and 0 <= meta["zero_volume_days"] <= WINDOW,
+           "OBS_PROFILE")
+    source = require_id(meta["source_sha256"])
+    require_id(meta["bars_sha256"])
+    expected = sha(f"StrategyLab/daily-v1/{day}/{source}".encode())
+    ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
+    return snapshot, meta, available
 
 
 def inputs(root, source, first, now):
     """The report date follows the candle's opening date. Only closed data is admissible."""
     day = now.date()
-    start = day - WINDOW * DAY
-    ensure(start >= FIRST_ALLOWED, "OBS_PERIOD")
+    ensure(day - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
     batch = {}
-    if source == "local":
-        path = root / "inbox" / (str(day - DAY) + ".json")
-        ensure(path.is_file(), "OBS_MISSING")
-        files = parse_object(path.read_bytes(), "OBS_PROFILE")
-        ensure(set(files) == set(PAIRS), "OBS_PROFILE")
-    for symbol in PAIRS:
-        if source == "synthetic":
-            label, seed = ("SIM-A", 7) if symbol == "BTC" else ("SIM-B", 73)
-            n = WINDOW + (day - first).days
+    if source == "synthetic":
+        n = WINDOW + (day - first).days
+        for label, seed in (("SIM-A", 7), ("SIM-B", 73)):
             values = series(seed, n)[-WINDOW:]
             batch[label] = dict(closes=list(map(str, values)), tradable=True, snapshot=None)
-            continue
-        entry = files[symbol]
-        available = publication_time(entry["available_utc"])
-        ensure(available.tzinfo is not None and available <= now
-               and available.astimezone(UTC).date() == day, "OBS_AVAILABILITY")
-        folder = root / "snapshots"
-        snapshot = folder / require_id(entry["snapshot"])
-        meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
-        label = symbol + "/USDT"
-        ensure(meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
-               and meta["symbol"] == label and meta["as_of_utc"] == str(day)
-               and meta["first"] == str(start) and meta["last"] == str(day - DAY)
-               and type(meta["rows"]) is int and meta["rows"] == WINDOW
-               and type(meta["duplicates"]) is int and meta["duplicates"] == 0, "OBS_PROFILE")
-        expected = sha(f"StrategyLab/daily-v1/{day}/{meta['source_sha256']}".encode())
-        ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
+        return batch
+
+    ensure(source == "local", "OBS_SOURCE")
+    path = root / "inbox" / (str(day - DAY) + ".json")
+    ensure(path.is_file(), "OBS_MISSING")
+    files = parse_object(path.read_bytes(), "OBS_PROFILE")
+    ensure(set(files) == set(PAIRS), "OBS_PROFILE")
+    folder = root / "snapshots"
+    # Both profiles must pass before reading either CSV or starting the importer.
+    profiles = [local_profile(folder, symbol, files[symbol], now) for symbol in PAIRS]
+    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
+           "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
+    for snapshot, meta, available in profiles:
         verified(snapshot / "source.csv", meta["source_sha256"])
-        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
-               "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
         run = subprocess.run(["dotnet", str(DLL), "import", str(snapshot / "source.csv"),
                               str(day), str(folder)], env=env, timeout=60, capture_output=True)
         ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
         data = verified(snapshot / "bars.csv", meta["bars_sha256"])
         rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
-        batch[label] = dict(closes=[r["close"] for r in rows],
-                            tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
-                            available_utc=available.astimezone(UTC).isoformat())
+        batch[meta["symbol"]] = dict(closes=[r["close"] for r in rows],
+                                     tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
+                                     available_utc=available.isoformat())
     return batch
 
 
