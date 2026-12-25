@@ -107,6 +107,14 @@ class RegistryRollback(unittest.TestCase):
         opening = "return await Inputs("
         assert runner.count(opening) == 1
         runner = runner.replace(opening, "Probe.OpenedSnapshot = true; " + opening)
+        cleanup = "_ = ReleaseLateInputs(opening);"
+        assert runner.count(cleanup) == 1
+        runner = runner.replace(cleanup, "Probe.Cleanup = ReleaseLateInputs(opening);")
+        registry = cls.work / "Registry.cs"
+        sql = registry.read_text(encoding="utf-8")
+        read = "reader.ReadAsync(cancellation)"
+        assert sql.count(read) == 1
+        registry.write_text(sql.replace(read, "Probe.ReadHistory(reader, cancellation)"), encoding="utf-8")
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
@@ -226,7 +234,7 @@ class RegistryRollback(unittest.TestCase):
                 self.check_attempt("lease", cause, "running False False")
 
     def test_history_lease_loss_cancels_the_query_and_releases_late_results(self):
-        for cause in ("history-lost", "history-late", "history-snapshot"):
+        for cause in ("history-lost", "history-late", "history-read", "history-snapshot"):
             with self.subTest(cause=cause):
                 state = "cancelled" if cause == "history-lost" else "running"
                 self.check_attempt("lease", cause, state + " False False")
