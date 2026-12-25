@@ -13,6 +13,8 @@ import re
 import sys
 import uuid
 
+import numpy as np
+
 from dataset import publish, require_id, verified
 from indicators import COMBOS
 from portfolio import INITIAL
@@ -107,7 +109,50 @@ def artifact(folder, name, digest):
     return obj
 
 
-def read_idea(folder, row, seen, day):
+def verify_benchmark(row, detail, benchmarks):
+    """Check the published buy-and-hold path, after verify_account checked every fill."""
+    code = "MORNING_BENCHMARK"
+    prices, published = detail["prices"], detail.get("hold")
+    require(type(published) is list and len(published) == len(prices)
+            and all(number(x) for x in published)
+            and all(number(row.get(k)) for k in ("hold", "holdDD", "edge")), code)
+    # Before entry the benchmark is cash. A 10 bps entry always moves its
+    # marked balance away from INITIAL, even rounded to four places. The
+    # last close is mark-only. Tradability itself needs the original bars.
+    entry = next((i for i, x in enumerate(published) if x != INITIAL), None)
+    benchmark = np.full(len(prices), INITIAL, dtype=float)
+    if entry is not None:
+        require(entry < len(prices) - 1, code)
+        units = (INITIAL / (1 + 10 / 10_000)) / prices[entry]
+        benchmark[entry:] = units * np.asarray(prices[entry:], dtype=float)
+    require(benchmark.round(4).tolist() == published, code)
+    require(row["hold"] == 100 * (benchmark[-1] / INITIAL - 1), code)
+    peaks = np.maximum.accumulate(np.r_[INITIAL, benchmark])[1:]
+    require(row["holdDD"] == 100 * float((1 - benchmark / peaks).max()), code)
+    reference = (prices, entry)
+    require(benchmarks.setdefault(row["symbol"], reference) == reference, code)
+
+    # Reuse verified post-trade cash and units. Rounded chart points would
+    # distort daily returns, especially for small balances.
+    trades = {trade["day"]: trade for trade in detail["trades"]}
+    cash, quantity = INITIAL, 0.0
+    balances = []
+    for i, price in enumerate(prices):
+        trade = trades.get(str(TEST + i * DAY))
+        if trade:
+            if trade["action"] == "BLOCKED":
+                require(i != entry, code)
+            else:
+                require(entry is not None and i >= entry, code)
+            cash, quantity = trade["cash"], trade["quantity"]
+        balances.append(cash + quantity * price)
+    balances = np.asarray(balances)
+    returns = balances / np.r_[INITIAL, balances[:-1]] - 1
+    excess = returns - (benchmark / np.r_[INITIAL, benchmark[:-1]] - 1)
+    require(row["edge"] == float(excess.mean() * 10_000), code)
+
+
+def read_idea(folder, row, seen, day, benchmarks):
     require(row["symbol"] in SYMBOLS and row["family"] in COMBOS
             and type(row["period"]) is int and 5 <= row["period"] <= 120)
     key = candidate(row["symbol"], row["family"], row["period"])["id"]
@@ -120,6 +165,7 @@ def read_idea(folder, row, seen, day):
     # The receipt binds file bytes. Reconcile the account independently before
     # quoting charges or revalidating an old observation from those files.
     verify_account(row, detail, TEST, (STOP - TEST).days, code="MORNING_ACCOUNT")
+    verify_benchmark(row, detail, benchmarks)
     metrics = detail["metrics"]
     require(detail["id"] == key and number(metrics["net_pct"]) and number(metrics["max_dd_pct"])
             and type(metrics["cycles"]) is int and number(row["net"]) and row["net"] == metrics["net_pct"]
@@ -161,8 +207,8 @@ def read_results(root, job):
     study = summary["research"]
     require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")
-    seen = set()
-    ideas = [read_idea(folder, row, seen, job["spec"]["day"]) for row in summary["rows"]]
+    seen, benchmarks = set(), {}
+    ideas = [read_idea(folder, row, seen, job["spec"]["day"], benchmarks) for row in summary["rows"]]
     require(len(ideas) == job["variants"], "MORNING_VARIANTS")
     for arm in ARMS:
         group = [i for i in ideas if i["arm"] == arm]

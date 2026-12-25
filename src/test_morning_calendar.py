@@ -39,10 +39,10 @@ class CalendarTests(unittest.TestCase):
                 days = (m.STOP - m.TEST).days
                 metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0, turnover=0, invested_pct=0)
                 data = m.compact(dict(id=key, metrics=metrics, trades=[],
-                                      prices=[100] * days, curve=[m.INITIAL] * days))
+                                      prices=[100] * days, curve=[m.INITIAL] * days, hold=[m.INITIAL] * days))
                 files[key + ".json"] = data
                 rows.append(dict(**rule, core=True, hash=sha(data), net=0, dd=0, edge=0, cycles=0,
-                                 turnover=0, spark=[m.INITIAL] * 45,
+                                 turnover=0, spark=[m.INITIAL] * 45, hold=0, holdDD=0,
                                  fills=0, status="REJECT", reasons=[], critic=dict(verdict="REJECT", reasons=[]),
                                  proposal=dict(id=key, day=job["spec"]["day"], arm=arm)))
         study = dict(model=model, paidCalls=0, budget=3, arms=arms)
