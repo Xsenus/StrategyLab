@@ -68,6 +68,17 @@ class ProfileOwner(unittest.TestCase):
             "counts": {state: states.count(state) for state in states},
         })
 
+    def recheck(self, state, *, readable):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", ROOT / "checks/profile_leases.py", "--temp", self.home,
+             "--recheck-after", "1"], capture_output=True, timeout=10)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "status": "REVIEW", "initialCounts": {state: 1}, "counts": {state: 1},
+            "transitions": [{"from": state, "to": state, "count": 1}] if readable else [],
+        })
+
     def test_owner_and_control_process_lost_during_lease(self):
         # A synthetic controller owns the only write end, just like the host.
         # Both handles below belong to this test. Never discover owners by PID.
@@ -90,6 +101,7 @@ class ProfileOwner(unittest.TestCase):
                         self.assertEqual(workspace.parent, self.home)
                         self.assertTrue(workspace.is_dir() and package.is_dir())
                         self.inventory("BUSY")
+                        self.recheck("BUSY", readable=False)
                     except BaseException:
                         controller.kill()
                         owner.wait(timeout=20)
@@ -103,6 +115,7 @@ class ProfileOwner(unittest.TestCase):
                         self.assertEqual(owner.stdout.read(), b"")
                         self.assertEqual(owner.stderr.read(), b"")
                         self.inventory("BOTH")
+                        self.recheck("BOTH", readable=True)
                         self.assertTrue(workspace.is_dir() and package.is_dir())
                     finally:
                         # Release exactly the profile received on our private
