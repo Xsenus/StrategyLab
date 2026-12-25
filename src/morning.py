@@ -15,8 +15,10 @@ import uuid
 
 from dataset import publish, require_id, verified
 from indicators import COMBOS
+from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST, candidate
 from search import PLAN_SHA, compact
+from search_checkpoint import verify_account
 from vision import DAY, STOP, SYMBOLS, DataError, sha
 
 NSK = timezone(timedelta(hours=7))
@@ -115,6 +117,9 @@ def read_idea(folder, row, seen, day):
             "MORNING_VARIANT")
     seen.add(key)
     detail = artifact(folder, key + ".json", row["hash"])
+    # The receipt binds file bytes. Reconcile the account independently before
+    # quoting charges or revalidating an old observation from those files.
+    verify_account(row, detail, TEST, (STOP - TEST).days, code="MORNING_ACCOUNT")
     metrics = detail["metrics"]
     require(detail["id"] == key and number(metrics["net_pct"]) and number(metrics["max_dd_pct"])
             and type(metrics["cycles"]) is int and number(row["net"]) and row["net"] == metrics["net_pct"]
@@ -152,6 +157,7 @@ def read_results(root, job):
             and compact(summary["spec"]) == compact(job["spec"])
             and (summary["first"], summary["last"], summary["days"]) ==
             (str(TEST), str(STOP - DAY), (STOP - TEST).days), "MORNING_SERIES")
+    require(number(summary.get("capital")) and summary["capital"] == INITIAL, "MORNING_ACCOUNT")
     study = summary["research"]
     require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")

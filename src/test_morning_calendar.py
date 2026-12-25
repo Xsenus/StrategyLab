@@ -36,16 +36,19 @@ class CalendarTests(unittest.TestCase):
             for _ in range(count):
                 rule = m.candidate("BTC/USDT", m.COMBOS[0], 5 + len(rows))
                 key = rule["id"]
-                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0)
-                data = m.compact(dict(id=key, metrics=metrics, trades=[]))
+                days = (m.STOP - m.TEST).days
+                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0, turnover=0, invested_pct=0)
+                data = m.compact(dict(id=key, metrics=metrics, trades=[],
+                                      prices=[100] * days, curve=[m.INITIAL] * days))
                 files[key + ".json"] = data
                 rows.append(dict(**rule, core=True, hash=sha(data), net=0, dd=0, edge=0, cycles=0,
+                                 turnover=0, spark=[m.INITIAL] * 45,
                                  fills=0, status="REJECT", reasons=[], critic=dict(verdict="REJECT", reasons=[]),
                                  proposal=dict(id=key, day=job["spec"]["day"], arm=arm)))
         study = dict(model=model, paidCalls=0, budget=3, arms=arms)
         files["summary.json"] = m.compact(dict(
             spec=job["spec"], dataset=job["dataset"], rows=rows, protocol=m.PLAN_SHA, research=study,
-            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days,
+            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days, capital=m.INITIAL,
         ))
         job.update(digest=sha(files["summary.json"]), variants=len(rows), progress=100)
         m.publish(self.root / "search" / job["digest"], files)
