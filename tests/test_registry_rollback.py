@@ -95,6 +95,11 @@ class RegistryRollback(unittest.TestCase):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
         # file sharing, cancellation tokens and SQL calls in the path under test.
+        gate = cls.work / "QueueGate.cs"
+        source = gate.read_text(encoding="utf-8")
+        retry = "await Task.Delay("
+        assert source.count(retry) == 1
+        gate.write_text(source.replace(retry, "Probe.GateBlocked.TrySetResult(); " + retry), encoding="utf-8")
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
         runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
@@ -398,6 +403,13 @@ class RegistryRollback(unittest.TestCase):
             f"{phase} {timing} released" for phase in ("pulse", "fail")
             for timing in ("pending", "race", "dispatched")
         ])
+
+    def test_service_shutdown_while_waiting_for_gate_never_opens_connection(self):
+        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                              "service-stop", "gate", self.dev, "explore"],
+                             cwd=self.work, capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), "opens=0 commands=0 dispatch=0")
 
     def test_service_shutdown_during_claim_settles_without_dispatch(self):
         for phase in ("pending", "recover", "claim", "claim-ready", "claim-commit"):
