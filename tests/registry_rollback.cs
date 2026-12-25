@@ -40,6 +40,45 @@ if (historyLease)
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
+if (stage == "service-stop")
+{
+    var gate = new QueueGate("synthetic");
+    var source = new NpgsqlDataSource(job, cause);
+    using var service = new Runner(new Registry(source, gate), new Storage("synthetic"), NullLogger<Runner>.Instance);
+    var limit = TimeSpan.FromSeconds(3);
+    await service.StartAsync(CancellationToken.None);
+    await source.Arrived.Task.WaitAsync(limit);
+    var stopping = service.StopAsync(CancellationToken.None);
+    if (cause is "claim-ready" or "claim-commit")
+    {
+        // The driver can deliver a row after cancellation. A COMMIT already
+        // sent must settle before the queue gate can pass to another host.
+        if (stopping.IsCompleted || source.Closed.Task.IsCompleted)
+            throw new Exception("Abandoned a pending transaction");
+        using var contender = new CancellationTokenSource();
+        var entering = gate.Enter(contender.Token);
+        contender.Cancel();
+        try
+        {
+            using var unexpected = await entering;
+            throw new Exception("Released queue gate before reply");
+        }
+        catch (OperationCanceledException) when (contender.IsCancellationRequested) { }
+        source.Reply.SetResult();
+    }
+    await stopping.WaitAsync(limit);
+    await service.ExecuteTask!.WaitAsync(limit);
+    using var released = await gate.Enter().WaitAsync(limit);
+    if (cause == "pending") source.Reply.SetResult();
+    await source.Closed.Task.WaitAsync(limit);
+    var committed = cause == "claim-commit" ? 1 : 0;
+    var rolledBack = cause == "pending" ? 0 : 1 - committed;
+    if (source.Closes != 1 || source.Active || source.Commits != committed || source.Rollbacks != rolledBack ||
+        source.Failures != 0 || CaptureDeadline.Attempt != null)
+        throw new Exception($"Unexpected stop at {cause}: commits={source.Commits} rollbacks={source.Rollbacks} started={CaptureDeadline.Attempt != null}");
+    Console.WriteLine($"commits={source.Commits} rollbacks={source.Rollbacks} dispatch=0");
+    return;
+}
 if (stage == "checkout")
 {
     foreach (var phase in new[] { "pulse", "fail" })
@@ -358,6 +397,18 @@ namespace Npgsql
             return new NpgsqlConnection(this);
         }
 
+        public async Task<System.Data.Common.DbDataReader> ClaimRow(CancellationToken token)
+        {
+            await Pause("claim", token);
+            await Pause("claim-ready", CancellationToken.None);
+            var row = new System.Data.DataTable();
+            row.Columns.Add("id", typeof(Guid));
+            row.Columns.Add("spec");
+            row.Columns.Add("dataset");
+            row.Rows.Add(job.Id, job.Spec, job.Dataset);
+            return row.CreateDataReader();
+        }
+
         public void CheckLease(List<object> values)
         {
             if (!Equals(values[0], job.Id) || !Equals(values[1], Lease))
@@ -397,9 +448,18 @@ namespace Npgsql
         public string? Fingerprint, Digest;
         public int Variants;
         public bool Finished;
+        public bool Claim;
         public async Task CommitAsync(CancellationToken token = default)
         {
             var pool = connection.Pool;
+            if (Claim)
+            {
+                if (!pool.Active || token.CanBeCanceled) throw new Exception("Invalid claim commit");
+                await pool.Pause("claim-commit", token);
+                pool.Commits++;
+                pool.Active = false;
+                return;
+            }
             if (!Finished || !pool.Active || token.CanBeCanceled) throw new Exception("Invalid commit");
             await pool.Pause("commit", token);
             pool.Results++;
@@ -462,6 +522,11 @@ namespace Npgsql
                 return 1;
             }
             if (!pool.Active || transaction.Connection != db) throw new Exception("Different transaction");
+            if (sql.StartsWith("update search_job set state=case"))
+            {
+                await pool.Pause("recover", token);
+                return 0;
+            }
             Interlocked.Increment(ref pool.InFlight);
             try
             {
@@ -498,6 +563,12 @@ namespace Npgsql
 
         public async Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
         {
+            if (sql.StartsWith("update search_job set state='running'") && transaction != null &&
+                transaction.Connection == db && db.Pool.Active)
+            {
+                transaction.Claim = true;
+                return await db.Pool.ClaimRow(token);
+            }
             if (Probe.Stage != "lease" || !Probe.Cause.StartsWith("history-", StringComparison.Ordinal))
                 throw new NotSupportedException();
             // The production reader must see even a damaged last passport and an orphaned job.

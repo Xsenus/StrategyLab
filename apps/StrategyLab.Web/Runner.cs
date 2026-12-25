@@ -9,7 +9,10 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         {
             try
             {
-                var job = await db.Claim();
+                var job = await db.Claim(stoppingToken);
+                // A claim committed during shutdown still owns its lease. Let
+                // recovery handle it instead of dispatching a new attempt.
+                if (stoppingToken.IsCancellationRequested) return;
                 if (job != null) await Execute(job, stoppingToken);
                 else await Task.Delay(800, stoppingToken);
             }
