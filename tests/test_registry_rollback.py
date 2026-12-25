@@ -389,5 +389,15 @@ class RegistryRollback(unittest.TestCase):
     def test_conflicting_registered_variant_count_rolls_back(self):
         self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")
 
+    def test_late_checkout_releases_once_without_dispatching_a_write(self):
+        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                              "checkout", "none", self.dev, "explore"],
+                             cwd=self.work, capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            f"{phase} {timing} released" for phase in ("pulse", "fail")
+            for timing in ("pending", "race", "dispatched")
+        ])
+
     def test_normal_publication(self):
         self.check_attempt("update", "none", "commit completed - 1")

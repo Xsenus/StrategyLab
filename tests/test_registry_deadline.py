@@ -33,5 +33,5 @@ class RegistryDeadline(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.strip().splitlines(), [
                 f"{phase} {kind} cancelled" for kind in ("handshake", "pool")
-                for phase in ("history", "result", "state", "find", "enqueue", "claim")
+                for phase in ("history", "result", "state", "find", "enqueue", "claim", "pulse", "fail")
             ])

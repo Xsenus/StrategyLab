@@ -5,12 +5,6 @@ record Work(Guid Id, Guid Lease, string Spec, string Dataset);
 
 sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
 {
-    NpgsqlCommand Query(string sql, params object[] values)
-    {
-        var cmd = pool.CreateCommand(sql);
-        foreach (var arg in values) cmd.Parameters.AddWithValue(arg);
-        return cmd;
-    }
     public async Task<string> Verify(string database, bool requireTemp)
     {
         try
@@ -85,10 +79,11 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
     }
     public async Task<bool> Cancel(Guid id)
     {
-        await using var cmd = Query("""
+        await using var cmd = pool.CreateCommand("""
             update search_job set state='cancelled',updated_at=now(),lease=null
             where id=$1 and state in ('queued','running')
-            """, id);
+            """);
+        cmd.Parameters.AddWithValue(id);
         return await cmd.ExecuteNonQueryAsync() == 1;
     }
     public async Task<string?> State(Guid id, CancellationToken token = default)
@@ -105,7 +100,14 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
     {
         cancellation.ThrowIfCancellationRequested();
         var opening = pool.OpenConnectionAsync(cancellation).AsTask();
-        try { return await opening.WaitAsync(cancellation); }
+        try
+        {
+            var connection = await opening.WaitAsync(cancellation);
+            // WaitAsync can return an already completed task even if the
+            // deadline expired during checkout. Do not start a command then.
+            cancellation.ThrowIfCancellationRequested();
+            return connection;
+        }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             // The caller never received ownership, even if opening won a race with cancellation.
@@ -162,21 +164,31 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         await tx.CommitAsync(CancellationToken.None);
         return job;
     }
-    public async Task<bool> Pulse(Work job, int progress, CancellationToken cancellation)
+    async Task<int> UpdateAttempt(Work job, string sql, object value, CancellationToken cancellation)
     {
-        await using var cmd = Query("""
-            update search_job set progress=$3,updated_at=now() where id=$1 and lease=$2 and state='running'
-            """, job.Id, job.Lease, progress);
-        return await cmd.ExecuteNonQueryAsync(cancellation) == 1;
+        // Acquire separately: an implicit open in ExecuteNonQueryAsync can
+        // still be negotiating the connection after the caller cancelled.
+        await using var db = await OpenForAttempt(cancellation);
+        await using var cmd = new NpgsqlCommand(sql, db);
+        cmd.Parameters.AddWithValue(job.Id);
+        cmd.Parameters.AddWithValue(job.Lease);
+        cmd.Parameters.AddWithValue(value);
+        return await cmd.ExecuteNonQueryAsync(cancellation);
     }
+
+    public async Task<bool> Pulse(Work job, int progress, CancellationToken cancellation) =>
+        await UpdateAttempt(job, """
+            update search_job set progress=$3,updated_at=now() where id=$1 and lease=$2 and state='running'
+            """, progress, cancellation) == 1;
+
     public async Task Fail(Work job, string code, CancellationToken cancellation)
     {
-        await using var cmd = Query("""
+        await UpdateAttempt(job, """
             update search_job set state='failed',updated_at=now(),error=$3,lease=null
             where id=$1 and lease=$2 and state='running'
-            """, job.Id, job.Lease, code);
-        await cmd.ExecuteNonQueryAsync(cancellation);
+            """, code, cancellation);
     }
+
     public async Task Complete(Work job, string fingerprint, string digest, int count, CancellationToken cancellation)
     {
         await using var db = await OpenForAttempt(cancellation);

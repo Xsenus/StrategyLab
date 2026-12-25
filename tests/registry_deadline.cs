@@ -2,7 +2,7 @@
 if (args is ["probe"])
 {
     foreach (var busyPool in new[] { false, true })
-    foreach (var phase in new[] { "history", "result", "state", "find", "enqueue", "claim" })
+    foreach (var phase in new[] { "history", "result", "state", "find", "enqueue", "claim", "pulse", "fail" })
     {
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
@@ -27,6 +27,8 @@ if (args is ["probe"])
             "find" => store.Find(job.Id, stop.Token),
             "enqueue" => store.Enqueue(Nightly.ForDay("2020-01-02"), job.Dataset, token: stop.Token),
             "claim" => store.Claim(stop.Token),
+            "pulse" => store.Pulse(job, 2, stop.Token),
+            "fail" => store.Fail(job, "ARTIFACT", stop.Token),
             _ => throw new Exception("Invalid phase")
         };
         using var peer = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
