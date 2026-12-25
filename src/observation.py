@@ -177,7 +177,7 @@ def check_fill(previous, bar, target, next_target, row):
            and type(row["target"]) is type(target) and row["target"] == target
            and type(row["next_target"]) is int and row["next_target"] == next_target, "OBS_SIGNAL")
     ensure(row["day"] == bar["day_utc"] and row["tradable"] is (bar["tradable"] == "true")
-           and isinstance(row["close"], str), "OBS_EXECUTION")
+           and isinstance(row["close"], str) and Decimal(row["close"]).is_finite(), "OBS_EXECUTION")
     price = Fraction(bar["close"])
     cash = Fraction(previous["cash"]) if previous else Fraction(str(INITIAL))
     units = Fraction(previous["quantity"]) if previous else Fraction()
@@ -392,7 +392,41 @@ def add_cost(a, b):
         return a + b
 
 
-def report(root, detail=None, anchor=None, *, first_30=False):
+def execution_summary(calendar, by_date):
+    """Match only actual simulated fills to closes in the same verified event."""
+    orders, errors = [], []
+    compared = blocked = 0
+    maximum = None
+    for day in calendar:
+        for event in by_date.get(day["day"], []):
+            if event["status"] != "READY":
+                errors.append(dict(day=day["day"], attempt=event["attempt"], status=event["status"]))
+                continue
+            for key, row in sorted(event["rows"].items()):
+                action = row["action"]
+                if action == "NONE":
+                    continue
+                symbol = key.split(":")[0]
+                expected = event["batch"][symbol]["closes"][-1]
+                simulated = difference = None
+                if action == "BLOCKED":
+                    blocked += 1
+                else:
+                    ensure(action in ("BUY", "SELL"), "OBS_EXECUTION")
+                    simulated = row["close"]
+                    delta = Decimal(simulated) - Decimal(expected)
+                    maximum = max(maximum or Decimal(0), abs(delta))
+                    difference = str(delta) if delta else "0"
+                    compared += 1
+                orders.append(dict(day=day["day"], candle=event["candle"], control=key,
+                                   signal_day=row["signal_day"], action=action, expected_close=expected,
+                                   simulated_close=simulated, difference=difference))
+    return dict(compared=compared, blocked=blocked, orders=orders, errors=errors,
+                max_abs_difference=None if maximum is None else str(maximum))
+
+
+def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False):
+    first_30 = first_30 or execution_audit
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
@@ -477,7 +511,13 @@ def report(root, detail=None, anchor=None, *, first_30=False):
         recovered_first_30=[day["day"] for day in pilot if day["errors"] and day["status"] == "READY"],
     )
     # The full journal head can advance independently of this report.
-    return dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    result = dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    if execution_audit:
+        # Keep the existing report and its hash intact. Both views use one
+        # SQLite read snapshot, including during a concurrent append.
+        return dict(schema="observation-executions-v1", report=result,
+                    execution=execution_summary(pilot, by_date))
+    return result
 
 
 def main():
@@ -491,6 +531,8 @@ def main():
     scope = review.add_mutually_exclusive_group()
     scope.add_argument("--day", type=date.fromisoformat)
     scope.add_argument("--first-30", action="store_true", help="Limit metrics to the original 30 report dates")
+    scope.add_argument("--execution-audit", action="store_true",
+                       help="Compare simulated fills on the first 30 dates")
     review.add_argument("--anchor", help="Require a separately retained previous head in the verified chain")
     args = parser.parse_args()
     try:
@@ -499,7 +541,8 @@ def main():
         elif args.action == "observe":
             result = observe(args.root)
         else:
-            result = report(args.root, args.day, args.anchor, first_30=args.first_30)
+            result = report(args.root, args.day, args.anchor, first_30=args.first_30,
+                            execution_audit=args.execution_audit)
         print(json.dumps(result, allow_nan=False))
         if args.action == "observe" and result["status"] != "READY":
             return 4

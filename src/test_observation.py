@@ -283,6 +283,73 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
             obs.report(self.root, anchor="f" * 64, first_30=True)
 
+    def test_execution_audit_keeps_errors_and_distinguishes_blocked_from_filled(self):
+        self.move()
+        obs.observe(self.root)
+        initial = obs.report(self.root, execution_audit=True)
+        self.assertIsNone(initial["execution"]["max_abs_difference"])
+        self.assertEqual(initial["execution"]["orders"], [])
+        self.move(1)
+        batch = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        batch["SIM-A"]["tradable"] = False
+        real = obs.account
+
+        def bad_close(*args):
+            row = real(*args)
+            return dict(row, close="1") if row["action"] == "BUY" else row
+
+        with patch.object(obs, "account", side_effect=bad_close):
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_EXECUTION")
+        with patch.object(obs, "inputs", return_value=batch):
+            saved = obs.observe(self.root)
+        self.move(3)  # No trade on a stale signal after a missing date.
+        obs.observe(self.root)
+        result = obs.report(self.root, execution_audit=True)
+        self.assertEqual(result["report"], obs.report(self.root, first_30=True))
+        self.assertFalse(result["report"]["accepted"])
+        audit = result["execution"]
+        self.assertEqual(audit["errors"], [
+            dict(day="2026-12-21", attempt=1, status="OBS_EXECUTION")])
+        self.assertEqual(audit["max_abs_difference"], "0")
+        orders = {r["control"]: r for r in audit["orders"]}
+        self.assertEqual(len(orders), len(audit["orders"]))
+        totals = result["report"]["controls_first_30"].values()
+        self.assertEqual(audit["compared"], sum(r["fills"] for r in totals))
+        self.assertEqual(audit["blocked"], len(orders) - audit["compared"])
+        for symbol in ("SIM-A", "SIM-B"):
+            key = symbol + ":hold"
+            row = orders[key]
+            self.assertEqual((row["day"], row["candle"], row["signal_day"]),
+                             ("2026-12-21", "2026-12-20", "2026-12-19"))
+            self.assertEqual(row["expected_close"], batch[symbol]["closes"][-1])
+            self.assertEqual(row["action"], saved["rows"][key]["action"])
+        blocked, filled = orders["SIM-A:hold"], orders["SIM-B:hold"]
+        self.assertEqual((blocked["action"], blocked["simulated_close"], blocked["difference"]),
+                         ("BLOCKED", None, None))
+        self.assertEqual((filled["action"], filled["simulated_close"], filled["difference"]),
+                         ("BUY", filled["expected_close"], "0"))
+
+    def test_execution_audit_is_fixed_to_first_30_and_checks_the_full_chain(self):
+        self.move(28)
+        obs.observe(self.root)
+        self.move(29)
+        obs.observe(self.root)
+        first = obs.report(self.root, execution_audit=True)
+        self.move(30)
+        with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+            obs.observe(self.root)
+        obs.observe(self.root)
+        second = obs.report(self.root, anchor=first["report"]["head"], execution_audit=True)
+        self.assertEqual(first["execution"], second["execution"])
+        self.assertEqual(first["report"]["window_sha256"], second["report"]["window_sha256"])
+        self.assertNotEqual(first["report"]["head"], second["report"]["head"])
+        with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
+            obs.report(self.root, anchor="f" * 64, execution_audit=True)
+        with obs.connection(self.root) as db:
+            db.execute("UPDATE event SET digest=? WHERE seq=4", ("0" * 64,))
+        with self.assertRaisesRegex(DataError, "OBS_CHAIN"):
+            obs.report(self.root, execution_audit=True)
+
     def test_first_30_does_not_borrow_a_balance_from_day_31(self):
         self.move(29)
         with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
