@@ -2,7 +2,13 @@ using System.Diagnostics;
 
 // Test-only host. Forwards a JSON job or an empty stream for a synthetic probe.
 Environment.SetEnvironmentVariable("STRATEGYLAB_PYTHON", args[0]);
-var start = WorkerProcess.Create(args[1]);
+ProcessStartInfo start;
+try { start = WorkerProcess.Create(args[1]); }
+catch (System.ComponentModel.Win32Exception ex)
+{
+    Console.Error.WriteLine($"WORKER_UNAVAILABLE {ex.NativeErrorCode}");
+    return 3;
+}
 using var worker = Process.Start(start) ?? throw new IOException();
 var report = worker.StandardOutput.ReadToEndAsync();
 var error = worker.StandardError.ReadToEndAsync();

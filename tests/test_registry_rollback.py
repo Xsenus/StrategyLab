@@ -1,5 +1,6 @@
 """Run the real queue worker against an in-memory transaction, without PostgreSQL."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -75,7 +76,7 @@ class RegistryRollback(unittest.TestCase):
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 </Project>""", encoding="ascii")
-        for name in ("Contracts", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
+        for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
@@ -114,11 +115,26 @@ class RegistryRollback(unittest.TestCase):
         if build.returncode:
             raise AssertionError(build.stdout + build.stderr)
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows process launch")
+    def test_bad_windows_temp_fails_before_launch_and_releases_inputs(self):
+        target = self.work
+        while len(str(target)) < 320:
+            target /= "t" * 70
+        target.mkdir(parents=True)
+        for temp in (target, self.work / "missing-temp"):
+            with self.subTest(length=len(str(temp))):
+                # Apply the path to the host only. Changing the parent test
+                # environment could stall process creation in Python itself.
+                self.check_attempt("snapshot", "none", "failed WORKER_UNAVAILABLE 0 0",
+                                   env=dict(os.environ, TMP=str(temp)))
+        self.assertEqual(list(target.iterdir()), [])
+        self.check_attempt("snapshot", "none", "completed - 1 1")
+
     def files(self, mode):
         root = self.data / "validation" if mode == "validation" else self.data
         return sorted(root.glob("versions/*/*")) + sorted(root.glob("snapshots/*/*"))
 
-    def check_attempt(self, stage, cause, expected, mode="explore"):
+    def check_attempt(self, stage, cause, expected, mode="explore", *, env=None):
         version = self.validation if mode == "validation" else self.dev
         inputs = self.files(mode)
         (self.work / "inputs.txt").write_text("\n".join(map(str, inputs)), encoding="utf-8")
@@ -126,7 +142,7 @@ class RegistryRollback(unittest.TestCase):
         started.unlink(missing_ok=True)
         run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable, stage, cause,
                               version, mode],
-                             cwd=self.work, capture_output=True, text=True, timeout=25)
+                             cwd=self.work, capture_output=True, text=True, timeout=25, env=env)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
         if stage not in ("lease", "exit"):

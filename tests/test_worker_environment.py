@@ -29,6 +29,33 @@ print(json.dumps({
 
 
 class WorkerEnvironment(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows process launch")
+    def test_temp_failure_is_reported_before_starting_the_worker(self):
+        subprocess.run(["dotnet", "build", str(PROBE), "-c", "Release", "--nologo"],
+                       check=True, stdout=subprocess.PIPE, timeout=90)
+        dll = PROBE / "bin" / "Release" / "net10.0" / "WorkerProbe.dll"
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            folder = home / "src"
+            folder.mkdir()
+            (folder / "search.py").write_text("from pathlib import Path\nPath('entered').touch()\n", encoding="utf-8")
+            long_path = home
+            while len(str(long_path)) < 320:
+                long_path /= "m" * 70
+            long_path.mkdir(parents=True)
+            base = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+            for env, code in ((dict(base, TMP=str(long_path), TEMP=work), 206),
+                              (dict(base, TEMP=str(long_path)), 206),
+                              (dict(base, TMP=".", TEMP=work), 3),
+                              (dict(base, TMP=str(home / "missing"), TEMP=work), 3)):
+                with self.subTest(code=code, tmp=env.get("TMP")):
+                    result = subprocess.run(["dotnet", dll, sys.executable, work], cwd=work, env=env,
+                                            input=b"", capture_output=True, timeout=12)
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertEqual(result.stderr.strip(), f"WORKER_UNAVAILABLE {code}".encode())
+                    self.assertEqual(result.stdout, b"")
+                    self.assertFalse((home / "entered").exists())
+
     def test_worker_launch_and_allowlist(self):
         subprocess.run(["dotnet", "build", str(PROBE), "-c", "Release", "--nologo"],
                        check=True, stdout=subprocess.PIPE, timeout=90)
