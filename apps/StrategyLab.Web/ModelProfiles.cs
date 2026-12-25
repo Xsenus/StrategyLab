@@ -115,6 +115,9 @@ internal sealed class ModelProfiles : IAsyncDisposable
         string exe = Environment.ProcessPath ?? throw new InvalidOperationException();
         var start = new ProcessStartInfo(exe)
         {
+            // The owner can outlive a crashed host. Do not keep its working
+            // tree open while retrying cleanup. All lease paths are absolute.
+            WorkingDirectory = Environment.SystemDirectory,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new System.Text.UTF8Encoding(false)
