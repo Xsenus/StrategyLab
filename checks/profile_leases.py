@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 
 MAX_RECORD = 256
 
@@ -55,7 +56,7 @@ def _read(marker):
 def _inspect(marker, packages):
     match = re.fullmatch(r"sl-owner-([0-9a-f]{32})\.lease", marker.name)
     if not match:
-        return "INVALID"
+        return "INVALID", None
     profile = "StrategyLab." + match[1]
     try:
         try:
@@ -63,56 +64,83 @@ def _inspect(marker, packages):
             raw = _read(marker)
         except OSError as exc:
             if getattr(exc, "winerror", None) == 32:
-                return "BUSY"
+                return "BUSY", None
             raise
         if len(raw) > MAX_RECORD:
-            return "INVALID"
+            return "INVALID", None
         data = json.loads(raw.decode("ascii"))
         folder = data.get("folder") if isinstance(data, dict) else None
         if not isinstance(folder, str) or not re.fullmatch(r"sl-model-[a-z0-9]{8}\.[a-z0-9]{3}", folder):
-            return "INVALID"
+            return "INVALID", None
         # Require the owner's exact v1 encoding, including field order. This
         # also rules out duplicate properties, extra keys and bool/int aliases.
         expected = dict(schema=1, profile=profile, folder=folder)
         if raw != json.dumps(expected, separators=(",", ":")).encode("ascii"):
-            return "INVALID"
+            return "INVALID", None
         workspace = _visible(marker.parent / folder)
         package = _visible(packages / profile)
         if workspace and package:
-            return "BOTH"
+            return "BOTH", raw
         if workspace:
-            return "WORKSPACE_ONLY"
+            return "WORKSPACE_ONLY", raw
         if package:
-            return "PACKAGE_ONLY"
-        return "NO_VISIBLE_PATHS"
+            return "PACKAGE_ONLY", raw
+        return "NO_VISIBLE_PATHS", raw
     except (ValueError, RecursionError):
-        return "INVALID"
+        return "INVALID", None
     except FileNotFoundError:
-        return "CHANGED"
+        return "CHANGED", None
     except OSError:
-        return "UNAVAILABLE"
+        return "UNAVAILABLE", None
 
 
-def inventory(temp, packages):
+def _scan(temp, packages, compare):
+    _root(temp)
+    _root(packages)
+    counts, records = Counter(), {}
+    for item in temp.iterdir():
+        name = item.name.lower()
+        if name.startswith("sl-owner-") and name.endswith(".lease"):
+            state, record = _inspect(item, packages)
+            counts[state] += 1
+            if compare and record is not None:
+                # The canonical bytes include the verified profile and folder.
+                # Never match by counts, or by the name of a locked file.
+                records[record] = state
+    _root(temp)
+    _root(packages)
+    return dict(counts), records
+
+
+def inventory(temp, packages, *, recheck_after=None):
     try:
-        _root(temp)
-        _root(packages)
-        counts = Counter(_inspect(item, packages) for item in temp.iterdir()
-                         if item.name.lower().startswith("sl-owner-") and item.name.lower().endswith(".lease"))
-        _root(temp)
-        _root(packages)
+        first, before = _scan(temp, packages, recheck_after is not None)
+        if recheck_after is None:
+            return {"status": "REVIEW" if first else "NO_RECORDS", "counts": first}
+        time.sleep(recheck_after)
+        last, after = _scan(temp, packages, True)
     except (OSError, ValueError):
         return {"status": "UNAVAILABLE", "counts": None}
-    return {"status": "REVIEW" if counts else "NO_RECORDS", "counts": dict(counts)}
+    pairs = Counter((before[key], after[key]) for key in before.keys() & after.keys())
+    return {
+        "status": "REVIEW" if first or last else "NO_RECORDS",
+        "initialCounts": first, "counts": last,
+        "transitions": [{"from": start, "to": end, "count": n}
+                        for (start, end), n in sorted(pairs.items())],
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--temp", type=Path, required=True, help="Local temporary directory of the Windows owner")
+    parser.add_argument("--recheck-after", type=int, metavar="SECONDS",
+                        help="Compare two scans in memory, waiting 1 to 300 seconds between them")
     args = parser.parse_args()
+    if args.recheck_after is not None and not 1 <= args.recheck_after <= 300:
+        parser.error("--recheck-after must be between 1 and 300 seconds")
     base = os.environ.get("LOCALAPPDATA")
     if sys.platform == "win32" and base:
-        report = inventory(args.temp, Path(base) / "Packages")
+        report = inventory(args.temp, Path(base) / "Packages", recheck_after=args.recheck_after)
     else:
         report = {"status": "UNAVAILABLE", "counts": None}
     print(json.dumps(report, sort_keys=True))

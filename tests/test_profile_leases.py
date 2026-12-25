@@ -27,6 +27,80 @@ class ProfileLeases(unittest.TestCase):
         result = leases.inventory(self.home, self.packages)
         self.assertEqual(result, {"status": "REVIEW" if expected else "NO_RECORDS", "counts": expected})
 
+    def compare(self, change, first, last, *pairs):
+        with patch.object(leases.time, "sleep", side_effect=lambda _: change()) as sleep:
+            report = leases.inventory(self.home, self.packages, recheck_after=20)
+        sleep.assert_called_once_with(20)
+        self.assertEqual(report, {
+            "status": "REVIEW" if first or last else "NO_RECORDS",
+            "initialCounts": first, "counts": last,
+            "transitions": [{"from": start, "to": end, "count": n} for start, end, n in pairs],
+        })
+
+    def test_compare_matches_only_the_same_validated_profile_and_folder(self):
+        self.marker.write_bytes(self.raw)
+        empty = {"NO_VISIBLE_PATHS": 1}
+        # Equal totals cannot identify the record. A different owner can
+        # report the same state and even reuse a workspace name.
+        other = self.home / self.marker.name.replace("1234", "bbbb")
+
+        def replace_owner():
+            self.marker.unlink()
+            other.write_bytes(self.raw.replace(b"1234", b"bbbb"))
+
+        self.compare(replace_owner, empty, empty)
+        renamed = other.read_bytes().replace(b"abcde123", b"abcde124")
+        self.compare(lambda: other.write_bytes(renamed), empty, empty)
+        self.compare(lambda: None, empty, empty, ("NO_VISIBLE_PATHS", "NO_VISIBLE_PATHS", 1))
+        self.assertEqual(other.read_bytes(), renamed)
+
+    def test_compare_groups_visible_changes_without_returning_names(self):
+        self.workspace.mkdir()
+        self.package.mkdir()
+        self.marker.write_bytes(self.raw)
+        for key in ("bbbb", "cccc"):
+            path = self.home / self.marker.name.replace("1234", key)
+            path.write_bytes(self.raw.replace(b"1234", key.encode("ascii")))
+        self.compare(self.package.rmdir, {"BOTH": 1, "WORKSPACE_ONLY": 2}, {"WORKSPACE_ONLY": 3},
+                     ("BOTH", "WORKSPACE_ONLY", 1), ("WORKSPACE_ONLY", "WORKSPACE_ONLY", 2))
+        self.assertTrue(self.workspace.is_dir())
+        self.assertEqual(self.marker.read_bytes(), self.raw)
+
+    def test_compare_never_pairs_unreadable_or_changing_records(self):
+        self.marker.write_bytes(b"{}")
+        self.compare(lambda: None, {"INVALID": 1}, {"INVALID": 1})
+        self.marker.write_bytes(self.raw)
+        busy = PermissionError()
+        busy.winerror = 32
+        for error, state in ((busy, "BUSY"), (FileNotFoundError(), "CHANGED"), (PermissionError(), "UNAVAILABLE")):
+            with patch.object(leases, "_read", side_effect=error):
+                self.compare(lambda: None, {state: 1}, {state: 1})
+            with patch.object(leases, "_read", side_effect=[error, self.raw]):
+                self.compare(lambda: None, {state: 1}, {"NO_VISIBLE_PATHS": 1})
+
+    def test_compare_empty_second_pass_does_not_clear_review(self):
+        self.compare(lambda: None, {}, {})
+        self.compare(lambda: self.marker.write_bytes(self.raw), {}, {"NO_VISIBLE_PATHS": 1})
+        self.compare(self.marker.unlink, {"NO_VISIBLE_PATHS": 1}, {})
+
+    def test_compare_requires_both_scans(self):
+        with patch.object(leases.time, "sleep", side_effect=lambda _: self.packages.rmdir()) as sleep:
+            self.assertEqual(leases.inventory(self.home, self.packages, recheck_after=1),
+                             {"status": "UNAVAILABLE", "counts": None})
+            sleep.assert_called_once_with(1)
+            sleep.reset_mock()
+            self.assertEqual(leases.inventory(self.home, self.packages, recheck_after=1),
+                             {"status": "UNAVAILABLE", "counts": None})
+            sleep.assert_not_called()
+
+    def test_invalid_recheck_interval_fails_before_scanning(self):
+        with patch.object(leases, "inventory", side_effect=AssertionError):
+            for value in ("0", "-1", "301", "1.5"):
+                with patch.object(sys, "argv", ["cmd", "--temp", str(self.home), "--recheck-after", value]), \
+                        patch.object(sys, "stderr"), self.assertRaises(SystemExit) as exc:
+                    leases.main()
+                self.assertEqual(exc.exception.code, 2)
+
     def test_only_visible_paths_and_no_mutation(self):
         (self.home / "sl-model-other").mkdir()
         (self.home / "sl-owner-ignore.tmp").touch()
