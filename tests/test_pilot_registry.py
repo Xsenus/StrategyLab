@@ -187,6 +187,101 @@ class PilotRegistryTests(unittest.TestCase):
                     sha(self.export()), "--previous-registry", str(earlier),
                     "--previous-sha256", sha(earlier.read_bytes())])
 
+    def event_flags(self, entries, earlier=None):
+        path = self.root / "current.events.local.json"
+        path.write_bytes(encode(entries))
+        flags = ["--registry", str(self.path), "--registry-sha256", sha(self.export()),
+                 "--events", str(path), "--events-sha256", sha(path.read_bytes())]
+        if earlier is not None:
+            previous = self.root / "earlier.events.local.json"
+            previous.write_bytes(encode(earlier))
+            flags += ["--previous-events", str(previous), "--previous-events-sha256",
+                      sha(previous.read_bytes())]
+        return flags
+
+    def test_event_window_spans_local_midnight_with_a_pause_in_progress(self):
+        self.add()
+        pause = dict(event="pause", kind="pause", reason="REVIEW", at="2026-10-31T16:59:59.9999999Z")
+        resume = dict(event="resume", kind="resume", reason="DONE", at="2026-11-01T00:00:00+07:00")
+        idea = dict(event="private-canary", kind="rejected", reason="DUPLICATE",
+                    idea=dict(symbol="BTC/USDT", family="rsi", period=20),
+                    at="2026-11-01T16:59:59.9999999Z")
+        entries = [pause, resume, idea,
+                   dict(idea, event="later", kind="withdrawn", at="2026-11-01T17:00:00Z"),
+                   dict(pause, event="again", at="2026-11-30T16:59:59.9999999Z"),
+                   dict(resume, event="tomorrow", at="2026-11-30T17:00:00Z"),
+                   dict(idea, event="outside", at="2026-11-30T18:00:00Z"),
+                   dict(event="origin", kind="origin", at="2026-11-30T19:00:00Z",
+                        job=self.final["id"], source="manual")]
+        result = self.review(flags=self.event_flags(entries, entries[:3]))
+        events = result["registry"]["events"]
+        self.assertEqual(events["sha256"], sha(encode(entries)))
+        self.assertEqual(events["previousSha256"], sha(encode(entries[:3])))
+        self.assertEqual(events["sources"], dict(manual=1, scheduled=0, unknown=0))
+        self.assertEqual((events["rejected"], events["withdrawn"], events["pauses"], events["resumes"]),
+                         (1, 1, 1, 1))
+        self.assertTrue(events["pausedAtStart"] and events["pausedAtCutoff"])
+        first, second, *_, last = [day["events"] for day in result["calendar"]]
+        self.assertEqual(first, dict(source="manual", rejected=1, withdrawn=0, pauses=0, resumes=1))
+        self.assertEqual(second, dict(source=None, rejected=0, withdrawn=1, pauses=0, resumes=0))
+        self.assertEqual(last["pauses"], 1)
+        self.assertEqual(last["resumes"], 0)
+        self.assertEqual(result["timelyTogether"], 1)
+        for hidden in ("private-canary", "DUPLICATE", self.final["id"], "BTC/USDT"):
+            self.assertNotIn(hidden, json.dumps(result))
+        self.assertFalse((self.root / "attempts").exists())
+
+    def test_no_declarations_differ_from_declared_empty_and_missing_reports(self):
+        plain = self.review()
+        self.assertNotIn("events", plain["registry"])
+        self.assertNotIn("events", plain["calendar"][0])
+        empty = self.review(flags=self.event_flags([]))
+        events = empty["registry"]["events"]
+        self.assertEqual(events["sources"], dict(manual=0, scheduled=0, unknown=1))
+        self.assertEqual(events["rejected"], 0)
+        self.assertFalse(events["pausedAtStart"] or events["pausedAtCutoff"])
+        self.assertNotIn("previousSha256", events)
+        self.assertEqual(empty["calendar"][0]["events"]["source"], "unknown")
+        origin = dict(event="one", kind="origin", job=self.final["id"], source="scheduled",
+                      at="2026-11-01T02:05:00+07:00")
+        result = self.review(flags=self.event_flags([origin], []))
+        self.assertEqual(result["registry"]["events"]["sources"]["scheduled"], 1)
+        self.assertEqual(result["calendar"][0]["registryLink"], "NO_JOB_OBSERVED")
+        self.assertEqual(result["timelyTogether"], 0)
+        self.assertFalse(result["accepted"])
+
+    def test_first_local_date_counts_decisions_only_from_registration(self):
+        # The first local date starts at 17:00 UTC, before registration here.
+        self.pilot = self.root / "late-start"
+        with patch.object(observation, "clock", return_value=FIRST - timedelta(hours=4)):
+            observation.start(self.pilot, "synthetic")
+        with patch.object(observation, "clock", return_value=FIRST):
+            observation.observe(self.pilot)
+            self.head = observation.report(self.pilot)["head"]
+        idea = dict(event="old", kind="rejected", reason="DUPLICATE",
+                    idea=dict(symbol="ETH/USDT", family="rsi", period=20),
+                    at="2026-10-31T22:59:59.9999999Z")
+        entries = [idea, dict(idea, event="now", at="2026-10-31T23:00:00Z")]
+        result = self.review(flags=self.event_flags(entries))
+        self.assertEqual(result["registry"]["events"]["rejected"], 1)
+        self.assertEqual(result["calendar"][0]["events"]["rejected"], 1)
+
+    def test_event_versions_and_time_must_be_valid_before_display(self):
+        origin = dict(event="one", kind="origin", job=self.final["id"], source="scheduled",
+                      at="2026-11-01T02:05:00+07:00")
+        future = dict(origin, at="2026-12-01T03:00:00.0000001Z")
+        self.review("PILOT_EVENTS_FUTURE", self.event_flags([future]))
+        self.review("TRIAL_ORIGIN", self.event_flags([dict(origin, job=str(uuid.UUID(int=42)))]))
+        self.review("TRIAL_EVENTS_CHANGED", self.event_flags([], [origin]))
+        self.review("TRIAL_EVENTS_CHANGED", self.event_flags([dict(origin, source="manual")], [origin]))
+        flags = self.event_flags([origin], [origin])
+        self.review("DIGEST_MISMATCH", flags[:-1] + ["f" * 64])
+        self.review("DIGEST_MISMATCH", flags[:7] + ["f" * 64])
+        self.review("PILOT_REGISTRY_ARGUMENTS", flags[4:])
+        self.review("TRIAL_EVENTS_HASH", flags[:6])
+        self.review("TRIAL_PREVIOUS_EVENTS_HASH", flags[:-2])
+        self.review("TRIAL_PREVIOUS_EVENTS_HASH", flags[:4] + flags[8:])
+
     def test_registry_requires_independent_pins(self):
         full = ["--registry", str(self.path), "--registry-sha256", sha(self.export())]
         prior = ["--previous-registry", str(self.path), "--previous-sha256", sha(self.export())]
