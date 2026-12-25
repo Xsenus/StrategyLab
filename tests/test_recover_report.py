@@ -1,6 +1,7 @@
 """Restore reports from simulated inputs with the original detail files missing."""
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -16,12 +17,69 @@ from unittest.mock import patch
 from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
-from recover_report import restore, verify_restored  # noqa: E402
+from recover_report import diagnostic_detail, restore, verify_restored  # noqa: E402
+from replay_difference import locate  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
 from research import NIGHT  # noqa: E402
-from search import FIXED, search  # noqa: E402
+from search import FIXED, compact, search  # noqa: E402
 
 SMALL = dict(mode="explore", symbol="BTC", family="sma", min=20, max=20, step=1)
+
+
+class ReplayDiagnostics(unittest.TestCase):
+    def setUp(self):
+        self.key = "BTC-sma-20"
+        header = dict(first="2020-02-28", last="2020-03-01", days=3)
+        self.old = dict(header, rows=[dict(id=self.key, hash="a" * 64)])
+        self.new = dict(header, rows=[dict(id=self.key, hash="b" * 64)])
+        trade = dict(day="2020-02-29", signal="2020-02-28", action="BUY",
+                     close=100, fee=1.0, cash=0, quantity=2, equity=200)
+        self.data = dict(id=self.key, trades=[trade], prices=[99, 100, 103],
+                         hold=[198, 200, 206], curve=[201, 200, 206], metrics={}, stress={}, late={})
+
+    def locate(self, change):
+        return locate(self.old, self.new, lambda *_: (self.data, change))
+
+    def test_leap_day_fields_are_typed_and_values_are_never_returned(self):
+        expected = dict(scope="day", variant=self.key, day="2020-02-29")
+        for field in ("prices", "curve", "hold"):
+            change = deepcopy(self.data)
+            change[field][1] += 1
+            self.assertEqual(self.locate(change), dict(expected, field=field))
+        for field in ("signal", "action", "close", "fee", "cash", "quantity", "equity"):
+            change = deepcopy(self.data)
+            change["trades"][0][field] = False if field == "cash" else "PRIVATE"
+            self.assertEqual(self.locate(change), dict(expected, field="trade." + field))
+        self.assertEqual(self.locate(dict(self.data, trades=[])), dict(expected, field="trade"))
+
+    def test_incomplete_or_inconsistent_details_cannot_claim_a_date(self):
+        for update in (dict(hold=[]), dict(trades=self.data["trades"] * 2), dict(id="PRIVATE"),
+                       dict(trades=[dict(self.data["trades"][0], day="2020-02-30")])):
+            self.assertEqual(self.locate(dict(self.data, **update)),
+                             dict(scope="detail", field="unavailable", variant=self.key))
+        for field in ("metrics", "stress", "late"):
+            self.assertEqual(self.locate(dict(self.data, **{field: {"PRIVATE": 1}})),
+                             dict(scope="detail", field=field, variant=self.key))
+
+    def test_bad_ids_and_calendars_never_select_a_file(self):
+        def never(*args):
+            self.fail("unexpected detail access")
+
+        for update in (dict(rows=[dict(id="../PRIVATE")]), dict(rows=self.old["rows"] * 2),
+                       dict(days=99999999), dict(first="2020-02-30"), dict(rows=[dict(id="ETH-sma-20")])):
+            result = locate(dict(self.old, **update), self.new, never)
+            self.assertEqual(result["scope"], "summary")
+            self.assertNotIn("PRIVATE", str(result))
+        self.assertEqual(locate(dict(self.new, bootstrap="a" * 64), self.new, never),
+                         dict(scope="summary", field="bootstrap"))
+
+    def test_optional_details_are_bounded_and_require_canonical_verified_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for raw in (b'{"id":1,"id":2}', b'{"a":"' + b'a' * (4 * 1024 * 1024) + b'"}'):
+                (root / "detail.json").write_bytes(raw)
+                with self.assertRaises(vision.DataError):
+                    diagnostic_detail(root, Path("detail.json"), vision.sha(raw))
 
 
 class RestoreReport(unittest.TestCase):
@@ -289,6 +347,55 @@ class RestoreReport(unittest.TestCase):
             with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
                 verify_restored(out, key)
         self.assertEqual(error.exception.member, summary.relative_to(out).as_posix())
+
+    def test_cli_shows_first_change_before_discarding_replay(self):
+        # The trusted inventory points at a different result with the same
+        # inputs. Change row order and give the first row a *later* change.
+        key = search(self.backup, dict(SMALL, symbol="ALL"), self.dev)
+        source = self.backup / "search" / key
+        original = {p.name: p.read_bytes() for p in source.iterdir()}
+        summary = json.loads(original["summary.json"])
+        summary["rows"].sort(key=lambda row: row["id"], reverse=True)
+        changed = {}
+        for row in summary["rows"]:
+            name = row["id"] + ".json"
+            detail = json.loads(original[name])
+            if row["id"].startswith("BTC"):
+                trade = detail["trades"][0]
+                day = trade["day"]
+                trade["fee"] += 1234567.89
+            else:
+                detail["prices"][-1] += 1
+            changed[name] = compact(detail)
+            row["hash"] = vision.sha(changed[name])
+        changed["summary.json"] = compact(summary)
+        digest = vision.sha(changed["summary.json"])
+        folder = source.parent / digest
+        dataset.publish(folder, changed)
+        destination = self.root / "no-difference-export"
+        tool = Path(__file__).resolve().parents[1] / "checks/recover_report.py"
+
+        def diagnose(expected):
+            before = {p.name: p.read_bytes() for p in folder.iterdir()}
+            run = subprocess.run([sys.executable, "-I", "-B", tool, "--backup", self.backup,
+                                  "--digest", digest, "--destination", destination],
+                                 capture_output=True, timeout=60)
+            self.assertEqual((run.returncode, run.stdout), (3, b""))
+            self.assertEqual(json.loads(run.stderr), {
+                "error": "REPLAY_RESULT_CHANGED", "difference": expected})
+            self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+            self.assertFalse(destination.exists())
+            self.assertFalse(list(self.root.glob(".restore-*")))
+
+        diagnose(dict(scope="day", variant="BTC-sma-20", day=day, field="trade.fee"))
+        # Without the original ledger a later ETH discrepancy is not proof
+        # that ETH was the first difference. Do not invent a date.
+        (folder / "BTC-sma-20.json").unlink()
+        diagnose(dict(scope="detail", variant="BTC-sma-20", field="unavailable"))
+        (folder / "BTC-sma-20.json").write_bytes(b"PRIVATE")
+        diagnose(dict(scope="detail", variant="BTC-sma-20", field="unavailable"))
+        self.assertEqual({p.name: p.read_bytes() for p in source.iterdir()}, original)
+        self.assertEqual(restore(self.backup, key, destination)["digest"], key)
 
     def test_bad_id_or_path_cannot_publish(self):
         with self.assertRaisesRegex(vision.DataError, "INVALID_ID"):
