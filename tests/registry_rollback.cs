@@ -461,7 +461,7 @@ namespace Npgsql
             }
             return new System.Data.DataTable().CreateDataReader();
         }
-        public Task<object?> ExecuteScalarAsync() => throw new NotSupportedException();
+        public Task<object?> ExecuteScalarAsync(CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
