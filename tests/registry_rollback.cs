@@ -46,6 +46,23 @@ if (stage == "service-stop")
     var source = new NpgsqlDataSource(job, cause);
     using var service = new Runner(new Registry(source, gate), new Storage("synthetic"), NullLogger<Runner>.Instance);
     var limit = TimeSpan.FromSeconds(3);
+    if (cause == "gate")
+    {
+        // Keep the lock held through shutdown. Wait for actual contention,
+        // not just StartAsync, which can return before the runner starts.
+        using (await gate.Enter().WaitAsync(limit))
+        {
+            await service.StartAsync(CancellationToken.None);
+            await Probe.GateBlocked.Task.WaitAsync(limit);
+            await service.StopAsync(CancellationToken.None).WaitAsync(limit);
+            await service.ExecuteTask!.WaitAsync(limit);
+            if (source.Opens != 0 || source.Commands != 0 || CaptureDeadline.Attempt != null)
+                throw new Exception("Claim reached the database or worker while the gate was held");
+        }
+        using var available = await gate.Enter().WaitAsync(limit);
+        Console.WriteLine($"opens={source.Opens} commands={source.Commands} dispatch=0");
+        return;
+    }
     await service.StartAsync(CancellationToken.None);
     await source.Arrived.Task.WaitAsync(limit);
     var stopping = service.StopAsync(CancellationToken.None);
@@ -235,6 +252,7 @@ Console.WriteLine($"{(pool.Commits == 1 ? "commit" : "rollback")} {pool.State} {
 // launch and dispatch separately, and delay confirmation of the parent exit.
 static class Probe
 {
+    internal static readonly TaskCompletionSource GateBlocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal static string Stage = "", Cause = "";
     internal static Action Stop = null!;
     internal static readonly Guid Successor = Guid.NewGuid();
@@ -377,11 +395,12 @@ namespace Npgsql
         public bool Active;
 
         public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int Closes, Commands;
+        public int Opens, Closes, Commands;
         public Action? OnCheckout;
         public NpgsqlCommand CreateCommand(string sql) => new(sql, new NpgsqlConnection(this));
         public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken token = default)
         {
+            Interlocked.Increment(ref Opens);
             token.ThrowIfCancellationRequested();
             if (stage == "pending") return DelayedCheckout();
             if (stage == "race")
@@ -563,6 +582,7 @@ namespace Npgsql
 
         public async Task<System.Data.Common.DbDataReader> ExecuteReaderAsync(CancellationToken token = default)
         {
+            Interlocked.Increment(ref db.Pool.Commands);
             if (sql.StartsWith("update search_job set state='running'") && transaction != null &&
                 transaction.Connection == db && db.Pool.Active)
             {
