@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+import csv
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -323,6 +324,14 @@ def markdown(note):
     return ("\n".join(lines) + "\n").encode()
 
 
+def load_snapshot(root, version):
+    """Read only the pinned development release, never the latest pointer."""
+    try:
+        return read_dataset(root, version)
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, csv.Error) as exc:
+        raise DataError("MORNING_SNAPSHOT_INPUT") from exc
+
+
 def prepare(root, state_file, digest, day, demo, *, snapshot=None):
     """Rebuild the exact expected bytes without publishing or reading the clock."""
     state = json.loads(verified(state_file, digest), object_pairs_hook=unique)
@@ -333,11 +342,7 @@ def prepare(root, state_file, digest, day, demo, *, snapshot=None):
     if snapshot is not None:
         require(status == "completed", "MORNING_SNAPSHOT_JOB")
         require(job["dataset"] == snapshot, "MORNING_SNAPSHOT_ID")
-        try:
-            # Load the pinned development release once, never the latest pointer.
-            series = read_dataset(root, snapshot)
-        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as exc:
-            raise DataError("MORNING_SNAPSHOT_INPUT") from exc
+        series = load_snapshot(root, snapshot)
     if status == "completed":
         model, ideas = read_results(root, job, series)
         status = "COMPLETE" if model else "CONTROL_ONLY"
