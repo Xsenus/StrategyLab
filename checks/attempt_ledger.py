@@ -39,6 +39,42 @@ def identity(row, *, grid_rows=None):
     return dict(**canonical, semanticKey=sha(encode(rule)))
 
 
+def event_instant(value):
+    """Preserve the final Windows tick when ordering operator declarations."""
+    require(isinstance(value, str), "TRIAL_EVENT_TIME")
+    match = re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}"
+        r"(?::[0-9]{2}(?:[.,][0-9]{1,6}([0-9])?0*)?)?"
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)", value
+    )
+    require(match is not None, "TRIAL_EVENT_TIME")
+    try:
+        # fromisoformat retains microseconds. The tuple keeps the seventh
+        # digit too and compares instants across offsets, not local strings.
+        return timestamp(value), int(match[1] or 0)
+    except ValueError as error:
+        raise DataError("TRIAL_EVENT_TIME") from error
+
+
+def read_events(events, event_digest, previous_events=None, previous_event_digest=None):
+    """Check both pins and the append-only prefix before publishing any ledger."""
+    require((events is None) == (event_digest is None), "TRIAL_EVENTS_HASH")
+    require((previous_events is None) == (previous_event_digest is None)
+            and (previous_events is None or events is not None), "TRIAL_PREVIOUS_EVENTS_HASH")
+    if events is None:
+        return None
+    data = verified(events, require_id(event_digest))
+    if previous_events is not None:
+        old = verified(previous_events, require_id(previous_event_digest))
+        earlier = json.loads(old, object_pairs_hook=unique_fields)
+        current = json.loads(data, object_pairs_hook=unique_fields)
+        require(isinstance(earlier, list) and isinstance(current, list), "TRIAL_EVENTS")
+        # Preserve event order, even for equal timestamps. Canonical encoding
+        # ignores JSON whitespace and key order but keeps 20 and 20.0 distinct.
+        require(encode(earlier) == encode(current[:len(earlier)]), "TRIAL_EVENTS_CHANGED")
+    return data
+
+
 def declarations(data, job_ids):
     origins, outside, pauses = {}, [], []
     if data is None:
@@ -51,7 +87,7 @@ def declarations(data, job_ids):
         key = event["event"]
         require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key) and key not in seen, "TRIAL_EVENT_ID")
         seen.add(key)
-        when = timestamp(event["at"])
+        when = event_instant(event["at"])
         require(last is None or when >= last, "TRIAL_EVENT_TIME")
         last = when
         kind = event["kind"]
@@ -219,11 +255,11 @@ def build(root, raw, extra=None, *, previous=None):
                 counts=counts, requests=requests, results=results, manual=outside, pauses=pauses)
 
 
-def export(root, archive, digest, events=None, event_digest=None, *, previous=None, previous_digest=None):
-    require((events is None) == (event_digest is None), "TRIAL_EVENTS_HASH")
+def export(root, archive, digest, events=None, event_digest=None, *, previous=None, previous_digest=None,
+           previous_events=None, previous_event_digest=None):
     require((previous is None) == (previous_digest is None), "TRIAL_PREVIOUS_HASH")
     raw = verified(archive, require_id(digest))
-    extra = verified(events, require_id(event_digest)) if events is not None else None
+    extra = read_events(events, event_digest, previous_events, previous_event_digest)
     earlier = verified(previous, require_id(previous_digest)) if previous is not None else None
     record = build(root, raw, extra, previous=earlier)
     body = encode(record)
@@ -233,6 +269,8 @@ def export(root, archive, digest, events=None, event_digest=None, *, previous=No
     receipt = dict(ledger=str(path / "ledger.json"), sha256=path.name, counts=record["counts"])
     if previous is not None:
         receipt["checkedPreviousRegistry"] = previous_digest
+    if previous_events is not None:
+        receipt["checkedPreviousEvents"] = previous_event_digest
     return receipt
 
 
@@ -243,12 +281,15 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--events", type=Path)
     parser.add_argument("--events-sha256")
+    parser.add_argument("--previous-events", type=Path, help="Older trusted version of the event log")
+    parser.add_argument("--previous-events-sha256", help="Pinned SHA-256 of that event log")
     parser.add_argument("--previous-registry", type=Path, help="Previous full registry export to preserve")
     parser.add_argument("--previous-sha256", help="Independently retained SHA-256 of that export")
     args = parser.parse_args()
     try:
         result = export(args.root, args.registry, args.sha256, args.events, args.events_sha256,
-                        previous=args.previous_registry, previous_digest=args.previous_sha256)
+                        previous=args.previous_registry, previous_digest=args.previous_sha256,
+                        previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256)
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
         print(str(error) if isinstance(error, DataError) else "TRIAL_INPUT", file=sys.stderr)
         return 2

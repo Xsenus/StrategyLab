@@ -274,6 +274,61 @@ class AttemptLedgerTests(unittest.TestCase):
                     ledger.export(self.root, current, vision.sha(data),
                                   previous=baseline, previous_digest=vision.sha(self.archive))
 
+    def test_event_clock_orders_ticks_across_offsets_without_truncating(self):
+        pause, resume = self.events[2], self.events[-1]
+        self.assertEqual(ledger.event_instant("2026-12-22T02:05+07:00"),
+                         ledger.event_instant("2026-12-21T19:05:00Z"))
+        a = dict(pause, at="2026-12-22T02:05:00.1234567+07:00")
+        for when in ("2026-12-21T19:05:00.12345670Z", "2026-12-21T19:05:00.1234568+00:00"):
+            ledger.declarations(vision.encode([a, dict(resume, at=when)]), set())
+        for when in ("2026-12-21T19:05:00.1234566Z", "2026-12-21T19:05:00.123456709Z",
+                     "2026-12-21T20:05:01+00:60", "2026-12-22T02:05:01", "2026-02-31T02:05:01Z", None):
+            with self.subTest(when=when), self.assertRaisesRegex(vision.DataError, "TRIAL_EVENT_TIME"):
+                ledger.declarations(vision.encode([a, dict(resume, at=when)]), set())
+
+    def test_previous_declarations_allow_only_an_unchanged_prefix(self):
+        current = self.root / "current.events.local.json"
+        previous = self.root / "earlier.events.local.json"
+        archive = self.root / "jobs.registry.local.json"
+        archive.write_bytes(self.archive)
+        # Reformatting and object key order have no meaning in JSON.
+        previous.write_text(json.dumps(self.events[:4], indent=2), encoding="utf-8")
+        saved = vision.sha(previous.read_bytes())
+        options = dict(previous_events=previous, previous_event_digest=saved)
+        current.write_bytes(vision.encode(self.events))
+        args = self.root, archive, vision.sha(self.archive), current, vision.sha(current.read_bytes())
+        plain = ledger.export(*args)
+        pinned = ledger.export(*args, **options)
+        self.assertEqual(pinned.pop("checkedPreviousEvents"), saved)
+        self.assertEqual(pinned, plain)
+        first, second, pause, idea, withdrawal, resume = self.events
+        for entries in (self.events[:3], [second, first, pause, idea, withdrawal, resume],
+                        [first, second, pause, withdrawal, resume],
+                        [first, second, pause, dict(idea, reason="OTHER"), withdrawal, resume],
+                        [dict(first, source="scheduled"), second, pause, idea, withdrawal, resume]):
+            current.write_bytes(vision.encode(entries))
+            with self.subTest(entries=entries), patch.object(ledger, "publish", side_effect=AssertionError):
+                ledger.declarations(current.read_bytes(), {j["id"] for j in self.jobs})
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_EVENTS_CHANGED"):
+                    ledger.export(*args[:-1], vision.sha(current.read_bytes()), **options)
+
+    def test_previous_events_need_both_pins_and_preserve_number_types(self):
+        here = self.root / "events-now.json"
+        past = self.root / "events-before.json"
+        here.write_bytes(vision.encode(self.events))
+        prior = json.loads(here.read_bytes())
+        prior[3]["idea"]["period"] = 20.0
+        past.write_bytes(vision.encode(prior))
+        args = here, vision.sha(here.read_bytes())
+        saved = vision.sha(past.read_bytes())
+        for paths in ((*args, past, None), (*args, None, saved), (None, None, past, saved)):
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_PREVIOUS_EVENTS_HASH"):
+                ledger.read_events(*paths)
+        with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+            ledger.read_events(*args, past, "f" * 64)
+        with self.assertRaisesRegex(vision.DataError, "TRIAL_EVENTS_CHANGED"):
+            ledger.read_events(*args, past, saved)
+
     def test_pinned_input_files_and_repeat(self):
         archive = self.root / "test.registry.local.json"
         archive.write_bytes(self.archive)

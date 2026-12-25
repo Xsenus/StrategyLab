@@ -1,7 +1,7 @@
 """Cross-check the first 30 L27 and L48 report dates, without starting either job."""
 
 import argparse
-from datetime import date, datetime
+from datetime import date, datetime, time
 import json
 from pathlib import Path
 import sqlite3
@@ -11,7 +11,7 @@ import morning
 import morning_calendar
 import observation
 from dataset import ROOT, require_id, verified
-from vision import DataError
+from vision import DAY, DataError
 
 
 def compare_day(row, control, started):
@@ -37,21 +37,25 @@ def verdict(reports, controls, together):
     return "DEMO_ONLY" if "DEMO_ONLY" in statuses else "REVIEW_REQUIRED"
 
 
-def registry_days(root, path, digest, previous, prior_digest, reports):
-    """Run L21 on the full export, then project just the pilot's research jobs."""
+def ledger_tools():
     # The standalone L21 tools live beside src. Keep the calendar-only CLI
     # independent of checks until the operator explicitly supplies an export.
     checks = str(ROOT / "checks")
     if checks not in sys.path:
         sys.path.insert(0, checks)
     try:
-        from attempt_ledger import build
+        import attempt_ledger
     except ImportError as error:
         raise DataError("PILOT_REGISTRY_DEPENDENCIES") from error
 
+    return attempt_ledger
+
+
+def registry_days(root, path, digest, previous, prior_digest, reports, *, declarations=None):
+    """Run L21 on the full export, then project just the pilot's research jobs."""
     raw = verified(path, require_id(digest))
     earlier = verified(previous, require_id(prior_digest)) if previous is not None else None
-    ledger = build(root, raw, previous=earlier)
+    ledger = ledger_tools().build(root, raw, declarations, previous=earlier)
     # L21 omits progress (including failed and cancelled jobs). Read it from
     # the same verified bytes, never by reopening the mutable export path.
     archive = json.loads(raw, object_pairs_hook=morning.unique)
@@ -109,11 +113,59 @@ def match_registry(row, final):
                 registryAttempts=final["attempts"] if final else None)
 
 
+def summarize_events(days, data, started, checked, digest, previous_digest):
+    """Count declarations in the observed part of the 30 Novosibirsk dates."""
+    first = date.fromisoformat(days[0]["day"])
+    begin = max(started, datetime.combine(first, time.min, morning.NSK))
+    finish = datetime.combine(first + len(days) * DAY, time.min, morning.NSK)
+    counters = dict(rejected=0, withdrawn=0, pauses=0, resumes=0)
+    totals = dict(counters, sha256=digest, sources=dict(manual=0, scheduled=0, unknown=0))
+    if previous_digest is not None:
+        totals["previousSha256"] = previous_digest
+    daily = {day["day"]: counters.copy() for day in days}
+    sources = {}
+    carried = paused = False
+    instant = ledger_tools().event_instant
+    # L21 already checked the complete log and its job references. Read the
+    # same bytes again for exact times, including those of origin declarations.
+    for event in json.loads(data, object_pairs_hook=morning.unique):
+        when, tick = instant(event["at"])
+        morning.require((when, tick) <= (checked, 0), "PILOT_EVENTS_FUTURE")
+        kind = event["kind"]
+        if kind == "origin":
+            # A later declaration can describe a job in the original window.
+            sources[event["job"]] = event["source"]
+            continue
+        if when >= finish:
+            continue
+        if kind in ("pause", "resume"):
+            paused = kind == "pause"
+            if when < begin:
+                carried = paused
+        if when < begin:
+            continue
+        key = {"pause": "pauses", "resume": "resumes"}.get(kind, kind)
+        daily[when.astimezone(morning.NSK).date().isoformat()][key] += 1
+        totals[key] += 1
+    totals.update(pausedAtStart=carried if checked >= begin else None,
+                  pausedAtCutoff=paused if checked >= begin else None)
+    for day in days:
+        source = None
+        if day["registryState"] is not None:
+            source = sources.get(morning.night_id(date.fromisoformat(day["day"])), "unknown")
+            totals["sources"][source] += 1
+        day["events"] = dict(daily[day["day"]], source=source)
+    return totals
+
+
 def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None,
-           previous_registry=None, previous_digest=None):
+           previous_registry=None, previous_digest=None, events=None, event_digest=None,
+           previous_events=None, previous_event_digest=None):
     morning.require((registry is None) == (registry_digest is None)
                     and (previous_registry is None) == (previous_digest is None)
-                    and (previous_registry is None or registry is not None), "PILOT_REGISTRY_ARGUMENTS")
+                    and (registry is not None or all(arg is None for arg in (
+                        previous_registry, events, event_digest, previous_events, previous_event_digest
+                    ))), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
     controls = observation.report(pilot, first_30=True)
@@ -145,11 +197,15 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
         status=verdict(reports, controls, together),
     )
     if registry is not None:
+        data = ledger_tools().read_events(events, event_digest, previous_events, previous_event_digest)
         jobs, info = registry_days(root.resolve(), registry, registry_digest, previous_registry,
-                                   previous_digest, reports)
+                                   previous_digest, reports, declarations=data)
         for day, report in zip(days, reports["calendar"], strict=True):
             day.update(match_registry(report, jobs.get(day["day"])))
         info["terminalMatches"] = sum(d["registryLink"] == "TERMINAL_MATCH" for d in days)
+        if data is not None:
+            info["events"] = summarize_events(days, data, started, morning.timestamp(reports["checkedUtc"]),
+                                               event_digest, previous_event_digest)
         result["registry"] = info
     return result
 
@@ -165,11 +221,17 @@ def main(argv=None):
     cli.add_argument("--registry-sha256", help="Independently retained SHA-256 of the full export")
     cli.add_argument("--previous-registry", type=Path, help="Older trusted export of the same queue")
     cli.add_argument("--previous-sha256", help="Independently retained SHA-256 of the older export")
+    cli.add_argument("--events", type=Path, help="L21 operator declarations for this registry")
+    cli.add_argument("--events-sha256", help="Pinned SHA-256 of the current event log")
+    cli.add_argument("--previous-events", type=Path, help="Earlier version of the same event log")
+    cli.add_argument("--previous-events-sha256", help="Pinned SHA-256 of the earlier event log")
     args = cli.parse_args(argv)
     try:
         result = review(args.pilot, args.head, args.root, args.index, args.sha256,
                         registry=args.registry, registry_digest=args.registry_sha256,
-                        previous_registry=args.previous_registry, previous_digest=args.previous_sha256)
+                        previous_registry=args.previous_registry, previous_digest=args.previous_sha256,
+                        events=args.events, event_digest=args.events_sha256,
+                        previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256)
     except DataError as error:
         code = str(error).partition(" ")[0]
         print(error if code == "PILOT_REGISTRY_MISMATCH" else code, file=sys.stderr)
