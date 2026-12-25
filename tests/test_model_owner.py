@@ -34,6 +34,45 @@ class ProfileOwner(unittest.TestCase):
         self.env.update(TEMP=str(self.home), TMP=str(self.home))
         self.packages = Path(os.environ["LOCALAPPDATA"]) / "Packages"
 
+    def test_owner_uses_explicit_local_temp_even_with_a_long_path(self):
+        # The current directory stays short. Both an apphost and dotnet must
+        # place the offer under the configured root, without a fallback.
+        binaries = WEB / "bin/Release/net10.0"
+        commands = ([shutil.which("dotnet"), binaries / "StrategyLab.Web.dll"],
+                    [binaries / "StrategyLab.Web.exe"])
+        long_path = self.home / "Папка с пробелами"
+        while len(str(long_path)) < 320:
+            long_path /= "m" * 70
+        long_path.mkdir(parents=True)
+        for command in commands:
+            for tmp in (str(long_path), None):
+                env = dict(self.env, DOTNET_ROOT_X64=str(Path(shutil.which("dotnet")).resolve().parent))
+                if tmp:
+                    env["TMP"] = tmp
+                else:
+                    env.pop("TMP")
+                    env["TEMP"] = str(long_path)
+                with self.subTest(program=command[-1].suffix, tmp=bool(tmp)):
+                    result = subprocess.run([*command, "--model-owner"], cwd=self.home, env=env,
+                                            input=b"\x01\x02", capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    name, path = json.loads(result.stdout)
+                    self.assertEqual(Path(path).parent, long_path)
+                    self.assertFalse((self.packages / name).exists())
+                    self.assertEqual(list(long_path.iterdir()), [])
+
+    def test_owner_never_falls_back_to_cwd_or_system_directory(self):
+        args = [shutil.which("dotnet"), WEB / "bin/Release/net10.0/StrategyLab.Web.dll", "--model-owner"]
+        base = {k: v for k, v in self.env.items() if k not in ("TMP", "TEMP")}
+        for env in (base, dict(base, TEMP="."), dict(self.env, TMP="relative"),
+                    dict(self.env, TMP=str(self.home / "missing"))):
+            with self.subTest(tmp=env.get("TMP")):
+                result = subprocess.run(args, cwd=self.home, env=env, input=b"\x01\x02",
+                                        capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual((result.stdout, result.stderr), (b"", b""))
+                self.assertEqual(list(self.home.iterdir()), [])
+
     def test_owner_requires_explicit_request_and_release(self):
         args = [shutil.which("dotnet"), WEB / "bin/Release/net10.0/StrategyLab.Web.dll", "--model-owner"]
         sentinel = self.home / "sl-model-unrelated"
