@@ -15,6 +15,11 @@ WEB = ROOT / "apps/StrategyLab.Web"
 PROBE = ROOT / "checks/WorkerBudgetProbe"
 
 
+if sys.platform == "win32":
+    sys.path.insert(0, str(ROOT / "src"))
+    from model_windows import delete_profile
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows AppContainer")
 class ProfileOwner(unittest.TestCase):
     @classmethod
@@ -50,6 +55,67 @@ class ProfileOwner(unittest.TestCase):
                     self.assertFalse(Path(path).exists())
                     self.assertFalse((self.packages / name).exists())
                 self.assertTrue((sentinel / "keep").is_file())
+                self.assertFalse(list(self.home.glob("sl-owner-*.lease")))
+
+    def inventory(self, *states):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", ROOT / "checks/profile_leases.py", "--temp", self.home],
+            capture_output=True, timeout=10)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(result.returncode, int(bool(states)), result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "status": "REVIEW" if states else "NO_RECORDS",
+            "counts": {state: states.count(state) for state in states},
+        })
+
+    def test_owner_and_control_process_lost_during_lease(self):
+        # A synthetic controller owns the only write end, just like the host.
+        # Both handles below belong to this test. Never discover owners by PID.
+        request = "import sys,time; sys.stdout.buffer.write(bytes([1])); sys.stdout.flush(); time.sleep(45)"
+        args = [shutil.which("dotnet"), WEB / "bin/Release/net10.0/StrategyLab.Web.dll", "--model-owner"]
+        sentinel = self.home / "sl-model-unrelated"
+        sentinel.mkdir()
+        (sentinel / "keep").touch()
+        self.inventory()
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", request], cwd=self.home,
+                              stdout=subprocess.PIPE) as controller:
+            try:
+                with subprocess.Popen(args, cwd=self.home, env=self.env, stdin=controller.stdout,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
+                    controller.stdout.close()
+                    try:
+                        name, path = json.loads(owner.stdout.readline())
+                        self.assertRegex(name, r"^StrategyLab\.[0-9a-f]{32}$")
+                        workspace, package = Path(path), self.packages / name
+                        self.assertEqual(workspace.parent, self.home)
+                        self.assertTrue(workspace.is_dir() and package.is_dir())
+                        self.inventory("BUSY")
+                    except BaseException:
+                        controller.kill()
+                        owner.wait(timeout=20)
+                        raise
+                    try:
+                        owner.kill()
+                        controller.kill()
+                        owner.wait(timeout=10)
+                        controller.wait(timeout=10)
+                        self.assertNotEqual(owner.returncode, 0)
+                        self.assertEqual(owner.stdout.read(), b"")
+                        self.assertEqual(owner.stderr.read(), b"")
+                        self.inventory("BOTH")
+                        self.assertTrue(workspace.is_dir() and package.is_dir())
+                    finally:
+                        # Release exactly the profile received on our private
+                        # stdout, never a name from the inventory or filesystem.
+                        self.assertEqual(delete_profile(name), 0)
+                    self.assertFalse(package.exists())
+                    self.inventory("WORKSPACE_ONLY")
+                    workspace.rmdir()
+                    self.inventory("NO_VISIBLE_PATHS")
+            finally:
+                if controller.poll() is None:
+                    controller.kill()
+        self.assertTrue((sentinel / "keep").is_file())
 
     def prepare_worker(self, code, *, workspace=None):
         src = (workspace or self.home) / "src"
@@ -162,5 +228,6 @@ finally:
         self.assertEqual(result.stdout.strip(), b"disconnected")
         self.assertEqual(result.stderr.strip(), b"AUDIT_FAILED")
         path, name = json.loads((self.home / "created.json").read_bytes())
+        self.inventory("WORKSPACE_ONLY")
         self.assertTrue((Path(path) / "held").is_file())
         self.assertFalse((self.packages / name).exists())
