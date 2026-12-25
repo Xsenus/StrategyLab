@@ -185,31 +185,56 @@ internal sealed class ModelProfiles : IAsyncDisposable
 
     static async Task<bool> Allocate(Stream control)
     {
-        string profile = $"StrategyLab.{Guid.NewGuid():N}";
-        int hr = CreateAppContainerProfile(profile, profile, "Temporary StrategyLab model", 0, 0, out var sid);
-        if (hr != 0) throw new InvalidOperationException($"AppContainer unavailable ({hr})");
+        string id = Guid.NewGuid().ToString("N");
+        string profile = $"StrategyLab.{id}";
+        string path = Path.Combine(Path.GetTempPath(), $"sl-owner-{id}.lease");
+        FileStream? marker = null;
+        bool released;
         try
         {
-            FreeSid(sid);
-            var folder = Directory.CreateTempSubdirectory("sl-model-");
-            try
-            {
-                Console.WriteLine(JsonSerializer.Serialize(new[] { profile, folder.FullName }));
-                // Match the server's maximum lifetime for one calculation.
-                return await Task.Run(control.ReadByte).WaitAsync(TimeSpan.FromMinutes(15)) == 2;
-            }
-            finally
-            {
-                await Retry(() => folder.Delete(recursive: true));
-            }
+            released = await LendProfile();
         }
         finally
         {
-            await Retry(() =>
+            marker?.Dispose();
+        }
+        // Only a completed cleanup reaches this point, even on a lost parent.
+        // Leave an unlocked record on failure. Never sweep previous owners.
+        await Retry(() => File.Delete(path));
+        return released;
+
+        async Task<bool> LendProfile()
+        {
+            int hr = CreateAppContainerProfile(profile, profile, "Temporary StrategyLab model", 0, 0, out var sid);
+            if (hr != 0) throw new InvalidOperationException($"AppContainer unavailable ({hr})");
+            try
             {
-                int result = DeleteAppContainerProfile(profile);
-                if (result != 0) throw new IOException($"AppContainer cleanup failed ({result})");
-            });
+                FreeSid(sid);
+                var folder = Directory.CreateTempSubdirectory("sl-model-");
+                try
+                {
+                    // Keep the record outside the workspace. Publish neither
+                    // a path nor a profile to the caller before it is durable.
+                    marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    marker.Write(JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, profile, folder = folder.Name }));
+                    marker.Flush(flushToDisk: true);
+                    Console.WriteLine(JsonSerializer.Serialize(new[] { profile, folder.FullName }));
+                    // Match the server's maximum lifetime for one calculation.
+                    return await Task.Run(control.ReadByte).WaitAsync(TimeSpan.FromMinutes(15)) == 2;
+                }
+                finally
+                {
+                    await Retry(() => folder.Delete(recursive: true));
+                }
+            }
+            finally
+            {
+                await Retry(() =>
+                {
+                    int result = DeleteAppContainerProfile(profile);
+                    if (result != 0) throw new IOException($"AppContainer cleanup failed ({result})");
+                });
+            }
         }
     }
 
