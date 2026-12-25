@@ -59,6 +59,7 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     # L21 omits progress (including failed and cancelled jobs). Read it from
     # the same verified bytes, never by reopening the mutable export path.
     archive = json.loads(raw, object_pairs_hook=morning.unique)
+    published = {r["fingerprint"]: r["created_at"] for r in archive["results"]}
     by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
     days = set(by_id.values())
     selected = {}
@@ -80,6 +81,12 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
         morning.require(job["created"].astimezone(morning.NSK).date().isoformat() == day
                         and job["updated"] <= now
                         and (job["state"] != "completed" or job["error"] is None), error)
+        morning_calendar.check_attempt(job, None, error)
+        if result is not None:
+            # L21 establishes one research job per day. Only these jobs
+            # publish a fresh result in Complete's transaction. Grids can reuse one.
+            stamp = morning.timestamp(published[row["fingerprint"]], error)
+            morning.require(stamp == job["updated"], error)
         selected[day] = job
     info = dict(sha256=ledger["registry"], jobs=len(archive["jobs"]), inWindow=len(selected))
     if previous is not None:
@@ -104,9 +111,8 @@ def match_registry(row, final):
             morning.require(seen == final, error)
             link = "TERMINAL_MATCH"
         else:
-            morning.require(all(seen[k] == final[k] for k in ("id", "dataset", "created"))
-                            and seen["updated"] <= final["updated"]
-                            and seen["attempts"] <= final["attempts"], error)
+            morning.require(all(seen[k] == final[k] for k in ("id", "dataset", "created")), error)
+            morning_calendar.check_attempt(final, seen, error)
             if link == "NO_JOB_OBSERVED":
                 link = "INTERMEDIATE_ONLY"
     return dict(registryLink=link, registryState=final["state"] if final else None,
