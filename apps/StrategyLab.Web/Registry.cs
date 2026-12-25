@@ -38,35 +38,50 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             reader.IsDBNull(11) ? null : reader.GetString(11));
 
     public Task<List<RunInfo>> List() => ReadJobs(null);
-    public async Task<RunInfo?> Find(Guid id) => (await ReadJobs(id)).SingleOrDefault();
+    public async Task<RunInfo?> Find(Guid id, CancellationToken token = default) =>
+        (await ReadJobs(id, token)).SingleOrDefault();
 
-    async Task<List<RunInfo>> ReadJobs(Guid? id)
+    async Task<List<RunInfo>> ReadJobs(Guid? id, CancellationToken token = default)
     {
-        await using var cmd = id.HasValue
-            ? Query(Fields + " where j.id=$1", id.Value)
-            : Query(Fields + " order by j.created_at desc limit 100");
-        await using var reader = await cmd.ExecuteReaderAsync();
+        await using var db = await OpenForAttempt(token);
+        var filter = id.HasValue ? " where j.id=$1" : " order by j.created_at desc limit 100";
+        await using var cmd = new NpgsqlCommand(Fields + filter, db);
+        if (id.HasValue) cmd.Parameters.AddWithValue(id.Value);
+        await using var reader = await cmd.ExecuteReaderAsync(token);
         var rows = new List<RunInfo>();
-        while (await reader.ReadAsync())
+        while (await reader.ReadAsync(token))
             rows.Add(ReadRun(reader));
         return rows;
     }
-    public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null)
+
+    public async Task<bool> Enqueue(Request request, string dataset, Action<DateTime>? onCreated = null,
+                                    CancellationToken token = default)
     {
-        using var admission = await gate.Enter();
+        using var admission = await gate.Enter(token);
         if (admission.Length != 0) return false;
         var json = JsonSerializer.Serialize(request.Spec, JsonSerializerOptions.Web);
-        await using var add = Query("""
+        await using var db = await OpenForAttempt(token);
+        await using var tx = await db.BeginTransactionAsync(token);
+        await using var add = new NpgsqlCommand("""
             insert into search_job(id,spec,dataset) values ($1,$2::jsonb,$3)
             on conflict do nothing returning created_at
-            """, request.Id, json, dataset);
-        if (await add.ExecuteScalarAsync() is DateTime created)
+            """, db, tx);
+        add.Parameters.AddWithValue(request.Id);
+        add.Parameters.AddWithValue(json);
+        add.Parameters.AddWithValue(dataset);
+        if (await add.ExecuteScalarAsync(token) is DateTime created)
         {
+            // Keep the gate until the write settles. Record even a late commit
+            // so that a retry never attributes this job to a different launch.
+            token.ThrowIfCancellationRequested();
+            await tx.CommitAsync(CancellationToken.None);
             onCreated?.Invoke(created);
             return true;
         }
-        await using var check = Query("select spec=$2::jsonb from search_job where id=$1", request.Id, json);
-        return await check.ExecuteScalarAsync() is true;
+        await using var check = new NpgsqlCommand("select spec=$2::jsonb from search_job where id=$1", db, tx);
+        check.Parameters.AddWithValue(request.Id);
+        check.Parameters.AddWithValue(json);
+        return await check.ExecuteScalarAsync(token) is true;
     }
     public async Task<bool> Cancel(Guid id)
     {
@@ -76,10 +91,12 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
             """, id);
         return await cmd.ExecuteNonQueryAsync() == 1;
     }
-    public async Task<string?> State(Guid id)
+    public async Task<string?> State(Guid id, CancellationToken token = default)
     {
-        await using var query = Query("select state from search_job where id=$1", id);
-        return await query.ExecuteScalarAsync() as string;
+        await using var db = await OpenForAttempt(token);
+        await using var query = new NpgsqlCommand("select state from search_job where id=$1", db);
+        query.Parameters.AddWithValue(id);
+        return await query.ExecuteScalarAsync(token) as string;
     }
 
     // A silent peer can delay cancellation during connection negotiation. Bound only
@@ -118,23 +135,32 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         return ReportFiles.Previous(storage, runs, day, cancellation);
     }
 
-    public async Task<Work?> Claim()
+    public async Task<Work?> Claim(CancellationToken token = default)
     {
-        using var admission = await gate.Enter();
+        using var admission = await gate.Enter(token);
         if (admission.Length != 0) return null;
-        await using var recover = Query("""
+        await using var db = await OpenForAttempt(token);
+        await using var tx = await db.BeginTransactionAsync(token);
+        await using var recover = new NpgsqlCommand("""
             update search_job set state=case when attempts>=3 then 'failed' else 'queued' end,
             updated_at=now(),lease=null,error=case when attempts>=3 then 'INTERRUPTED' end
             where state='running' and updated_at<now()-interval '30 seconds'
-            """);
-        await recover.ExecuteNonQueryAsync();
+            """, db, tx);
+        await recover.ExecuteNonQueryAsync(token);
         var lease = Guid.NewGuid();
-        await using var cmd = Query("""
+        await using var cmd = new NpgsqlCommand("""
             update search_job set state='running',lease=$1,attempts=attempts+1,progress=1,updated_at=now()
             where state='queued' returning id,spec::text,dataset
-            """, lease);
-        await using var r = await cmd.ExecuteReaderAsync();
-        return await r.ReadAsync() ? new Work(r.GetGuid(0), lease, r.GetString(1), r.GetString(2)) : null;
+            """, db, tx);
+        cmd.Parameters.AddWithValue(lease);
+        Work? job;
+        await using (var reader = await cmd.ExecuteReaderAsync(token))
+            job = await reader.ReadAsync(token) ? new Work(reader.GetGuid(0), lease, reader.GetString(1), reader.GetString(2)) : null;
+        // Recovery and claim are one decision, including recovery to failed
+        // without a new lease. Never detach a pending write from the gate.
+        token.ThrowIfCancellationRequested();
+        await tx.CommitAsync(CancellationToken.None);
+        return job;
     }
     public async Task<bool> Pulse(Work job, int progress, CancellationToken cancellation)
     {

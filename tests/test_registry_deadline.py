@@ -11,7 +11,7 @@ WEB = ROOT / "apps/StrategyLab.Web"
 
 
 class RegistryDeadline(unittest.TestCase):
-    def test_history_and_publication_cancel_while_waiting_for_a_connection(self):
+    def test_console_history_and_publication_cancel_while_waiting_for_a_connection(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "apps/StrategyLab.Web"
             folder.mkdir(parents=True)
@@ -32,6 +32,6 @@ class RegistryDeadline(unittest.TestCase):
                 result = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.strip().splitlines(), [
-                "history handshake cancelled", "result handshake cancelled",
-                "history pool cancelled", "result pool cancelled",
+                f"{phase} {kind} cancelled" for kind in ("handshake", "pool")
+                for phase in ("history", "result", "state", "find", "enqueue", "claim")
             ])
