@@ -4,17 +4,23 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if __package__:
+    from . import replay_difference
+else:
+    # -I omits the script directory, including sibling recovery helpers.
+    sys.path.insert(1, str(Path(__file__).resolve().parent))
+    import replay_difference
+
 from atomic_directory import publish_new  # noqa: E402
 from dataset import read_dataset, require_id, verified  # noqa: E402
-from search import PLAN_SHA, protocol, search  # noqa: E402
-from vision import DataError  # noqa: E402
+from search import PLAN_SHA, compact, protocol, search  # noqa: E402
+from vision import DataError, sha  # noqa: E402
 
 
 def copy_input(source, target, relative, digest):
@@ -87,6 +93,27 @@ def check_directory(root, relative, names):
         raise MemberError("RESTORE_CONTENTS", relative)
 
 
+class ReplayChanged(DataError):
+    def __init__(self, difference):
+        super().__init__("REPLAY_RESULT_CHANGED")
+        self.difference = difference
+
+
+def diagnostic_detail(root, relative, digest):
+    # A backup may have only the summary. Never require old detail files
+    # to recover a correct report or read an unbounded file for diagnostics.
+    limit = 4 * 1024 * 1024
+    check_path(root, relative, directory=False)
+    with (root / relative).open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or sha(raw) != require_id(digest):
+        raise DataError("INVALID_DETAIL")
+    item = json.loads(raw)
+    if compact(item) != raw:
+        raise DataError("INVALID_DETAIL")
+    return item
+
+
 def copy_release(source, target, prefix, version):
     # A backup can contain multiple releases. A standalone export must be exact.
     release = prefix / "versions" / version
@@ -123,17 +150,9 @@ def verify_restored(root, digest):
     files = {"summary.json": digest}
     if mode == "validation":
         files["bootstrap.json"] = summary["bootstrap"]
-    rows = summary["rows"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 160:
-        raise DataError("RESTORE_CONTENTS")
-    for row in rows:
-        key = row["id"]
-        if not re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}", key):
-            raise DataError("RESTORE_CONTENTS")
-        name = key + ".json"
-        if name in files:
-            raise DataError("RESTORE_CONTENTS")
-        files[name] = row["hash"]
+    rows = replay_difference.variant_rows(summary)
+    for key, row in rows.items():
+        files[key + ".json"] = row["hash"]
     check_directory(root, folder, files)
     for name, checksum in files.items():
         copy_input(root, None, folder / name, checksum)
@@ -161,7 +180,13 @@ def restore(backup, digest, destination):
             rebuilt = json.loads(verified(stage / "search" / actual / "summary.json", actual))
             if rebuilt["fingerprint"] != summary["fingerprint"]:
                 raise DataError("REPLAY_ENVIRONMENT_CHANGED")
-            raise DataError("REPLAY_RESULT_CHANGED")
+
+            def read_pair(key, original, current):
+                name = key + ".json"
+                return (diagnostic_detail(backup, folder / name, original),
+                        diagnostic_detail(stage, Path("search") / require_id(actual) / name, current))
+
+            raise ReplayChanged(replay_difference.locate(summary, rebuilt, read_pair))
         # Export only the reconstructed files, never any previous report, lock or latest pointer.
         export = stage / "export"
         shutil.copytree(stage / prefix / "versions", export / prefix / "versions")
@@ -193,6 +218,8 @@ def main():
         details = {"error": str(error)}
         if isinstance(error, MemberError):
             details["member"] = error.member
+        elif isinstance(error, ReplayChanged):
+            details["difference"] = error.difference
         print(json.dumps(details), file=sys.stderr)
     except (OSError, ValueError, TypeError, ArithmeticError, KeyError, AttributeError):
         print('{"error":"BACKUP_INVALID_OR_INACCESSIBLE"}', file=sys.stderr)
