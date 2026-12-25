@@ -40,6 +40,42 @@ if (historyLease)
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
+if (stage == "checkout")
+{
+    foreach (var phase in new[] { "pulse", "fail" })
+    foreach (var timing in new[] { "pending", "race", "dispatched" })
+    {
+        using var stop = new CancellationTokenSource();
+        var source = new NpgsqlDataSource(job, timing);
+        var target = new Registry(source, new QueueGate("synthetic"));
+        if (timing == "race") source.OnCheckout = stop.Cancel;
+        Task attempt = phase == "pulse"
+            ? target.Pulse(job, 2, stop.Token)
+            : target.Fail(job, "ARTIFACT", stop.Token);
+        await source.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        stop.Cancel();
+        if (timing == "dispatched")
+        {
+            if (attempt.IsCompleted || source.Closed.Task.IsCompleted)
+                throw new Exception("Abandoned SQL in flight");
+            source.Reply.SetResult();
+        }
+        try
+        {
+            await attempt.WaitAsync(TimeSpan.FromSeconds(2));
+            throw new Exception("Cancellation was ignored");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        // A provider can still succeed after a cancelled checkout has returned.
+        if (timing == "pending") source.Reply.SetResult();
+        await source.Closed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (source.Closes != 1 || source.Commands != (timing == "dispatched" ? 1 : 0) ||
+            source.Failures != 0 || source.State != "running" || source.Lease != job.Lease)
+            throw new Exception("Unexpected checkout, command or job mutation");
+        Console.WriteLine($"{phase} {timing} released");
+    }
+    return;
+}
 var runner = new Runner(registry, new Storage("synthetic"), NullLogger<Runner>.Instance);
 // Reopen before the host exits. Otherwise process teardown could hide leaked handles.
 void CheckReleased()
@@ -301,11 +337,25 @@ namespace Npgsql
         public Guid? Lease = job.Lease;
         public bool Active;
 
+        public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Closes, Commands;
+        public Action? OnCheckout;
         public NpgsqlCommand CreateCommand(string sql) => new(sql, new NpgsqlConnection(this));
         public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken token = default)
         {
             token.ThrowIfCancellationRequested();
+            if (stage == "pending") return DelayedCheckout();
+            if (stage == "race")
+            {
+                Arrived.SetResult();
+                OnCheckout!();
+            }
             return ValueTask.FromResult(new NpgsqlConnection(this));
+        }
+        async ValueTask<NpgsqlConnection> DelayedCheckout()
+        {
+            await Pause("pending", CancellationToken.None);
+            return new NpgsqlConnection(this);
         }
 
         public void CheckLease(List<object> values)
@@ -334,6 +384,8 @@ namespace Npgsql
         public bool History;
         public ValueTask DisposeAsync()
         {
+            Interlocked.Increment(ref pool.Closes);
+            pool.Closed.TrySetResult();
             if (History) Probe.HistoryClosed = true;
             return ValueTask.CompletedTask;
         }
@@ -376,6 +428,8 @@ namespace Npgsql
         public async Task<int> ExecuteNonQueryAsync(CancellationToken token = default)
         {
             var pool = db.Pool;
+            Interlocked.Increment(ref pool.Commands);
+            await pool.Pause("dispatched", CancellationToken.None);
             token.ThrowIfCancellationRequested();
             if (transaction == null)
             {
