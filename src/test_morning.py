@@ -332,6 +332,38 @@ class MorningTests(unittest.TestCase):
             m.verify_observation(self.root, self.state, key, self.day, False, proof["sha256"],
                                  snapshot=self.job["dataset"])
 
+    def test_calendar_replays_the_same_published_trades_and_rejects_reissued_stress(self):
+        import morning_calendar
+
+        files = {path.name: path.read_bytes() for path in self.folder.glob("*.json")}
+        for changed in (False, True):
+            job = self.job.copy()
+            if changed:
+                summary = json.loads(files["summary.json"])
+                summary["rows"][0]["stress"] += 1
+                files["summary.json"] = compact(summary)
+                job["digest"] = sha(files["summary.json"])
+                m.publish(self.folder.parent / job["digest"], files)
+            digest, _, proof = self.recorded([job], delta=1)
+            item = dict(day=str(self.day), state=self.state.name, stateSha256=digest, observation=proof["sha256"])
+            raw = compact(dict(schema="morning-calendar-v2", scope="demo", firstDay=str(self.day),
+                               observations=[item], snapshots={str(self.day): job["dataset"]}))
+            path = self.root / "calendar.json"
+            path.write_bytes(raw)
+            with (patch("morning.read_dataset", return_value=candles()),
+                  patch("research._model", side_effect=AssertionError),
+                  patch("morning.publish", side_effect=AssertionError),
+                  patch("morning.utc_clock", return_value=m.timestamp("2027-01-25T03:01:00Z"))):
+                args = self.root, path, sha(raw), self.day
+                if changed:
+                    with self.assertRaisesRegex(DataError, f"MORNING_SNAPSHOT_MISMATCH@{self.day}"):
+                        morning_calendar.review(*args)
+                else:
+                    report = morning_calendar.review(*args)
+                    self.assertEqual(report["replay"], dict(days=1, variants=6, versions=1))
+                    self.assertEqual(report["calendar"][0]["status"], "LATE")
+                    self.assertEqual(report["calendar"][0]["checks"][0]["observation"], proof["sha256"])
+
     def test_exact_fees_links_and_stable_repeat(self):
         note, body = self.note([self.job])
         self.assertEqual((note, body), self.note([self.job]))
