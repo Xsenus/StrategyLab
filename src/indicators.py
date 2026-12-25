@@ -1,5 +1,8 @@
 """Causal development rules. Each item is a decision at close, never a fill."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 import math
 
 from portfolio import signals
@@ -52,6 +55,29 @@ def _atr(close, high, low, n):
     return _smooth(ranges, n, 1 / n)
 
 
+def _bollinger(window):
+    n = len(window)
+    center = math.fsum(window) / n
+    sigma = math.sqrt(math.fsum((p - center) ** 2 for p in window) / n)
+    return center, sigma
+
+
+_band_cache = ContextVar("bollinger_windows", default=None)
+
+
+@contextmanager
+def replay_windows():
+    """Share only exact window statistics across successive prefix checks."""
+    # The development series has 861 bars. Keep the bound fixed for longer inputs.
+    cache = lru_cache(maxsize=1024)(_bollinger)
+    token = _band_cache.set(cache)
+    try:
+        yield
+    finally:
+        _band_cache.reset(token)
+        cache.cache_clear()
+
+
 def _target(bars, close, family, n):
     if family in ("sma", "momentum"):
         return signals([b["close"] for b in bars], family, n)
@@ -71,6 +97,7 @@ def _target(bars, close, family, n):
             raise ValueError("OHLC_RANGE")
         if family == "atr":
             atr = _atr(close, high, low, n)
+    bands = _band_cache.get() if family == "bollinger" else None
     # Thresholds for these three strategies exclude the decision bar.
     held = 0
     for i in range(n, len(close)):
@@ -80,8 +107,7 @@ def _target(bars, close, family, n):
             enter, exit_ = change > threshold, change < -threshold
         elif family == "bollinger":
             window = close[i - n : i]
-            center = math.fsum(window) / n
-            sigma = math.sqrt(math.fsum((p - center) ** 2 for p in window) / n)
+            center, sigma = _bollinger(window) if bands is None else bands(tuple(window))
             enter, exit_ = close[i] > center + 2 * sigma, close[i] <= center
         elif family == "breakout":
             upper, lower = max(high[i - n : i]), min(low[i - n : i])

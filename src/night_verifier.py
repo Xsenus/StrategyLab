@@ -1,5 +1,6 @@
 """Rebuild the nightly publication from frozen inputs in a second interpreter."""
 
+from contextlib import nullcontext
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from dataset import require_id
-from indicators import strategy
+from indicators import replay_windows, strategy
 from portfolio import INITIAL, simulate
 from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, review
 from search import PLAN_SHA, compact
@@ -81,10 +82,12 @@ def calculate(prices, weights, tradable, first, fee):
 
 def causal_targets(bars, family, period):
     full = strategy(bars, family, period)
-    # The signal immediately before Jan 1 is the first target in the diagnostic year.
-    for stop in range(TRAIN_END, len(bars)):
-        if strategy(bars[:stop], family, period)[-1] != full[stop - 1]:
-            raise DataError("AUDIT_SIGNAL_LEAK")
+    # The full run never seeds the prefixes. Each cut still computes its
+    # own positions, starting with the signal immediately before Jan 1.
+    with replay_windows() if "bollinger" in family else nullcontext():
+        for stop in range(TRAIN_END, len(bars)):
+            if strategy(bars[:stop], family, period)[-1] != full[stop - 1]:
+                raise DataError("AUDIT_SIGNAL_LEAK")
     return full
 
 
