@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,8 +51,8 @@ class ProfileOwner(unittest.TestCase):
                     self.assertFalse((self.packages / name).exists())
                 self.assertTrue((sentinel / "keep").is_file())
 
-    def prepare_worker(self, code):
-        src = self.home / "src"
+    def prepare_worker(self, code, *, workspace=None):
+        src = (workspace or self.home) / "src"
         src.mkdir()
         for name in ("model_windows.py", "worker_windows.py"):
             shutil.copyfile(ROOT / "src" / name, src / name)
@@ -72,6 +73,61 @@ print("released")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), b"released")
         self.assertFalse(list(self.home.glob("sl-model-*")))
+
+    def test_owner_releases_working_directory_while_cleanup_is_pending(self):
+        # Keep the lease outside the application tree. A locked file delays
+        # cleanup long enough to observe the owner's cwd after host exit.
+        workspace = self.home / "application"
+        workspace.mkdir()
+        self.prepare_worker("""
+import json, time
+from pathlib import Path
+import model_windows as model
+
+with model._workspace() as (root, name):
+    Path("lease.json").write_text(json.dumps([str(root), name]), encoding="utf-8")
+    Path("ready").touch()
+    time.sleep(40)
+""", workspace=workspace)
+        args = [shutil.which("dotnet"), PROBE / "bin/Release/net10.0/WorkerBudgetProbe.dll",
+                sys.executable, workspace, "4096", "model"]
+        ready = workspace / "ready"
+        retired = self.home / "retired"
+        with subprocess.Popen(args, cwd=workspace, env=self.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
+            try:
+                deadline = time.monotonic() + 25
+                while not ready.exists() and host.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(ready.exists())
+                path, name = json.loads((workspace / "lease.json").read_bytes())
+                lease, package = Path(path), self.packages / name
+                self.assertEqual(lease.parent, self.home)
+                with (lease / "held").open("xb"):
+                    host.kill()
+                    host.wait(timeout=10)
+                    deadline = time.monotonic() + 3
+                    while True:
+                        try:
+                            workspace.rename(retired)
+                            break
+                        except PermissionError as exc:
+                            if exc.winerror not in (5, 32):
+                                raise
+                            if time.monotonic() >= deadline:
+                                break
+                            time.sleep(.025)
+                    self.assertTrue(package.is_dir())
+            finally:
+                if host.poll() is None:
+                    host.kill()
+                host.wait(timeout=10)
+        deadline = time.monotonic() + 15
+        while (lease.exists() or package.exists()) and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertFalse(lease.exists())
+        self.assertFalse(package.exists())
+        self.assertTrue((retired / "ready").is_file(), "owner kept the application directory open")
 
     def test_locked_file_prevents_cleanup_acknowledgement(self):
         # Hold a single synthetic file open through the owner's cleanup retry.
