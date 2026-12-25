@@ -59,6 +59,8 @@ class NightExit(unittest.TestCase):
             root = Path(temp)
             shutil.copyfile(START, root / START.name)
             if os.name == "nt":
+                (root / "checks").mkdir()
+                shutil.copyfile(START.parent / "checks/night_temp.ps1", root / "checks/night_temp.ps1")
                 (root / "dotnet.cmd").write_text(
                     '@echo off\nif not "%2"=="--nightly" exit /b 99\n'
                     'echo nightly-probe\nexit /b %PROBE_EXIT%\n', encoding="ascii")
