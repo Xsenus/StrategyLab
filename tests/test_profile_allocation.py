@@ -41,6 +41,7 @@ static class Probe
     }
 }
 """, encoding="utf-8")
+        shutil.copyfile(ROOT / "apps/StrategyLab.Web/WorkerProcess.cs", build / "WorkerProcess.cs")
         source = (ROOT / "apps/StrategyLab.Web/ModelProfiles.cs").read_text(encoding="utf-8")
         # Only this disposable build has fault points or writes the name of
         # a successfully created profile to the test's private stderr pipe.

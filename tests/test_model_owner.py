@@ -177,6 +177,33 @@ class ProfileOwner(unittest.TestCase):
         (src / "agents_lab.py").touch()
         (src / "search.py").write_text(code, encoding="ascii")
 
+    def test_worker_and_owner_agree_when_temporary_directories_differ(self):
+        self.prepare_worker("""
+from pathlib import Path
+import os, tempfile, model_windows as model
+root = Path(tempfile.gettempdir())
+assert all(Path(os.environ[k]) == root for k in ("TMP", "TEMP", "TMPDIR"))
+assert model.propose([], [], 7, 3) == [7, 3]
+print(root.name)
+""")
+        (self.home / "src/agents_lab.py").write_text(
+            "def propose(options, training, seed, budget):\n    return [seed, budget]\n", encoding="utf-8")
+        tmp, temp, tmpdir = (self.home / x for x in ("tmp", "temp", "tmpdir"))
+        for folder in (tmp, temp, tmpdir):
+            folder.mkdir()
+        args = [shutil.which("dotnet"), PROBE / "bin/Release/net10.0/WorkerBudgetProbe.dll",
+                sys.executable, self.home, "4096", "model"]
+        for use_tmp, expected in ((True, b"tmp"), (False, b"temp")):
+            env = dict(self.env, TMP=str(tmp), TEMP=str(temp), TMPDIR=str(tmpdir))
+            if not use_tmp:
+                del env["TMP"]
+            with self.subTest(use_tmp=use_tmp):
+                result = subprocess.run(args, cwd=self.home, env=env, input=b"", capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+                for folder in (tmp, temp, tmpdir):
+                    self.assertEqual(list(folder.iterdir()), [])
+
     def test_owner_launch_from_apphost_with_portable_runtime(self):
         self.prepare_worker("""
 import model_windows as model

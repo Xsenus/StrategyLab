@@ -187,14 +187,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
     {
         string id = Guid.NewGuid().ToString("N");
         string profile = $"StrategyLab.{id}";
-        // Use the same explicit location for the marker and workspace.
-        // On this Windows runtime GetTempPath can stall or select a different
-        // directory for long paths. Never fall back to the owner's cwd.
-        string? temp = Environment.GetEnvironmentVariable("TMP");
-        if (string.IsNullOrEmpty(temp)) temp = Environment.GetEnvironmentVariable("TEMP");
-        if (string.IsNullOrWhiteSpace(temp) || !Path.IsPathFullyQualified(temp) || temp[1] != ':')
-            return false;
-        temp = Path.GetFullPath(temp);
+        string temp = WorkerProcess.WindowsTempDirectory(launchingWorker: false);
         string path = Path.Combine(temp, $"sl-owner-{id}.lease");
         var folder = new DirectoryInfo(Path.Combine(temp, "sl-model-" + Path.GetRandomFileName()));
         bool released;
