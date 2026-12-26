@@ -24,6 +24,13 @@ internal static class RegistryAccess
         cmd.Parameters.AddWithValue(peer + "_app");
         cmd.Parameters.AddWithValue(requireWrites);
         cmd.Parameters.AddWithValue(requireTemp);
-        return await cmd.ExecuteScalarAsync() as string ?? "REGISTRY_ISOLATION";
+        var access = await cmd.ExecuteScalarAsync() as string ?? "REGISTRY_ISOLATION";
+        // Keep read-only export available for recovery. A drill must check the
+        // source schema before LIKE copies its constraints to temporary tables.
+        if (access != Success || (!requireWrites && !requireTemp)) return access;
+        using var schema = new StreamReader(typeof(RegistryAccess).Assembly
+            .GetManifestResourceStream("registry-schema.sql") ?? throw new InvalidDataException());
+        await using var verify = new NpgsqlCommand(schema.ReadToEnd(), db, transaction);
+        return await verify.ExecuteScalarAsync() as string ?? "REGISTRY_TABLES";
     }
 }
