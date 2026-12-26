@@ -203,7 +203,7 @@ def _account(row, detail, begin, days, bars, delta, windows, legacy):
         require(type(row["wins"]) is int and row["wins"] == sum(x > 0 for x in edges))
 
 
-def validation_targets(prices, family, period, windows):
+def validation_targets(prices, family, period, windows, signal_fn):
     # Each pass sees two preceding years and the new half-year. No learned
     # state or parameter choice is carried from a later fold into an earlier one.
     result = [0] * len(prices)
@@ -211,8 +211,8 @@ def validation_targets(prices, family, period, windows):
         a, b, c = [(t - START).days for t in (train, begin, end)]
         if len(prices) < c:
             raise DataError("INSUFFICIENT")
-        part = signals(prices[a:c], family, period)
-        if part[: b - a] != signals(prices[a:b], family, period):
+        part = signal_fn(prices[a:c], family, period)
+        if part[: b - a] != signal_fn(prices[a:b], family, period):
             raise DataError("LOOKAHEAD")
         start = b - 2 if begin == STOP else b
         result[start:c] = part[start - a :]
@@ -240,7 +240,7 @@ def verify_scenarios(choice, row, detail, bars, days, windows, benchmarks, *, co
     prices = list(map(float, closes))
     tradable = [bar["tradable"] == "true" for bar in bars]
     first = len(bars) - days
-    weights = (validation_targets(closes, family, period, windows) if windows
+    weights = (validation_targets(closes, family, period, windows, signals) if windows
                else strategy(bars, family, period))
     if symbol not in benchmarks:
         benchmarks[symbol] = {

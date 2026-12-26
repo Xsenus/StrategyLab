@@ -144,7 +144,7 @@ def folds():
 def decisions(prices, family, period, validation):
     if not validation:
         return signals(prices, family, period)
-    return validation_targets(prices, family, period, folds())
+    return validation_targets(prices, family, period, folds(), signals)
 
 
 def maxima(delta, length, samples, seed):
