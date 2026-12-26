@@ -1,4 +1,5 @@
 """A simulated morning must not modify a portable kit or claim a real night."""
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,20 @@ class MorningRehearsal(unittest.TestCase):
                 self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
             drill.exercise(self.kit, self.pin, self.html)
         self.assertEqual(list(self.html.parent.iterdir()), [self.kit.parent])
+
+    def test_current_directory_protects_the_entire_portable_kit(self):
+        import recovery_drill
+
+        with chdir(self.kit), patch.object(drill.demo_rehearsal, "verify", side_effect=AssertionError) as verify:
+            for source in (Path("."), self.kit):
+                for exercise, name, code in (
+                    (drill.exercise, "night.html", "MORNING_DESTINATION"),
+                    (recovery_drill.exercise, "restore", "DRILL_DESTINATION"),
+                ):
+                    with self.subTest(source=source, file=name), self.assertRaisesRegex(DataError, code):
+                        exercise(source, self.pin, self.kit.parent / name)
+            verify.assert_not_called()
+        self.assertEqual(list(self.kit.parent.iterdir()), [self.kit])
 
     def test_embedded_protocol_matches_replayed_job_and_is_marked_as_simulated(self):
         series = candles()

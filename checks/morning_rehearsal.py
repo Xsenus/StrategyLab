@@ -55,7 +55,7 @@ def calculate(work, version):
 
 
 def exercise(rehearsal, pin, html):
-    protected = rehearsal.parent if rehearsal.name.lower() == "data-kit" else rehearsal
+    protected = demo_rehearsal.protected_tree(rehearsal)
     require(not queued_model(), "MORNING_ISOLATION")
     require(".." not in html.parts and html.suffix.lower() == ".html" and not os.path.lexists(html)
             and not html.drive.startswith("\\\\") and not html.resolve().is_relative_to(protected.resolve()),

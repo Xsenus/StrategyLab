@@ -72,7 +72,7 @@ def queue_cycle(work):
 def exercise(rehearsal, pin, destination, *, exercise_queue=False):
     # In the portable kit the sibling control ledgers and loose reports
     # are also inventoried. A restore must not add a new member there.
-    protected = rehearsal.parent if rehearsal.name.lower() == "data-kit" else rehearsal
+    protected = demo_rehearsal.protected_tree(rehearsal)
     require(".." not in destination.parts and not os.path.lexists(destination)
             and not destination.drive.startswith("\\\\")
             and not destination.resolve().is_relative_to(protected.resolve()), "DRILL_DESTINATION")

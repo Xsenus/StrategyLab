@@ -30,6 +30,12 @@ from vision import DAY, SCORE, START, STOP, SYMBOLS, VALIDATION_END, DataError, 
 MANIFEST = "rehearsal.json"
 
 
+def protected_tree(rehearsal):
+    """Keep sibling reports and controls intact even when run from inside data-kit."""
+    root = rehearsal.absolute()
+    return root.parent if root.name.lower() == "data-kit" else root
+
+
 def inventory(root, expected=None):
     """Hash regular files only. Never use paths supplied by a manifest."""
     files = {}
