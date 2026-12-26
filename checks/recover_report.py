@@ -80,7 +80,10 @@ def check_path(root, relative, *, directory):
             raise MemberError("BACKUP_INVALID_OR_INACCESSIBLE", part) from exc
         want_dir = directory or part != relative
         expected = stat.S_ISDIR if want_dir else stat.S_ISREG
-        if not expected(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        # A hard link outside the export is invisible to the directory inventory.
+        if (not expected(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or (not want_dir and info.st_nlink != 1)):
             raise MemberError("BACKUP_PATH", part)
 
 
