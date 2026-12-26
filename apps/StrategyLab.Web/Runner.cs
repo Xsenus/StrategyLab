@@ -97,13 +97,15 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         var token = timeout.Token;
         try
         {
-            var spec = JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web) ?? throw new InvalidDataException();
+            var stored = JsonSerializer.Deserialize<JsonElement>(job.Spec, Study.Format);
+            var spec = Study.StoredSpec(stored) ?? throw new InvalidDataException();
             var previous = Array.Empty<string>();
             if (spec.Mode == "research")
             {
                 if (spec.Day == null || Nightly.ForDay(spec.Day) != new Request(job.Id, spec)) throw new InvalidDataException();
                 previous = await db.Previous(storage, spec.Day, token);
             }
+            else if (!spec.Valid()) throw new InvalidDataException();
             var acquired = await AcquireInputs(job, spec.Mode, token);
             using var inputs = acquired.Files;
             if (!acquired.Owned) return;
@@ -117,12 +119,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             await using var profiles = ModelProfiles.Prepare(start, grid: spec.Mode != "research");
             await using var research = spec.Mode == "research" ? ModelProfiles.PrepareResearch(start) : null;
             using var budget = WorkerBudget.Prepare(start);
-            var request = JsonSerializer.Serialize(new
-            {
-                spec = JsonSerializer.Deserialize<JsonElement>(job.Spec),
-                previous,
-                dataset = job.Dataset
-            });
+            var request = JsonSerializer.Serialize(new { spec, previous, dataset = job.Dataset }, Study.Format);
             if (!await WorkerPipe.CheckLease(ct => db.Pulse(job, 1, ct), token)) return;
             token.ThrowIfCancellationRequested();
             using var worker = Process.Start(start) ?? throw new IOException();
@@ -170,16 +167,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, "AUDIT_FAILED", stop);
                     return;
                 }
-                using var doc = JsonDocument.Parse(storage.Summary(digest));
-                var m = doc.RootElement;
-                if (m.GetProperty("dataset").GetString() != job.Dataset ||
-                    m.GetProperty("spec").Deserialize<Spec>(JsonSerializerOptions.Web) !=
-                    JsonSerializer.Deserialize<Spec>(job.Spec, JsonSerializerOptions.Web))
-                    throw new InvalidDataException();
-                var rows = m.GetProperty("rows");
+                var report = new ReportFiles(storage, digest, job.Dataset, spec);
+                var rows = report.Rows;
                 if (spec.Mode == "research")
                 {
-                    var study = m.GetProperty("research");
+                    var study = report.Summary.GetProperty("research");
                     var enabled = study.GetProperty("model").GetBoolean();
                     if (profiles != null && !await profiles.ConfirmAsync(enabled, token))
                     {
@@ -192,14 +184,10 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                         picks.Any(r => previous.Contains(r.GetProperty("id").GetString())))
                         throw new InvalidDataException();
                 }
-                foreach (var row in rows.EnumerateArray())
-                {
-                    token.ThrowIfCancellationRequested();
-                    storage.Artifact(digest, row.GetProperty("id").GetString()!, row.GetProperty("hash").GetString()!);
-                }
+                report.CheckVariants(token);
                 token.ThrowIfCancellationRequested();
-                if (m.TryGetProperty("bootstrap", out var hash)) storage.Artifact(digest, "bootstrap", hash.GetString()!);
-                await db.Complete(job, m.GetProperty("fingerprint").GetString()!, digest, rows.GetArrayLength(), token);
+                report.ReadBootstrap();
+                await db.Complete(job, report.Fingerprint, digest, rows.GetArrayLength(), token);
             }
             finally
             {

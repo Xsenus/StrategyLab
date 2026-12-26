@@ -54,7 +54,7 @@ static partial class StudyApi
         if (run == null) return Error(404, "RUN_NOT_FOUND");
         if (run.State != "completed" || run.Digest == null) return Error(409, "NOT_PUBLISHED");
         if (run.Id != input.RunId || run.Dataset != study.Dataset || run.Variants != study.Budget ||
-            run.Spec.Deserialize<Spec>(Study.Format) != study.Passport) return Error(409, "RUN_CONFLICT");
+            Study.StoredSpec(run.Spec) != study.Passport) return Error(409, "RUN_CONFLICT");
 
         var packetPath = Path.Combine(storage.Root, "reports", "review", ProtocolSha256, "packet.json");
         if (request != null && !File.Exists(packetPath)) return Error(409, "REVIEW_REQUIRED");
