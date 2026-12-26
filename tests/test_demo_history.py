@@ -175,8 +175,8 @@ class DemoHistory(unittest.TestCase):
     def test_bad_checksum_cannot_reach_import_or_publication(self):
         original = demo.archive
 
-        def corrupt(symbol, first, validation):
-            replies = original(symbol, first, validation)
+        def corrupt(symbol, first, validation, *, review_case):
+            replies = original(symbol, first, validation, review_case=review_case)
             replies[vision.endpoint(symbol, first, validation)] += b"altered"
             return replies
 
@@ -189,7 +189,8 @@ class DemoHistory(unittest.TestCase):
         self.assertFalse(list(self.base.glob(".pending-demo-*")))
 
     def test_both_markers_precede_generation_and_failure_publishes_nothing(self):
-        def fail(root, validation):
+        def fail(root, validation, *, review_case):
+            self.assertFalse(review_case)
             stage = root.parent if validation else root
             for folder in (stage, stage / "validation"):
                 self.assertEqual((folder / demo.DEMO).read_bytes(), demo.LABEL)
