@@ -120,6 +120,9 @@ class RegistryRollback(unittest.TestCase):
         read = "reader.ReadAsync(cancellation)"
         assert sql.count(read) == 1
         registry.write_text(sql.replace(read, "Probe.ReadHistory(reader, cancellation)"), encoding="utf-8")
+        observer = "_ = ObserveLateRead(reading);"
+        assert runner.count(observer) == 1
+        runner = runner.replace(observer, "Probe.LateReport = ObserveLateRead(reading);")
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
@@ -135,6 +138,9 @@ class RegistryRollback(unittest.TestCase):
         runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
         (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
         contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
+        artifact = 'return Checked(Path.Combine(Root, "search", digest, name + ".json"), expected);'
+        assert contracts.count(artifact) == 1
+        contracts = contracts.replace(artifact, "Probe.ReportRead(name); " + artifact)
         contracts = contracts.replace("ready = true;", "await Probe.Snapshot(cancellation); ready = true;")
         contracts = contracts.replace("foreach (var file in inputs) file.Dispose();",
                                       "foreach (var file in inputs) file.Dispose(); Probe.Closed.TrySetResult();")
@@ -179,7 +185,7 @@ class RegistryRollback(unittest.TestCase):
                              cwd=self.work, capture_output=True, text=True, timeout=25)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
-        if stage not in ("lease", "exit"):
+        if stage not in ("lease", "exit", "report"):
             self.assertEqual(started.exists(), stage == "collision" or cause in ("response", "count-conflict")
                              or not expected.startswith("failed "))
 
@@ -237,6 +243,21 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("lost", "late"):
             with self.subTest(cause=cause):
                 self.check_attempt("lease", cause, "running False False")
+
+    def test_report_reads_keep_the_lease_until_publication(self):
+        for phase in ("summary", "variant", "bootstrap"):
+            with self.subTest(phase=phase):
+                self.check_attempt("report", "renew-" + phase, "completed 1", "validation")
+
+    def test_lost_report_lease_discards_late_reads_and_errors(self):
+        for cause in ("lost-summary", "lost-variant", "lost-bootstrap", "error-variant", "handoff"):
+            with self.subTest(cause=cause):
+                self.check_attempt("report", cause, "running 0", "validation")
+
+    def test_cancel_during_report_read_distinguishes_deadline_from_shutdown(self):
+        self.check_attempt("report", "cancel-variant", "cancelled 0", "validation")
+        self.check_attempt("report", "deadline", "failed 0", "validation")
+        self.check_attempt("report", "stop", "running 0", "validation")
 
     def test_history_lease_loss_cancels_the_query_and_releases_late_results(self):
         for cause in ("history-lost", "history-late", "history-read", "history-snapshot"):
