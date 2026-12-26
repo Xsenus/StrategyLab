@@ -33,6 +33,7 @@ class RegistryPermissions(unittest.TestCase):
                        [(1, LOGIN), (2, OTHER), (3, "extra")])
         self.login, self.version, self.server = LOGIN, "170012", "127.0.0.1"
         self.resolved = {"search_job": JOB, "search_result": RESULT}
+        self.row_security = {JOB: False, RESULT: False}
         self.switch = set()
         self.grants = {
             (1, DB): {"CONNECT", "TEMP"}, (1, "public"): {"USAGE"},
@@ -47,6 +48,7 @@ class RegistryPermissions(unittest.TestCase):
         db.create_function("inet_server_port", 0, lambda: 5433)
         db.create_function("current_setting", 1, lambda _: self.version)
         db.create_function("to_regclass", 1, lambda t: self.resolved.get(t, t))
+        db.create_function("row_security_active", 1, self.row_security.get)
         db.create_function("pg_has_role", -1, lambda *args: args in self.switch)
         for obj in ("database", "table", "schema"):
             db.create_function("has_" + obj + "_privilege", -1, self.has)
@@ -71,6 +73,16 @@ class RegistryPermissions(unittest.TestCase):
         self.assertEqual(self.verdict(temp=False), "REGISTRY_OK")
         self.grants[1, JOB] = self.grants[1, RESULT] = {"SELECT"}
         self.assertEqual(self.verdict(writes=False, temp=False), "REGISTRY_OK")
+
+    def test_select_grants_cannot_certify_complete_visibility_under_row_policies(self):
+        for table in (JOB, RESULT):
+            for active in (True, None):
+                self.row_security[table] = active
+                for writes, temp in ((True, False), (False, True), (False, False)):
+                    with self.subTest(table=table, active=active, writes=writes, temp=temp):
+                        self.assertEqual(self.verdict(writes, temp), "REGISTRY_ROW_VISIBILITY")
+            self.row_security[table] = False
+        self.assertEqual(self.verdict(), "REGISTRY_OK")
 
     def test_individual_grants_are_required(self):
         for table, code in ((JOB, "REGISTRY_JOB_ACCESS"), (RESULT, "REGISTRY_RESULT_ACCESS")):

@@ -72,6 +72,9 @@ static class RegistryCopy
 
             if (!drill)
             {
+                // Like pg_dump, fail if a policy would filter the snapshot, even
+                // if enabled after the preflight. This grants no bypass privilege.
+                await Execute("SET LOCAL row_security = off");
                 await using var export = new NpgsqlCommand(Snapshot(false) + "::text", db, tx);
                 var result = (string?)await export.ExecuteScalarAsync() ?? throw new InvalidDataException();
                 await tx.RollbackAsync();
