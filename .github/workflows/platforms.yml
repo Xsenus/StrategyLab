@@ -100,6 +100,15 @@ jobs:
           $copy = Join-Path $base 'Перенос'
           $record = ./checks/demo_acceptance.ps1 -Python $python -Destination $out | ConvertFrom-Json
           if ($record.status -ne 'DEMO_ACCEPTANCE_VERIFIED') { throw 'Rehearsal failed' }
+          $receipt = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $out 'rehearsal.json') | ConvertFrom-Json
+          $dev = $receipt.development
+          $data = Join-Path $out 'data-kit/data'
+          $replay = & $python -I -B checks/m1_review.py --root $data --dataset $dev.dataset --report $dev.report --comparison $dev.comparison --rerun-lean
+          if ($LASTEXITCODE -ne 0) { throw 'LEAN replay failed' }
+          $lean = ($replay | ConvertFrom-Json).lean
+          if ($lean.status -ne 'MATCH' -or $true -cne $lean.engineRerun -or $true -cne $lean.binariesVerified) {
+            throw 'Missing LEAN verification'
+          }
           $pin = $record.controlsSha256
           $packed = & $python -I -B checks/demo_kit.py pack --root $out --sha256 $pin --output $zip
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
