@@ -165,11 +165,24 @@ class RegistryBackup(unittest.TestCase):
                 row = dict(self.summary["rows"][0], **change)
                 self.check_rehashed(dict(self.summary, rows=[row]), "REGISTRY_GRID")
 
+    def test_rehashed_grid_cannot_carry_research_or_proposals(self):
+        for value in (None, dict(previous=[], model=False)):
+            with self.subTest(research=value):
+                self.check_rehashed(dict(self.summary, research=value), "REGISTRY_GRID")
+        for value in (None, dict(id=self.summary["rows"][0]["id"], arm="baseline", day="2020-02-29")):
+            with self.subTest(proposal=value):
+                row = dict(self.summary["rows"][0], proposal=value)
+                self.check_rehashed(dict(self.summary, rows=[row]), "REGISTRY_GRID")
+
     def test_validation_requires_exact_neighbors_in_any_order(self):
         rows = [dict(candidate(s, f, n), core=core, status="REJECTED" if core else "NEIGHBOR")
                 for s, f, n, core in reversed(grid(FIXED))]
         self.assertEqual(len(rows), 36)
         backup.check_rows(FIXED, {}, rows)
+        with self.assertRaisesRegex(vision.DataError, "REGISTRY_GRID"):
+            backup.check_rows(FIXED, {"research": None}, rows)
+        with patch.dict(rows[-1], proposal=None), self.assertRaisesRegex(vision.DataError, "REGISTRY_GRID"):
+            backup.check_rows(FIXED, {}, rows)
         long = next(r for r in rows if r["period"] == 150)
         with self.assertRaisesRegex(vision.DataError, "REGISTRY_GRID"):
             backup.check_rows(FIXED, {}, [r for r in rows if r is not long])

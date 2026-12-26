@@ -6,25 +6,27 @@ sealed class QueueGate(string database)
 {
     readonly string path = Path.GetFullPath($"{database}.queue.local.lock");
 
-    public async Task<FileStream> Enter()
+    public async Task<FileStream> Enter(CancellationToken cancellation = default)
     {
         var elapsed = Stopwatch.StartNew();
         while (true)
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
             catch (IOException) when (elapsed.Elapsed < TimeSpan.FromSeconds(30))
             {
-                await Task.Delay(50);
+                await Task.Delay(50, cancellation);
             }
         }
     }
 
-    public async Task<bool> IsStopped()
+    public async Task<bool> IsStopped(CancellationToken cancellation = default)
     {
-        using var file = await Enter();
+        using var file = await Enter(cancellation);
+        cancellation.ThrowIfCancellationRequested();
         return file.Length != 0;
     }
 

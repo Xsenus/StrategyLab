@@ -141,6 +141,8 @@ def check_rows(spec, summary, rows):
     # The result count and all file digests can agree even if a row is missing.
     # Use the registered grid, including its long validation neighbors.
     night = spec["mode"] == "research"
+    if not night:
+        require("research" not in summary and all("proposal" not in row for row in rows), "REGISTRY_GRID")
     expected = None if night else set(grid(spec))
     for row in rows:
         symbol, family, period, core = (row.get(k) for k in ("symbol", "family", "period", "core"))

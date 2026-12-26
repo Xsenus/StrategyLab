@@ -96,6 +96,11 @@ class RegistryRollback(unittest.TestCase):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
         # file sharing, cancellation tokens and SQL calls in the path under test.
+        gate = cls.work / "QueueGate.cs"
+        source = gate.read_text(encoding="utf-8")
+        retry = "await Task.Delay("
+        assert source.count(retry) == 1
+        gate.write_text(source.replace(retry, "Probe.GateBlocked.TrySetResult(); " + retry), encoding="utf-8")
         runner = (WEB / "Runner.cs").read_text(encoding="utf-8")
         runner = runner.replace("CancellationTokenSource.CreateLinkedTokenSource(stop)",
                                 "CaptureDeadline.CreateLinkedTokenSource(stop)")
@@ -105,6 +110,25 @@ class RegistryRollback(unittest.TestCase):
         acquire = "var acquired = await AcquireInputs("
         assert runner.count(acquire) == 1
         runner = runner.replace(acquire, "Probe.InputsRequested = true; " + acquire)
+        opening = "return await Inputs("
+        assert runner.count(opening) == 1
+        runner = runner.replace(opening, "Probe.OpenedSnapshot = true; " + opening)
+        cleanup = "_ = ReleaseLateInputs(opening);"
+        assert runner.count(cleanup) == 1
+        runner = runner.replace(cleanup, "Probe.Cleanup = ReleaseLateInputs(opening);")
+        registry = cls.work / "Registry.cs"
+        sql = registry.read_text(encoding="utf-8")
+        read = "reader.ReadAsync(cancellation)"
+        assert sql.count(read) == 1
+        registry.write_text(sql.replace(read, "Probe.ReadHistory(reader, cancellation)"), encoding="utf-8")
+        observer = "_ = ObserveLateRead(reading);"
+        assert runner.count(observer) == 1
+        runner = runner.replace(observer, "Probe.LateReport = ObserveLateRead(reading);")
+        # Mark the return to the caller, independent of the final lease check.
+        # Entering the last file read is too early: periodic renewals still run.
+        verified = "}, Pulse, token);"
+        assert runner.count(verified) == 1
+        runner = runner.replace(verified, verified + " Probe.ReportVerified = verified != null;")
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
@@ -120,6 +144,9 @@ class RegistryRollback(unittest.TestCase):
         runner = runner.replace("worker.WaitForExitAsync(grace.Token)", "Probe.Exit(worker, grace.Token)")
         (cls.work / "Runner.cs").write_text(runner, encoding="utf-8")
         contracts = (cls.work / "Contracts.cs").read_text(encoding="utf-8")
+        artifact = 'return Checked(Path.Combine(Root, "search", digest, name + ".json"), expected);'
+        assert contracts.count(artifact) == 1
+        contracts = contracts.replace(artifact, "Probe.ReportRead(name); " + artifact)
         contracts = contracts.replace("ready = true;", "await Probe.Snapshot(cancellation); ready = true;")
         contracts = contracts.replace("foreach (var file in inputs) file.Dispose();",
                                       "foreach (var file in inputs) file.Dispose(); Probe.Closed.TrySetResult();")
@@ -179,7 +206,7 @@ class RegistryRollback(unittest.TestCase):
                              cwd=self.work, capture_output=True, text=True, timeout=25, env=env)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.strip(), expected)
-        if stage not in ("lease", "exit"):
+        if stage not in ("lease", "exit", "report"):
             self.assertEqual(started.exists(), stage == "collision" or cause in ("response", "count-conflict")
                              or not expected.startswith("failed "))
 
@@ -237,6 +264,27 @@ class RegistryRollback(unittest.TestCase):
         for cause in ("lost", "late"):
             with self.subTest(cause=cause):
                 self.check_attempt("lease", cause, "running False False")
+
+    def test_report_reads_keep_the_lease_until_publication(self):
+        for phase in ("summary", "variant", "bootstrap"):
+            with self.subTest(phase=phase):
+                self.check_attempt("report", "renew-" + phase, "completed 1", "validation")
+
+    def test_lost_report_lease_discards_late_reads_and_errors(self):
+        for cause in ("lost-summary", "lost-variant", "lost-bootstrap", "error-variant", "handoff"):
+            with self.subTest(cause=cause):
+                self.check_attempt("report", cause, "running 0", "validation")
+
+    def test_cancel_during_report_read_distinguishes_deadline_from_shutdown(self):
+        self.check_attempt("report", "cancel-variant", "cancelled 0", "validation")
+        self.check_attempt("report", "deadline", "failed 0", "validation")
+        self.check_attempt("report", "stop", "running 0", "validation")
+
+    def test_history_lease_loss_cancels_the_query_and_releases_late_results(self):
+        for cause in ("history-lost", "history-late", "history-read", "history-snapshot"):
+            with self.subTest(cause=cause):
+                state = "cancelled" if cause == "history-lost" else "running"
+                self.check_attempt("lease", cause, state + " False False")
 
     def test_lease_checked_before_launch_and_before_send(self):
         self.check_attempt("lease", "start", "running False False")
@@ -387,6 +435,34 @@ class RegistryRollback(unittest.TestCase):
 
     def test_conflicting_registered_variant_count_rolls_back(self):
         self.check_attempt("snapshot", "count-conflict", "failed ARTIFACT 1 0")
+
+    def test_late_checkout_releases_once_without_dispatching_a_write(self):
+        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                              "checkout", "none", self.dev, "explore"],
+                             cwd=self.work, capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            f"{phase} {timing} released" for phase in ("pulse", "fail")
+            for timing in ("pending", "race", "dispatched")
+        ])
+
+    def test_service_shutdown_while_waiting_for_gate_never_opens_connection(self):
+        run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                              "service-stop", "gate", self.dev, "explore"],
+                             cwd=self.work, capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), "opens=0 commands=0 dispatch=0")
+
+    def test_service_shutdown_during_claim_settles_without_dispatch(self):
+        for phase in ("pending", "recover", "claim", "claim-ready", "claim-commit"):
+            with self.subTest(phase=phase):
+                run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,
+                                      "service-stop", phase, self.dev, "explore"],
+                                     cwd=self.work, capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                commits = int(phase == "claim-commit")
+                rollbacks = int(phase not in ("pending", "claim-commit"))
+                self.assertEqual(run.stdout.strip(), f"commits={commits} rollbacks={rollbacks} dispatch=0")
 
     def test_normal_publication(self):
         self.check_attempt("update", "none", "commit completed - 1")
