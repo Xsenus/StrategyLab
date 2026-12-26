@@ -433,6 +433,10 @@ def check_night_link(root, note, key):
     expected = {name: job[name] for name in fields}
     expected["spec"] = dict(NIGHT, day=note["day"])
     actual = dict(record["job"])
+    # Early L28 captures omitted these completion fields.
+    for field in ("progress", "error"):
+        if field in actual:
+            expected[field] = job[field]
     for field in ("created", "updated"):
         require(timestamp(actual.pop(field), "MORNING_NIGHT_JOB") == timestamp(job[field]),
                 "MORNING_NIGHT_JOB")

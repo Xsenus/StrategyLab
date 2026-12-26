@@ -9,9 +9,14 @@ SELECT CASE
         AND host(inet_server_addr()) = '127.0.0.1' AND inet_server_port() = 5433
         AND CAST(current_setting('server_version_num') AS integer) BETWEEN 170000 AND 179999)
         IS NOT TRUE THEN 'REGISTRY_IDENTITY'
+    -- PostgreSQL can grant INHERIT without SET. Check effective privileges
+    -- both at login and after any permitted change of role.
     WHEN actor.rolsuper OR actor.rolcreatedb OR actor.rolcreaterole OR actor.rolreplication
-        OR actor.rolbypassrls OR actor.rolname IN ('pg_read_server_files', 'pg_write_server_files',
-            'pg_execute_server_program') THEN 'REGISTRY_ROLE'
+        OR actor.rolbypassrls
+        OR pg_has_role(actor.oid, 'pg_read_server_files', 'USAGE') IS NOT FALSE
+        OR pg_has_role(actor.oid, 'pg_write_server_files', 'USAGE') IS NOT FALSE
+        OR pg_has_role(actor.oid, 'pg_execute_server_program', 'USAGE') IS NOT FALSE
+        THEN 'REGISTRY_ROLE'
     WHEN (has_database_privilege(current_database(), 'CONNECT')
         AND NOT has_database_privilege(actor.oid, peer.oid, 'CONNECT')
         AND NOT has_database_privilege(other_login.oid, current_database(), 'CONNECT')

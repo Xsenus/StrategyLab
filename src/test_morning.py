@@ -223,9 +223,11 @@ class MorningTests(unittest.TestCase):
 
         self.assertIn("matchingNightJob", verify(created="2026-12-22T02:00:00+07:00"))
         self.assertIn("matchingNightJob", verify(updated="2026-12-22T02:02:00.0000000+07:00"))
+        self.assertIn("matchingNightJob", verify(progress=100, error=None))
         with self.assertRaisesRegex(DataError, "MORNING_NIGHT_SCOPE"):
             verify(scope="observation")
         for change in (dict(attempts=True), dict(attempts=2), dict(variants=6.0), dict(id="other"),
+                       dict(progress=1), dict(progress=100.0), dict(error="INTERRUPTED"),
                        dict(dataset="b" * 64), dict(digest="0" * 64), dict(state="cancelled"),
                        dict(spec=dict(job["spec"], step=True)), dict(updated=job["created"]),
                        dict(created="2026-12-21T19:00:00.0000001Z"),

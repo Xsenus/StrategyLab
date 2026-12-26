@@ -14,6 +14,7 @@ from night_audit import AuditError, parse, require, timestamp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataset import DEMO_MARKER, PROFILE, publish, require_id, verified  # noqa: E402
+from idea_evidence import check_report_scope, release_demo  # noqa: E402
 from vision import DataError, SYMBOLS, encode, sha  # noqa: E402
 
 CASES = {"normal", "offline", "restart"}
@@ -63,17 +64,21 @@ def manifest_source(root, version):
     usage = release.get("usage", "")
     require(isinstance(usage, str) and all(isinstance(p, dict) and type(p.get("demo", False)) is bool
                                           for p in parts), "INVALID_MANIFEST")
-    if any(p.get("demo") for p in parts) or "(DEMO)" in usage.upper() or usage.lstrip().upper().startswith("DEMO"):
+    try:
+        demo = release_demo(release, "SCOPE_MISMATCH")
+    except DataError:
+        # Structure was checked above. Conflicting DEMO labels still block
+        # observation and must also be visible in the readiness diagnostic.
         return "DEMO"
-    return "MANIFEST_CHECKED"
+    return "DEMO" if demo else "MANIFEST_CHECKED"
 
 
 def observation_source(root, summary):
     # These labels travel with the report even if its version tree was omitted.
-    for item in [summary, *(row["proposal"] for row in summary["rows"])]:
-        label = item.get("source", "")
-        require(isinstance(label, str) and not label.lstrip().upper().startswith("DEMO")
-                and item.get("demo", False) is False, "SCOPE_MISMATCH")
+    try:
+        check_report_scope(summary, False, "SCOPE_MISMATCH")
+    except DataError as exc:
+        raise AuditError("SCOPE_MISMATCH") from exc
     source = manifest_source(root, summary["dataset"])
     require(source != "DEMO", "SCOPE_MISMATCH")
     return source
@@ -134,6 +139,9 @@ def capture(root, scope, task, read=night.get, load=night.receipt):
     job = next(item for item in record.pop("jobs") if item["id"] == report["job"])
     record["job"] = {k: job[k] for k in ("id", "spec", "dataset", "state", "attempts", "variants",
                                          "created", "updated", "digest")}
+    for field in ("progress", "error"):
+        if field in job:
+            record["job"][field] = job[field]
     # Bind the archive to the same files as the GET result before publishing.
     local, _, _, source = review_one(root, record)
     require(local == report, "LOCAL_MISMATCH")

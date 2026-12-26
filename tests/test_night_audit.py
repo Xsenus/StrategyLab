@@ -264,6 +264,16 @@ class AuditTests(unittest.TestCase):
         self.task["events"][-1]["time"] = "2026-12-22T19:01:10Z"
         self.check("MATCH")
 
+    def test_completion_must_agree_with_progress_and_error_when_reported(self):
+        self.check("MATCH")  # Legacy evidence omitted both fields.
+        self.job.update(progress=100, error=None)
+        self.check("MATCH")
+        for field, bad in (("progress", 1), ("progress", None), ("progress", 100.0),
+                           ("progress", "100"), ("error", "INTERRUPTED"), ("error", ""),
+                           ("error", False), ("error", "private")):
+            with self.subTest(field=field, bad=bad), patch.dict(self.job, {field: bad}):
+                self.check("JOB_INCOMPLETE")
+
     def test_renewed_lease_requires_a_full_expiry_per_retry(self):
         self.task["events"][-1]["time"] = "2026-12-22T19:02:00Z"
         # PostgreSQL uses microseconds and the recovery predicate is strict.

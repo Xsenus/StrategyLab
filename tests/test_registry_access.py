@@ -110,6 +110,17 @@ class RegistryPermissions(unittest.TestCase):
                     self.columns.clear()
         self.assertEqual(self.verdict(), "REGISTRY_OK")
 
+    def test_server_privileges_inherited_without_permission_to_switch(self):
+        for name in ("pg_read_server_files", "pg_write_server_files", "pg_execute_server_program"):
+            for role in (1, 3):
+                with self.subTest(actor=role, inherited=name):
+                    self.switch = {(role, name, "USAGE")}
+                    if role != 1:
+                        self.assertEqual(self.verdict(), "REGISTRY_OK")
+                        self.switch.add((role, "SET"))
+                    for writes, temp in ((True, False), (False, True), (False, False)):
+                        self.assertEqual(self.verdict(writes, temp), "REGISTRY_ROLE")
+
     def test_isolation_and_admin_membership(self):
         for role, database in ((1, 10), (2, DB)):
             self.grants[role, database] = {"CONNECT"}
