@@ -147,7 +147,16 @@ class Journal:
                        (self.stream, json.dumps(spec), self.stream))
         self.restore()
 
+    def _revision(self):
+        # data_version covers commits on other connections. total_changes
+        # also catches writes through this connection outside the journal.
+        return self.db.execute("PRAGMA data_version").fetchone()[0], self.db.total_changes
+
     def restore(self):
+        # Sample before the SELECT. A concurrent commit can then only force
+        # an extra replay, never make an earlier snapshot look current.
+        self._checked = None
+        revision = self._revision()
         self.seq, self.head, self.paused, self.rows = 0, self.stream, False, []
         # A single SELECT also pins a consistent head when another process appends.
         records = self.db.execute("""
@@ -174,6 +183,7 @@ class Journal:
             self.seq, self.head = seq, digest
         if expected != self.head:
             raise DataError("PAPER_CHAIN")
+        self._checked = revision
 
     @property
     def cursor(self):
@@ -205,7 +215,7 @@ class Journal:
                     self.db.execute("BEGIN IMMEDIATE")
                     head = self.db.execute("SELECT head FROM paper_stream WHERE stream=?",
                                            (self.stream,)).fetchone()
-                    if head != (self.head,):
+                    if head != (self.head,) or self._checked != self._revision():
                         self.restore()
                     if action != "replay":
                         if self.paused != (action == "pause"):
@@ -223,6 +233,7 @@ class Journal:
                     if head != (self.head,):
                         self.db.execute("UPDATE paper_stream SET head=? WHERE stream=?",
                                         (self.head, self.stream))
+                        self._checked = self._revision()
                     if action != "replay" or self.cursor == limit:
                         return
             except Exception:
