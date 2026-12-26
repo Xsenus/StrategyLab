@@ -226,6 +226,29 @@ class ReadinessTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 is unavailable")
 class WindowsInputsTests(unittest.TestCase):
+    def test_python_probe_requires_windows_cpython_311_and_64_bit_pointers(self):
+        # Exercise the real -c invocation with legacy PowerShell argument handling.
+        # Import the native packages before simulating another interpreter.
+        source = (CHECKS / "night_environment.ps1").read_text(encoding="utf-8")
+        probe = source[source.index("function Get-LabNightPython"):source.index("$facts = @{}")]
+        probe = probe.replace("Join-Path $root '.venv/Scripts/python.exe'", "$interpreter")
+        probe = probe.replace("$reply = & $python", "$test = $stub + $test\n    $reply = & $python")
+        script = "param($interpreter)\n$PSNativeCommandArgumentPassing = 'Legacy'\n" + probe
+        script += "foreach ($stub in $args) { Get-LabNightPython }\n"
+        base = ("import sys,struct,numpy,pandas; sys.platform='win32'; sys.version_info=(3,11); "
+                "sys.implementation.name='cpython'; struct.calcsize=lambda fmt:8; ")
+        cases = ("", "struct.calcsize=lambda fmt:4; ", "sys.platform='linux'; ",
+                 "sys.implementation.name='pypy'; ", "sys.version_info=(3,12); ",
+                 "sys.modules['pandas']=None; ")
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Path(tmp) / "probe.ps1"
+            runner.write_text(script, encoding="ascii")
+            proc = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive",
+                                   "-File", str(runner), sys.executable, *(base + case for case in cases)],
+                                  cwd=tmp, capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+            self.assertEqual(proc.stdout.splitlines(), [b"True"] + [b"False"] * (len(cases) - 1))
+
     def test_denied_queries_are_not_missing_tasks_or_empty_logs(self):
         # Replace OS inputs in a temporary copy. Avoid the host's PATH and real scheduler.
         with tempfile.TemporaryDirectory() as tmp:

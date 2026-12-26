@@ -52,7 +52,11 @@ function Get-LabNightPython {
         if ([IO.Path]::GetFileName($python) -ine 'python.exe' -or
             $python -like '*\Microsoft\WindowsApps\*') { return $false }
     }
-    $test = 'import sys,numpy,pandas;print("OK" if sys.version_info[:2]==(3,11) else "VERSION")'
+    # The AppContainer runtime needs 64-bit Windows CPython. Keep Python
+    # literals single-quoted for Windows PowerShell's legacy native arguments.
+    $test = "import sys,struct,numpy,pandas; print('OK' if sys.platform=='win32' " +
+            "and sys.implementation.name=='cpython' and sys.version_info[:2]==(3,11) " +
+            "and struct.calcsize('P')==8 else 'UNSUPPORTED')"
     $reply = & $python -I -B -c $test 2>$null
     return ($LASTEXITCODE -eq 0 -and $reply -is [string] -and $reply -ceq 'OK')
 }
