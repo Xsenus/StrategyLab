@@ -171,13 +171,13 @@ def summarize_events(days, data, started, checked, digest, previous_digest):
     return totals
 
 
-def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None,
+def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None, registry_root=None,
            previous_registry=None, previous_digest=None, events=None, event_digest=None,
            previous_events=None, previous_event_digest=None):
     morning.require((registry is None) == (registry_digest is None)
                     and (previous_registry is None) == (previous_digest is None)
                     and (registry is not None or all(arg is None for arg in (
-                        previous_registry, events, event_digest, previous_events, previous_event_digest
+                        registry_root, previous_registry, events, event_digest, previous_events, previous_event_digest
                     ))), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
@@ -219,8 +219,14 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
             if "verifiedSnapshot" in report:
                 day["verifiedSnapshot"] = report["verifiedSnapshot"]
     if registry is not None:
+        # A restored L27 copy may omit snapshots or results belonging only
+        # to other jobs. Resolve every registry dependency from one root.
+        storage = (root if registry_root is None else registry_root).resolve()
+        morning.require(storage.is_dir(), "PILOT_REGISTRY_ROOT")
+        morning.require(reports["scope"] == "demo" or not (storage / "SYNTHETIC-DEMO.txt").exists(),
+                        "PILOT_REGISTRY_SCOPE")
         data = ledger_tools().read_events(events, event_digest, previous_events, previous_event_digest)
-        jobs, info = registry_days(root.resolve(), registry, registry_digest, previous_registry,
+        jobs, info = registry_days(storage, registry, registry_digest, previous_registry,
                                    previous_digest, reports, declarations=data)
         for day, report in zip(days, reports["calendar"], strict=True):
             day.update(match_registry(report, jobs.get(day["day"])))
@@ -241,6 +247,7 @@ def main(argv=None):
     cli.add_argument("--sha256", required=True, help="Pinned SHA-256 of the L27 index")
     cli.add_argument("--registry", type=Path, help="Full registry export from the drained queue")
     cli.add_argument("--registry-sha256", help="Independently retained SHA-256 of the full export")
+    cli.add_argument("--registry-root", type=Path, help="Registry snapshots and results (default: --root)")
     cli.add_argument("--previous-registry", type=Path, help="Older trusted export of the same queue")
     cli.add_argument("--previous-sha256", help="Independently retained SHA-256 of the older export")
     cli.add_argument("--events", type=Path, help="L21 operator declarations for this registry")
@@ -250,7 +257,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
     try:
         result = review(args.pilot, args.head, args.root, args.index, args.sha256,
-                        registry=args.registry, registry_digest=args.registry_sha256,
+                        registry=args.registry, registry_digest=args.registry_sha256, registry_root=args.registry_root,
                         previous_registry=args.previous_registry, previous_digest=args.previous_sha256,
                         events=args.events, event_digest=args.events_sha256,
                         previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256)
