@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime
+from functools import cache
 import json
 import math
 import os
@@ -13,7 +14,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
-from indicators import COMBOS  # noqa: E402
+from indicators import COMBOS, FAMILIES  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
 from vision import DAY, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
@@ -113,6 +114,55 @@ def semantic_rule(symbol, family, period):
                 interval="1d", execution="next_close", portfolio="spot_long_or_cash")
 
 
+def identity(row, *, grid_rows=None):
+    symbol, family, period = (row.get(k) for k in ("symbol", "family", "period"))
+    require(symbol in SYMBOLS and family in FAMILIES and type(period) is int, "TRIAL_RULE")
+    if grid_rows is None:
+        require(5 <= period <= 120, "TRIAL_RULE")
+    else:
+        # The registered validation grid also has 125- and 150-day neighbors.
+        key = symbol, family, period, row["core"]
+        require(type(row["core"]) is bool and key in grid_rows, "TRIAL_GRID")
+    canonical = candidate(symbol, family, period)
+    require(row.get("id") == canonical["id"], "TRIAL_ID")
+    rule = semantic_rule(symbol, family, period)
+    return dict(**canonical, semanticKey=sha(encode(rule)))
+
+
+@cache
+def research_pool():
+    return frozenset(candidate(s, f, n)["id"] for s in SYMBOLS for f in COMBOS
+                     for n in range(NIGHT["min"], NIGHT["max"] + 1))
+
+
+def night_pool(study, training):
+    pool = research_pool()
+    previous = study.get("previous")
+    require(isinstance(previous, list) and all(isinstance(k, str) and k in pool for k in previous)
+            and len(previous) == len(set(previous)), "TRIAL_PREVIOUS")
+    # Training includes single indicators. Only combined rules count against
+    # the pool, and a previous pick can also occur in this night's training.
+    excluded = set(previous) | {r["id"] for r in training if r["family"] in COMBOS}
+    require(type(study.get("excluded")) is int and study["excluded"] == len(excluded)
+            and type(study.get("available")) is int and study["available"] == len(pool) - len(excluded),
+            "TRIAL_POOL")
+    return pool - excluded
+
+
+def night_selection(study, rows):
+    calibration = study.get("training")
+    require(isinstance(calibration, list) and all(isinstance(row, dict) for row in calibration),
+            "TRIAL_TRAINING")
+    training = [identity(row) for row in calibration]
+    expected = {(s, f) for s in SYMBOLS for f in FAMILIES}
+    require(len(training) == len(expected)
+            and {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
+    available = night_pool(study, training)
+    picks = {row["id"] for row in rows}
+    require(len(picks) == len(rows) and picks <= available, "TRIAL_NIGHT")
+    return training
+
+
 def recorded_catalog(study, dataset):
     # Pre-L29 reports have no catalog or passports. Never reconstruct old
     # source digests from the code installed on the reviewing machine.
@@ -204,6 +254,7 @@ def check_rows(spec, summary, rows):
                 "REGISTRY_CRITIC")
         check_groups(spec, summary.get("research"), rows, summary.get("days"))
         study = summary["research"]
+        night_selection(study, rows)
         catalog_id = recorded_catalog(study, summary["dataset"])
         for row in rows:
             check_passport(row["proposal"], row, study, catalog_id)
@@ -241,7 +292,7 @@ def check_metrics(row, detail, *, night):
             and fills == row["fills"] == metrics["fills"] and fills // 2 == row["cycles"], code)
 
 
-def report(root, result):
+def verified_summary(root, result):
     digest = require_id(result["digest"])
     folder = root / "search" / digest
     summary = json.loads(verified(folder / "summary.json", digest), object_pairs_hook=unique_fields)
@@ -262,7 +313,13 @@ def report(root, result):
         check_metrics(row, body, night=spec["mode"] == "research")
     if spec["mode"] == "validation":
         verified(folder / "bootstrap.json", summary["bootstrap"])
-    return summary["dataset"], spec
+    return summary
+
+
+def report(root, result):
+    """Check one standalone report without assuming it is the first night."""
+    summary = verified_summary(root, result)
+    return summary["dataset"], summary["spec"]
 
 
 def unique_fields(pairs):
@@ -271,19 +328,20 @@ def unique_fields(pairs):
     return fields
 
 
-def verify(root, data):
+def verified_snapshot(root, data):
     archive = json.loads(data, object_pairs_hook=unique_fields)
     require(isinstance(archive, dict) and set(archive) == {"schema", "jobs", "results"}
             and type(archive["schema"]) is int and archive["schema"] == 1
             and isinstance(archive["jobs"], list) and isinstance(archive["results"], list)
             and archive["jobs"] and archive["results"], "REGISTRY_SCHEMA")
-    seen, versions, linked, results = set(), set(), set(), {}
+    seen, versions, days = set(), set(), set()
+    results, links = {}, {}
     for result in archive["results"]:
         require(set(result) == RESULT_FIELDS, "REGISTRY_SCHEMA")
         timestamp(result["created_at"])
         key = require_id(result["fingerprint"])
         require(key not in results, "REGISTRY_DUPLICATE")
-        results[key] = report(root, result)
+        results[key] = result
     for job in archive["jobs"]:
         require(set(job) == JOB_FIELDS, "REGISTRY_SCHEMA")
         ident = uuid.UUID(job["id"])
@@ -301,6 +359,9 @@ def verify(root, data):
         if spec["mode"] == "research":
             day = datetime.strptime(spec["day"], "%Y-%m-%d").date().isoformat()
             require(spec == dict(NIGHT, day=day), "REGISTRY_SPEC")
+            # Failed and cancelled nights reserve their day but add no ideas.
+            require(day not in days, "TRIAL_DAY")
+            days.add(day)
         else:
             grid(spec)
         version = require_id(job["dataset"])
@@ -310,13 +371,49 @@ def verify(root, data):
             versions.add((version, validation))
         key = job["fingerprint"]
         if job["state"] == "completed":
-            require(job["attempts"] > 0 and job["progress"] == 100
-                    and results.get(key) == (version, spec), "REGISTRY_LINK")
-            linked.add(key)
+            require(job["attempts"] > 0 and job["progress"] == 100 and key in results,
+                    "REGISTRY_LINK")
+            require(links.setdefault(key, (version, spec)) == (version, spec), "REGISTRY_LINK")
         else:
             require(key is None, "REGISTRY_LINK")
-    require(linked == set(results), "REGISTRY_ORPHAN")
-    return dict(jobs=len(seen), results=len(results), datasets=len(versions), sha256=sha(data))
+    require(links.keys() == results.keys(), "REGISTRY_ORPHAN")
+
+    # An export is ordered by UUID and fingerprint. Replay the exclusions by
+    # research date, across snapshots. Read each distinct report only once.
+    previous = set()
+    for key in sorted(links, key=lambda k: links[k][1].get("day", "")):
+        summary = verified_summary(root, results[key])
+        require(links[key] == (summary["dataset"], summary["spec"]), "REGISTRY_LINK")
+        if summary["spec"]["mode"] == "research":
+            require(set(summary["research"]["previous"]) == previous, "TRIAL_HISTORY")
+            previous.update(row["id"] for row in summary["rows"])
+    return archive, dict(jobs=len(seen), results=len(results), datasets=len(versions), sha256=sha(data))
+
+
+def read_previous(previous, previous_digest):
+    require((previous is None) == (previous_digest is None), "TRIAL_PREVIOUS_HASH")
+    return verified(previous, require_id(previous_digest)) if previous is not None else None
+
+
+def check_previous(archive, earlier):
+    # Both exports are from a drained queue. Terminal jobs and published
+    # results are immutable, but the array order and new entries can differ.
+    for collection, key in (("jobs", "id"), ("results", "fingerprint")):
+        current = {row[key]: row for row in archive[collection]}
+        for row in earlier[collection]:
+            require(encode(current.get(row[key])) == encode(row), "TRIAL_REGISTRY_CHANGED")
+
+
+def verify_registry(root, data, *, previous=None):
+    archive, info = verified_snapshot(root, data)
+    if previous is not None and previous != data:
+        earlier, _ = verified_snapshot(root, previous)
+        check_previous(archive, earlier)
+    return archive, info
+
+
+def verify(root, data):
+    return verified_snapshot(root, data)[1]
 
 
 def database(action, data):
@@ -333,7 +430,8 @@ def database(action, data):
     return run.stdout
 
 
-def execute(action, root, file, digest=None):
+def execute(action, root, file, digest=None, *, previous=None, previous_digest=None):
+    earlier = read_previous(previous, previous_digest)
     if action == "export":
         require(file.name.endswith(".registry.local.json") and not file.exists(),
                 "REGISTRY_DESTINATION")
@@ -341,7 +439,9 @@ def execute(action, root, file, digest=None):
     else:
         require(action in ("verify", "drill"), "REGISTRY_ACTION")
         data = verified(file, require_id(digest))
-    info = verify(root, data)
+    _, info = verify_registry(root, data, previous=earlier)
+    if previous is not None:
+        info["checkedPreviousRegistry"] = previous_digest
     if action == "export":
         with file.open("xb") as out:
             out.write(data)
@@ -358,9 +458,12 @@ def main():
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--file", required=True, type=Path)
     parser.add_argument("--sha256")
+    parser.add_argument("--previous-registry", type=Path, help="Previous full registry export to preserve")
+    parser.add_argument("--previous-sha256", help="Independently retained SHA-256 of that export")
     args = parser.parse_args()
     try:
-        result = execute(args.action, args.root, args.file, args.sha256)
+        result = execute(args.action, args.root, args.file, args.sha256,
+                         previous=args.previous_registry, previous_digest=args.previous_sha256)
     except DataError as error:
         print(json.dumps({"error": str(error).split()[0]}), file=sys.stderr)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError,
