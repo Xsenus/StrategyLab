@@ -315,6 +315,64 @@ class GridExchange(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data)
                     self.assertFalse(list(path.parent.glob("*/summary.json")))
 
+    def test_scenario_repricing_must_match_before_save_and_on_resume(self):
+        # The worker produces a consistent report, including both hashes,
+        # but charges the base fee again instead of doubling transaction costs.
+        self.data.return_value = candles(VALIDATION_END)
+        receiver = self.receiver(FIXED)
+        original = engine.replay
+
+        def base_fee(prices, weights, tradable, first, fee):
+            return original(prices, weights, tradable, first, 10)
+
+        with patch("search.replay", side_effect=base_fee):
+            _, messages = run_child(receiver.request())
+        first = next(data for kind, data in messages if kind == b"B")
+        rows = json.loads(first[65:])[2]
+        self.assertTrue(all(row["stress"] == row["edge"] for row, _, _ in rows))
+        with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+            receiver.block(0, first)
+        self.assertFalse(receiver.cache.path(0).exists())
+        self.assertFalse(list(receiver.cache.base.glob("*/summary.json")))
+        receiver.cache.store(0, first)
+        with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+            self.receiver(FIXED)
+        self.assertEqual(receiver.cache.path(0).read_bytes(), first)
+
+    def test_scenario_edges_and_details_are_checked_separately(self):
+        spec = dict(EXPLORE, min=20, max=20)
+        _, messages = run_child(self.receiver(spec).request())
+        first = next(data for kind, data in messages if kind == b"B")
+        for field in ("stress", "late", "metrics"):
+            for part in ("row", "detail") if field != "metrics" else ("detail",):
+                with self.subTest(field=field, part=part):
+                    values = json.loads(first[65:])
+                    record = values[2][0]
+                    if part == "row":
+                        record[0][field] += 1.0
+                    else:
+                        detail = json.loads(record[1])
+                        detail[field]["gross_pct"] += 1.0
+                        raw = compact(detail)
+                        record[1] = raw.decode()
+                        record[0]["hash"] = sha(raw)
+                    payload = compact(values)
+                    data = sha(payload).encode() + b"\n" + payload
+                    receiver = self.receiver(spec, field + part)
+                    with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                        receiver.block(0, data)
+                    self.assertFalse(receiver.cache.path(0).exists())
+
+    def test_wrong_signal_with_consistent_accounts_is_rejected(self):
+        spec = dict(EXPLORE, min=20, max=20)
+        receiver = self.receiver(spec)
+        with patch("search.strategy", return_value=[0] * len(self.data.return_value["BTC/USDT"])):
+            _, messages = run_child(receiver.request())
+        first = next(data for kind, data in messages if kind == b"B")
+        with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+            receiver.block(0, first)
+        self.assertFalse(receiver.cache.path(0).exists())
+
     def test_validation_window_must_agree_with_daily_returns(self):
         self.data.return_value = candles(VALIDATION_END)
         receiver = self.receiver(FIXED)
