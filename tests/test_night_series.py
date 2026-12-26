@@ -17,7 +17,7 @@ import night_series as series
 from vision import DataError, encode, sha
 
 
-def example(root, index, *, history=None):
+def scheduled_job(index):
     fixture = fixtures.AuditTests()
     fixture.setUp()
     day = (date(2020, 2, 28) + timedelta(days=index)).isoformat()
@@ -38,6 +38,13 @@ def example(root, index, *, history=None):
     fixture.receipt.update(id=key, created=fixture.job["created"], started=start)
     fixture.path = "jobs/" + key
     fixture.files.clear()
+    return fixture
+
+
+def example(root, index, *, history=None):
+    fixture = scheduled_job(index)
+    day = fixture.job["spec"]["day"]
+
     def rule(n):
         return f"BTC-sma-and-momentum-{n + 5}"
 
@@ -168,6 +175,39 @@ class NightSeriesTests(unittest.TestCase):
                 self.items[1]["evidence"] = save(self.root, fixture)["evidence"]
                 self.review()
 
+    def test_renewed_lease_blocks_short_job_before_capture_and_during_replay(self):
+        sample = self.examples[2]
+        sample.job["updated"] = "2020-02-29T19:00:32Z"
+        sample.files["state"] = encode(sample.state)
+        evidence = self.path(2)
+        original = night.parse(evidence.read_bytes())
+        original["job"]["updated"] = sample.job["updated"]
+        raw = encode(original)
+        self.items[2].update(evidence=sha(raw), until="2020-03-01T02:00:20+07:00")
+        replay = self.path(2)
+        with self.assertRaisesRegex(night.AuditError, "RETRY_WINDOW"):
+            save(self.root, sample)
+        self.assertFalse(replay.exists())
+        # Reissue the offline record with its new checksum and a valid incident window.
+        replay.parent.mkdir()
+        replay.write_bytes(raw)
+        with self.assertRaisesRegex(night.AuditError, "RETRY_WINDOW"):
+            self.review()
+
+    def test_incident_edges_are_compared_at_windows_precision(self):
+        offline, restart = self.items[1:]
+        offline["from"] = "2020-02-28T19:00:02.0000001Z"
+        with self.assertRaisesRegex(night.AuditError, "OUTAGE_WINDOW"):
+            self.review()
+        offline["from"] = "2020-02-28T19:00:02Z"
+        # Both endpoints lie strictly inside the run, one tick apart.
+        restart["from"] = "2020-02-29T19:00:02.0000001Z"
+        restart["until"] = "2020-03-01T02:00:02.0000002+07:00"
+        self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+        restart["until"] = restart["from"]
+        with self.assertRaisesRegex(night.AuditError, "RESTART_WINDOW"):
+            self.review()
+
     def test_incident_windows_and_unexplained_retries(self):
         for i, change, error in ((1, {"from": "2020-02-28T19:00:03Z"}, "OUTAGE_WINDOW"),
                                  (1, {"until": "2020-02-28T19:00:54Z"}, "OUTAGE_WINDOW"),
@@ -180,7 +220,11 @@ class NightSeriesTests(unittest.TestCase):
         for i, attempts, code in ((0, 2, "UNEXPLAINED_RETRY"), (1, 3, "UNEXPLAINED_RETRY"),
                                   (2, 1, "RESTART_ATTEMPTS"), (2, 3, "RESTART_ATTEMPTS")):
             fixture = self.examples[i]
-            with patch.dict(fixture.job, attempts=attempts):
+            # Keep even a third attempt physically possible so the case
+            # classification is what rejects it, not the expiry check.
+            day = fixture.job["spec"]["day"]
+            with patch.dict(fixture.task["events"][-1], time=f"{day}T02:01:10+07:00"), \
+                    patch.dict(fixture.job, attempts=attempts, updated=f"{day}T02:01:05+07:00"):
                 fixture.files["state"] = encode(fixture.state)
                 item = save(self.root, fixture)
             with patch.dict(self.items[i], evidence=item["evidence"]), \
