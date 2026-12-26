@@ -44,7 +44,7 @@ jobs:
           - os: windows-2025
             suite: Windows operator rehearsal
             modules: >-
-              test_demo_kit test_queue_recovery test_observation_task
+              test_demo_kit test_queue_gate test_queue_recovery test_observation_task
               test_observation_schedule test_observation_inputs
             rehearsal: true
           - os: macos-15-intel
