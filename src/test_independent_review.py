@@ -11,23 +11,20 @@ from unittest.mock import patch
 
 import independent_review as review
 from review_packet import candidates
-from search import folds
 from test_decision_journal import DecisionFixture
 from test_review_packet import fixed_rows
-from vision import DAY, DataError, encode, sha
+from vision import DataError, encode, sha
 
 
 class IndependentReview(DecisionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.check.update(first_error=None, tolerance_usdt=0.01)
         rows = fixed_rows(True)
         for row in rows:
             row.update(late=-0.1, windows=[1] * 6, wins=6, hash=sha(row["id"].encode()))
             if row["id"] == "BTC-sma-50":
                 row["turnover"] = 2
-        self.summary.update(rows=rows, capital=10000.0, days=1095,
-                            windows=[[str(a), str(b), str(c - DAY)] for a, b, c in folds()])
+        self.summary["rows"] = rows
         ranked = candidates(self.summary)
         self.packet.update(status="PENDING_REVIEW", selected=deepcopy(ranked[0]),
                            eligible=[r["id"] for r in ranked])
@@ -187,6 +184,7 @@ class IndependentReview(DecisionFixture, unittest.TestCase):
             (self.summary, dict(spec=dict(self.summary["spec"], min=20.0))),
             (self.summary, dict(windows=self.summary["windows"][1:])),
             (self.summary, dict(days=1095.0)),
+            (self.summary["rows"][0], dict(proposal=None)),
             (self.check, dict(tolerance_usdt=.02)),
             (self.check, dict(first_error="2021-04-01")),
             (self.check, dict(replay="0" * 64)),

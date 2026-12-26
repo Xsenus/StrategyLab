@@ -3,11 +3,11 @@
 from decimal import Decimal
 import json
 
-from compare_lean import TOLERANCE, reconcile
+from compare_lean import reconcile
 from dataset import read_dataset, require_id, verified
 from lean_replay import rules_for
 from registry_backup import require, unique_fields
-from review_packet import describe
+from review_packet import check_match, check_statistics, check_summary, describe
 from search import FIXED, PLAN_SHA, grid, protocol
 from vision import SYMBOLS, encode, sha
 
@@ -51,12 +51,8 @@ def check_comparison(root, version, comparison, replay):
                 and encode([c["rule"] for c in doc["scenarios"]]) == encode(rules_for(symbol, True)),
                 "BUNDLE_LEAN")
         cases.extend(reconcile(symbol, series[symbol], True, doc["scenarios"]))
-    expected = dict(status="MATCH", mode="validation", dataset=version, replay=replay,
-                    scenarios=len(cases), bars=sum(c["bars"] for c in cases), differences=0,
-                    first_error=None, tolerance_usdt=float(TOLERANCE), cases=cases)
-    require(not any(c["issues"] for c in cases)
-            and encode({k: result[k] for k in expected}) == encode(expected), "BUNDLE_COMPARISON")
-    return expected["bars"]
+    check_match(result, version, replay, cases, "BUNDLE_COMPARISON")
+    return result["bars"]
 
 
 def verify_registration(root, data, digest):
@@ -82,11 +78,14 @@ def verify_registration(root, data, digest):
     require(entry["studyId"] == study_id and (studies / (study_id + ".json")).read_bytes() == study,
             "BUNDLE_STUDY")
     search = result["digest"]
-    summary = read(root / "search" / search / "summary.json", search)
+    folder = root / "search" / search
+    summary = read(folder / "summary.json", search)
+    check_summary(plan, summary, version, "BUNDLE_PACKET")
     comparison, replay = require_id(entry["comparison"]), require_id(entry["lean"])
     packet = describe(plan, summary, search, comparison, replay)
     saved = read(root / "reports" / "review" / PLAN_SHA / "packet.json", entry["packet"])
     require(encode(saved) == encode(packet), "BUNDLE_PACKET")
+    check_statistics(summary["rows"], read(folder / "bootstrap.json", summary["bootstrap"]), plan)
     candidate = packet["selected"]["id"] if packet["selected"] else None
     expected = dict(studyId=study_id, runId=run["id"], protocol=PLAN_SHA, dataset=version,
                     search=search, packet=entry["packet"], comparison=comparison, lean=replay,

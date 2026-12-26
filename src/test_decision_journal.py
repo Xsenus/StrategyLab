@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import decision_journal as journal
 from lean_replay import rules_for
-from search import FIXED, PLAN_SHA, protocol
+from search import FIXED, PLAN_SHA, folds, protocol
 from test_review_packet import fixed_rows
-from vision import SYMBOLS, DataError, encode, sha
+from vision import DAY, SYMBOLS, DataError, encode, sha
 
 
 class DecisionFixture:
@@ -24,8 +24,11 @@ class DecisionFixture:
                            independent_review=None, disclosure_authorized=False,
                            criteria=plan["criteria"], metric=plan["primary"], order=plan["sort"])
         self.summary = dict(spec=FIXED.copy(), protocol=PLAN_SHA, dataset="a" * 64,
+                            fingerprint="c" * 64, bootstrap="d" * 64, days=1095, capital=10000.0,
+                            windows=[[str(a), str(b), str(c - DAY)] for a, b, c in folds()],
                             rows=fixed_rows(False), first="2021-01-01", last="2023-12-31")
         self.check = dict(dataset="a" * 64, mode="validation", differences=0, status="MATCH",
+                          first_error=None, tolerance_usdt=0.01,
                           replay="b" * 64, scenarios=36, bars=39420,
                           cases=[dict(symbol=s, rule=r, bars=1095, issues=[])
                                  for s in SYMBOLS for r in rules_for(s, True)])
@@ -124,13 +127,54 @@ class DecisionJournal(DecisionFixture, unittest.TestCase):
 
     def test_packet_cannot_authorize_or_hide_an_eligible_rule(self):
         for invalid in (dict(status="PENDING_REVIEW"), dict(eligible=["BTC-sma-20"]),
-                        dict(disclosure_authorized=True), dict(independent_review="owner")):
+                        dict(disclosure_authorized=True), dict(independent_review="owner"),
+                        dict(disclosureAuthorized=True), dict(extra=None)):
             with patch.dict(self.packet, invalid), self.assertRaisesRegex(DataError, "DECISION_BLOCKED"):
                 journal.record(self.root, self.publish(), "demo")
         self.summary["rows"] = fixed_rows(True)
         with self.assertRaisesRegex(DataError, "DECISION_SELECTION"):
             journal.record(self.root, self.publish(), "demo")
         self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_reissued_pins_cannot_change_the_validation_period_or_mode(self):
+        windows = self.summary["windows"]
+        for target, changes in (
+            (self.summary, dict(days=1)), (self.summary, dict(days=1095.0)),
+            (self.summary, dict(capital=1)), (self.summary, dict(last="2024-01-01")),
+            (self.summary, dict(windows=windows[1:])),
+            (self.summary, dict(windows=[*windows[:-1], [*windows[-1][:2], "2024-01-01"]])),
+            (self.summary, dict(windows=windows[::-1])), (self.summary, dict(research=None)),
+            (self.summary["rows"][0], dict(proposal=None)), (self.summary["rows"][1], dict(critic={})),
+        ):
+            with self.subTest(change=changes), patch.dict(target, changes), \
+                    self.assertRaisesRegex(DataError, "DECISION_SELECTION"):
+                journal.record(self.root, self.publish(), "demo")
+        for field in ("bootstrap", "fingerprint"):
+            with self.subTest(field=field), patch.dict(self.summary, {field: "bad"}), \
+                    self.assertRaisesRegex(DataError, "INVALID_ID"):
+                journal.record(self.root, self.publish(), "demo")
+        self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_match_requires_null_first_error_and_exact_cent_tolerance(self):
+        for field, value in (("first_error", "2023-01-03"), ("first_error", False),
+                             ("tolerance_usdt", 1000), ("tolerance_usdt", "0.01"),
+                             ("tolerance_usdt", 0.009)):
+            with self.subTest(field=field, value=value), patch.dict(self.check, {field: value}), \
+                    self.assertRaisesRegex(DataError, "DECISION_COMPARISON"):
+                journal.record(self.root, self.publish(), "demo")
+        for field in ("first_error", "tolerance_usdt"):
+            with self.subTest(missing=field), patch.dict(self.check), \
+                    self.assertRaisesRegex(DataError, "DECISION_COMPARISON"):
+                del self.check[field]
+                journal.record(self.root, self.publish(), "demo")
+        self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_historical_build_metadata_is_not_recalculated_on_replay(self):
+        self.check.update(code={"search": "e" * 64}, python="3.11.1")
+        self.summary.update(capital=10000, source="Binance Vision · CC BY-NC-SA 4.0")
+        packet = self.publish()
+        saved = journal.record(self.root, packet, "research")
+        self.assertEqual(journal.verify(self.root, packet, "research", saved["receipt"])["status"], "VERIFIED")
 
     def test_unverified_files_and_repeated_case_cannot_decide(self):
         self.publish()

@@ -2,16 +2,69 @@
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
 
-from compare_lean import compare
+from compare_lean import TOLERANCE, compare
 from dataset import publish, require_id, verified
 from history import default_root
 from lean_replay import replay
-from search import FIXED, PLAN_SHA, classify, grid, protocol, search, valid_decision
-from vision import DataError, encode, sha
+from search import FIXED, PLAN_SHA, classify, folds, grid, protocol, search, valid_decision
+from vision import DAY, STOP, VALIDATION_END, DataError, encode, sha
+
+
+def check_summary(plan, summary, version, code="REVIEW_PROTOCOL"):
+    """Validate a saved validation report without requiring the original build."""
+    windows = [[str(a), str(b), str(c - DAY)] for a, b, c in folds()]
+    if (plan["holdout_enabled"] is not False or summary.get("protocol") != PLAN_SHA
+            or encode(summary.get("spec")) != encode(FIXED) or summary.get("dataset") != version
+            or summary.get("first") != plan["first_test"] or summary.get("last") != str(VALIDATION_END - DAY)
+            or type(summary.get("days")) is not int or summary["days"] != (VALIDATION_END - STOP).days
+            or summary.get("windows") != windows or summary.get("capital") != plan["capital"]
+            or "research" in summary or not isinstance(summary.get("rows"), list)
+            or any(not isinstance(row, dict) or "proposal" in row or "critic" in row for row in summary["rows"])):
+        raise DataError(code)
+    require_id(summary.get("fingerprint"))
+    require_id(summary.get("bootstrap"))
+
+
+def check_match(result, version, replay, cases, code):
+    """The build metadata may vary. The comparison verdict must match all cases."""
+    expected = dict(status="MATCH", mode="validation", dataset=version, replay=replay,
+                    scenarios=len(cases), bars=sum(c["bars"] for c in cases), differences=0,
+                    first_error=None, tolerance_usdt=float(TOLERANCE), cases=cases)
+    if (any(c["issues"] for c in cases) or not expected.keys() <= result.keys()
+            or encode({k: result[k] for k in expected}) != encode(expected)):
+        raise DataError(code)
+
+
+def check_statistics(rows, samples, plan):
+    """Recount every adjusted tail, including both sensitivity runs and neighbours."""
+    config = plan["bootstrap"]
+    count = config["resamples"]
+    if not isinstance(samples, dict) or samples.keys() != {str(k) for k in config["block_days"]}:
+        raise DataError("REVIEW_BOOTSTRAP")
+    for key, values in samples.items():
+        if (not isinstance(values, list) or len(values) != count
+                or not all(type(x) in (float, int) and math.isfinite(x * 10000) for x in values)):
+            raise DataError("REVIEW_BOOTSTRAP")
+        # Compare in published bp/day as in ReviewEvidence.cs. Dividing edge
+        # back into returns can move the threshold by one floating-point step.
+        for row in rows:
+            hits = sum(x * 10000 >= row["edge"] for x in values)
+            if row["p"][key] != (1 + hits) / (1 + count):
+                raise DataError("REVIEW_BOOTSTRAP")
+
+    lengths = [(end - start).days for _, start, end in folds()]
+    for row in rows:
+        require_id(row["hash"])
+        if type(row["late"]) not in (int, float) or not math.isfinite(row["late"]):
+            raise DataError("REVIEW_METRICS")
+        aggregate = math.fsum(n * x for n, x in zip(lengths, row["windows"], strict=True)) / sum(lengths)
+        if not math.isclose(aggregate, row["edge"], rel_tol=1e-10, abs_tol=1e-10):
+            raise DataError("REVIEW_WINDOWS")
 
 
 def check_metrics(row, plan):

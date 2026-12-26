@@ -269,3 +269,34 @@ class FrozenBundle(unittest.TestCase):
                              lean=replay_id, comparison=sha(check)))
         (self.root / self.packet).write_bytes(packet)
         self.refused("BUNDLE_COMPARISON", self.rewrite(lean=replay_id, comparison=sha(check), packet=sha(packet)))
+
+    def test_updated_pins_cannot_substitute_calendar_or_adjusted_probabilities(self):
+        source = self.root / "search" / self.result["digest"]
+        packet = json.loads((self.root / self.packet).read_bytes())
+        for change, code in (("calendar", "BUNDLE_PACKET"), ("p", "REVIEW_BOOTSTRAP"),
+                             ("samples", "REVIEW_BOOTSTRAP")):
+            summary = json.loads((source / "summary.json").read_bytes())
+            samples = (source / "bootstrap.json").read_bytes()
+            if change == "calendar":
+                summary["windows"][-1][2] = "2024-01-01"
+            elif change == "p":
+                # A valid multiple of 1/2000, on a neighbour, outside the primary block.
+                neighbour = next(row for row in summary["rows"] if not row["core"])
+                neighbour["p"]["7"] = .5 if neighbour["p"]["7"] != .5 else .75
+            else:
+                values = json.loads(samples)
+                values["28"].pop()
+                samples = encode(values)
+                summary["bootstrap"] = sha(samples)
+            body = encode(summary)
+            digest = sha(body)
+            folder = source.with_name(digest)
+            shutil.copytree(source, folder)
+            (folder / "summary.json").write_bytes(body)
+            (folder / "bootstrap.json").write_bytes(samples)
+            raw = encode(dict(packet, search=digest))
+            (self.root / self.packet).write_bytes(raw)
+            self.data = encode(dict(schema=1, jobs=[self.job], results=[dict(self.result, digest=digest)]))
+            self.archive.write_bytes(self.data)
+            with self.subTest(change=change):
+                self.refused(code, self.rewrite(search=digest, packet=sha(raw)))
