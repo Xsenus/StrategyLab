@@ -47,7 +47,7 @@ function init() {
     }
   }
   for (const title of new Set(items.map(x => x.verdict))) $("status").add(new Option(title, title));
-  initSections(source);
+  initSections(source);/* NIGHT_CONTROLS */
   $("scope").textContent = "Серий — " + source.series.length + "   ·   Вариантов — " + items.length +
     "   ·   Дневные свечи UTC";
   if (!items.length) {
@@ -130,7 +130,7 @@ function detail() {
     ["После затрат", pct(r.net)], ["Удержание", pct(r.hold)], ["Разница, п.п.", fmt.format(r.net - r.hold)],
     ["Затраты, USDT", fmt.format(costs)], ["Макс. просадка", pct(-r.dd || 0)], ["Исполнено сделок", r.fills],
   ]);
-  chart();/* COMPARISON_LINK */
+  chart();/* COMPARISON_LINK *//* NIGHT_LINK */
 }
 function chart() {
   const {run, data, r} = current;
@@ -178,7 +178,7 @@ function openCard() {
   ];
   if (r.windows.length) checks.push(["Полугодий с преимуществом", r.wins + " из " + r.windows.length]);
   if (run.research) checks.push(["Платных вызовов в серии", run.research.paidCalls],
-    ["Группа", r.proposal.arm === "baseline" ? "Контроль" : "Исследователь"]);
+    ["Группа", r.proposal.arm === "baseline" ? "Контроль" : "Исследователь"]);/* NIGHT_CHECKS */
   fields("checks", checks);/* VALIDATION_REPLAY */
   $("tradeNote").textContent = data.trades.length > 10 ?
     "Последние 10 событий из " + data.trades.length + ". Весь журнал доступен в расчёте." :
@@ -190,7 +190,7 @@ function openCard() {
   }));
   $("hashes").parentElement.open = false;
   fields("hashes", [["Серия", pack.digest], ["Снимок", run.dataset], ["Параметры и код", run.fingerprint],
-    ["Протокол", run.protocol], ["Расчёт", r.hash], ["Параметры серии", JSON.stringify(run.spec)]]);
+    [/* PROTOCOL_SCOPE */"Протокол", run.protocol], ["Расчёт", r.hash], ["Параметры серии", JSON.stringify(run.spec)]]);
   const prefix = $("demo").hidden ? "" : "DEMO-";
   $("variant").onclick = () => download(prefix + r.id + "-" + r.hash.slice(0, 8), pack.variants[r.id]);
   $("summary").onclick = () => download(prefix + "summary-" + pack.digest.slice(0, 8), pack.summary);
