@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import stat
 import time
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
@@ -148,6 +149,22 @@ def _restore_blocks(retired, quota):
             continue
 
 
+def _verified_block(path, digest, *, missing_ok=False):
+    """Check under the publication lock, including just before each removal."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        if missing_ok:
+            return None  # Another publisher may have retired it before we took the lock.
+        raise
+    if not stat.S_ISREG(mode):
+        raise DataError("CHECKPOINT_INVALID")
+    body = path.read_bytes()
+    if sha(body) != digest:
+        raise DataError("CHECKPOINT_INVALID")
+    return body
+
+
 def _publish_new_report(directory, files, blocks, owned, quota):
     """Release the fewest blocks needed, keeping their verified bytes until publication."""
     size = sum(map(len, files.values()))
@@ -159,11 +176,7 @@ def _publish_new_report(directory, files, blocks, owned, quota):
     retired = {}
     try:
         for path in sorted(owned, key=owned.get, reverse=True):
-            if path.is_symlink():
-                raise DataError("CHECKPOINT_INVALID")
-            body = path.read_bytes()
-            if sha(body) != blocks[path]:
-                raise DataError("CHECKPOINT_INVALID")
+            body = _verified_block(path, blocks[path])
             retired[path] = body
             path.unlink()
             del owned[path]
@@ -194,16 +207,15 @@ def publish_report(directory, files, *, blocks=None):
             # Only retire blocks whose entire contents still match this search.
             owned = {}
             for path, digest in (blocks or {}).items():
-                if path.parent != root or not path.name.startswith(".resume-") or path.is_symlink():
+                if path.parent != root or not path.name.startswith(".resume-"):
                     raise DataError("CHECKPOINT_INVALID")
-                if path.exists():
-                    body = path.read_bytes()
-                    if sha(body) != digest:
-                        raise DataError("CHECKPOINT_INVALID")
+                body = _verified_block(path, digest, missing_ok=True)
+                if body is not None:
                     owned[path] = len(body)
             if directory.is_dir():
                 publish(directory, files)
             else:
                 _publish_new_report(directory, files, blocks, owned, quota or limits())
             for path in owned:
+                _verified_block(path, blocks[path])
                 path.unlink()

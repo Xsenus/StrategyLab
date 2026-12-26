@@ -124,6 +124,66 @@ class SearchStorageTests(unittest.TestCase):
         self.assertFalse(first.exists() or second.exists())
         self.assertEqual(storage.used_bytes(self.root), storage.MIB)
 
+    def test_cleanup_rechecks_remaining_block_after_publication_and_reuse(self):
+        self.root.mkdir()
+        keep = self.root / ".resume-short"
+        large = self.root / ".resume-large"
+        real_publish = storage.publish
+
+        def collide(directory, files):
+            self.assertFalse(large.exists())
+            self.assertEqual(keep.read_bytes(), b"first")
+            real_publish(directory, files)
+            incoming = self.root / "incoming"
+            incoming.write_bytes(b"other")  # Same length, different contents.
+            incoming.replace(keep)
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.assertEqual(self.dest.exists(), existing)
+                keep.write_bytes(b"first")
+                blocks = {keep: storage.sha(b"first")}
+                if not existing:
+                    large.write_bytes(b"longer")
+                    blocks[large] = storage.sha(b"longer")
+                budget = 0 if existing else storage.MIB + 5
+                with patch.object(storage, "limits", return_value=(budget, 0)), \
+                        patch.object(storage, "publish", side_effect=collide):
+                    with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                        storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertEqual(keep.read_bytes(), b"other")
+                self.assertFalse(large.exists())
+                self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, self.files)
+                with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                    storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertEqual(keep.read_bytes(), b"other")
+                keep.unlink()
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+
+    def test_cleanup_rejects_link_to_identical_block_bytes(self):
+        self.root.mkdir()
+        target = self.root / "target"
+        target.write_bytes(b"same")
+        link = self.root / "incoming"
+        try:
+            link.symlink_to(target)
+        except (NotImplementedError, OSError):
+            self.skipTest("symlinks unavailable")
+        block = self.root / ".resume-saved"
+        block.write_bytes(b"same")
+        real_publish = storage.publish
+
+        def collide(directory, files):
+            real_publish(directory, files)
+            link.replace(block)
+
+        with patch.object(storage, "publish", side_effect=collide):
+            with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                storage.publish_report(self.dest, {"summary.json": b"{}"}, blocks={block: storage.sha(b"same")})
+        self.assertTrue(block.is_symlink())
+        self.assertEqual(target.read_bytes(), b"same")
+        self.assertEqual((self.dest / "summary.json").read_bytes(), b"{}")
+
     def test_reclaim_undo_does_not_replace_a_new_file_or_hide_original_error(self):
         self.root.mkdir()
         block = self.root / ".resume-block"
