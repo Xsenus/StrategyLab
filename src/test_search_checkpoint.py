@@ -158,6 +158,15 @@ with patch("search.read_dataset", return_value=candles()):
             self.assertEqual(digest, search.search(self.root, EXPLORE, VERSION, resume=True))
         self.assertEqual(storage.used_bytes(self.reports), free)
 
+    def test_directory_probe_preserves_other_io_errors(self):
+        cache = search.Checkpoints(self.reports, VERSION, [], 0)
+        error = OSError(errno.EIO, "io")
+        with patch.object(Path, "is_dir", side_effect=error):
+            with self.assertRaises(OSError) as caught:
+                cache.load()
+        self.assertIs(caught.exception, error)
+        self.assertFalse(self.reports.exists())
+
     def test_worker_reports_disk_limit_on_restart_and_reuses_the_saved_block(self):
         block = self.crash()
         original = block.read_bytes()
@@ -168,17 +177,26 @@ with patch("search.read_dataset", return_value=candles()):
                 raise OSError(errno.ENOSPC, "private")
             return open_file(path, *args, **kwargs)
 
+        is_dir = Path.is_dir
+
+        def fail_probe(path):
+            if path == self.reports:
+                raise OSError(errno.ENOSPC, "private")
+            return is_dir(path)
+
         request = json.dumps({"spec": EXPLORE, "dataset": VERSION})
-        with patch.object(Path, "open", fail_lock), \
-                patch.object(sys, "argv", ["search.py", "worker", "--root", str(self.root)]), \
-                patch.object(sys, "stdin", io.StringIO(request)), \
-                patch.object(sys, "stdout", io.StringIO()) as output, \
-                patch.object(sys, "stderr", io.StringIO()) as errors:
-            self.assertEqual(search.main(), 3)
-        self.assertEqual(errors.getvalue(), "DISK_LIMIT\n")
-        self.assertTrue(all(line.isdecimal() and len(line) <= 2 for line in output.getvalue().splitlines()))
-        self.assertEqual(block.read_bytes(), original)
-        self.assertFalse(any(p.is_dir() for p in self.reports.iterdir()))
+        for operation, fail in (("is_dir", fail_probe), ("open", fail_lock)):
+            with self.subTest(operation=operation):
+                with patch.object(Path, operation, fail), \
+                        patch.object(sys, "argv", ["search.py", "worker", "--root", str(self.root)]), \
+                        patch.object(sys, "stdin", io.StringIO(request)), \
+                        patch.object(sys, "stdout", io.StringIO()) as output, \
+                        patch.object(sys, "stderr", io.StringIO()) as errors:
+                    self.assertEqual(search.main(), 3)
+                self.assertEqual(errors.getvalue(), "DISK_LIMIT\n")
+                self.assertTrue(all(line.isdecimal() and len(line) <= 2 for line in output.getvalue().splitlines()))
+                self.assertEqual(block.read_bytes(), original)
+                self.assertFalse(any(p.is_dir() for p in self.reports.iterdir()))
         with patch("search.strategy", wraps=search.strategy) as calc:
             recovered = search.search(self.root, EXPLORE, VERSION, resume=True)
             self.assertEqual(calc.call_count, 2)
