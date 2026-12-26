@@ -46,14 +46,23 @@ class ExplainValidation(unittest.TestCase):
                     lab_view.render(self.root, [self.digest], output=target, producer_commit=revision)
                 self.assertFalse(target.exists())
             plain = lab_view.render(self.root, [self.digest])
-            self.assertNotIn("src/validation_view.py", Path(plain["html"]).read_text(encoding="utf-8"))
+            ordinary = Path(plain["html"]).read_text(encoding="utf-8")
+            self.assertNotIn("src/validation_view.py", ordinary)
+            self.assertEqual(ordinary.count(lab_view.comparison_link()), 1)
             result = lab_view.render(self.root, [self.digest], output=target, producer_commit=self.commit)
             body = target.read_text(encoding="utf-8")
             self.assertEqual(vision.sha(target.read_bytes()), result["sha256"])
             self.assertIn("src/validation_view.py", body)
+            self.assertEqual(body.count(lab_view.comparison_link()), 1)
             self.assertIn('r.id, "' + self.commit + '");', body)
             self.assertNotIn(str(self.root), body)
             self.assertNotEqual(result["sha256"], plain["sha256"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for the offline comparison fixture")
+    def test_compare_selected_rule_binds_series_and_retains_manual_selection(self):
+        plain = lab_view.render(self.root, [self.digest])
+        subprocess.run(["node", str(Path(__file__).with_name("lab_rule_link.cjs")), plain["html"]],
+                       check=True, timeout=15)
 
     def test_calendar_all_scenarios_and_reduction(self):
         for key in (self.rule, "ETH-momentum-60", "BTC-sma-100"):

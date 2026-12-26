@@ -50,6 +50,7 @@ class LabView(unittest.TestCase):
         self.assertTrue(data["demo"])
         self.assertEqual(data["series"][0]["summary"].encode(), self.summary)
         self.assertEqual(data["series"][0]["variants"]["BTC-sma-20"].encode(), self.detail)
+        self.assertNotIn("compareSelected", page)
         self.assertNotIn(str(self.root), page)
 
     def test_reproduction_link_requires_a_validation_series(self):
