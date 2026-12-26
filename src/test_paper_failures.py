@@ -57,6 +57,41 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(self.ledger.seq, 4)
         self.assertFalse(self.ledger.paused)
 
+    def test_external_change_with_same_head_blocks_resume_before_append(self):
+        self.ledger.apply("replay", SCORE)
+        self.ledger.apply("pause")
+        head = self.ledger.head
+        with closing(sqlite3.connect(self.path)) as peer:
+            with peer:
+                peer.execute("UPDATE paper_event SET payload=? WHERE seq=2",
+                             ('{"pause":false,"pause":true}',))
+            with self.assertRaisesRegex(DataError, "PAPER_REPLAY"):
+                self.ledger.apply("resume")
+            self.assertEqual(peer.execute("SELECT COUNT(*) FROM paper_event").fetchone(), (2,))
+            self.assertEqual(peer.execute("SELECT head FROM paper_stream").fetchone(), (head,))
+            with peer:
+                peer.execute("UPDATE paper_event SET payload=? WHERE seq=2", ('{"pause":true}',))
+            self.ledger.apply("resume")
+            self.assertFalse(self.ledger.paused)
+            self.assertEqual(self.ledger.seq, 3)
+
+    def test_local_change_with_same_head_blocks_another_batch(self):
+        self.ledger.apply("replay", SCORE + DAY)
+        with self.db:
+            self.db.execute("DELETE FROM paper_event WHERE seq=1")
+        with self.assertRaisesRegex(DataError, "PAPER_CHAIN"):
+            self.ledger.apply("replay", SCORE + 2 * DAY)
+        self.assertEqual(self.db.execute("SELECT seq FROM paper_event").fetchall(), [(2,)])
+
+    def test_commit_on_other_stream_does_not_duplicate_a_batch(self):
+        self.ledger.apply("replay", SCORE + DAY)
+        with closing(sqlite3.connect(self.path)) as peer:
+            other = Journal(peer, *inputs(self.path.parent, None, "ETH", "hold"))
+            other.apply("replay", SCORE)
+        self.ledger.apply("replay", SCORE + 2 * DAY)
+        self.assertEqual(self.ledger.seq, 3)
+        self.assertEqual(Journal(self.db, self.spec, self.bars).rows, self.ledger.rows)
+
     def test_interrupted_batch_rolls_back_even_after_insert(self):
         append = self.ledger.append
 
