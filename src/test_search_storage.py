@@ -60,6 +60,43 @@ class SearchStorageTests(unittest.TestCase):
                 storage.publish_report(self.dest, self.files)
         self.assertFalse(self.root.exists())
 
+    def test_quota_errors_before_the_first_checkpoint_write(self):
+        block = self.root / ".resume-example"
+        errors = [OSError(errno.ENOSPC, "private")]
+        if hasattr(errno, "EDQUOT"):
+            errors.append(OSError(errno.EDQUOT, "private"))
+        for code in (39, 112):
+            error = OSError(errno.EIO, "private")
+            error.winerror = code
+            errors.append(error)
+        for error in errors:
+            with self.subTest(stage="directory", error=error), \
+                    patch.object(Path, "mkdir", side_effect=error):
+                with self.assertRaisesRegex(DataError, "^DISK_LIMIT$") as caught:
+                    storage.save_block(block, b"example")
+                self.assertIs(caught.exception.__cause__, error)
+        self.assertFalse(self.root.exists())
+        for stage in ("try_lock", "capacity"):
+            with self.subTest(stage=stage), \
+                    patch.object(storage, stage, side_effect=OSError(errno.ENOSPC, "private")):
+                with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                    storage.save_block(block, b"example")
+                self.assertFalse(block.exists())
+        self.assertTrue(storage.save_block(block, b"example"))
+        self.assertEqual(block.read_bytes(), b"example")
+
+    def test_checkpoint_disk_errors_are_distinct_from_contention_and_io_failure(self):
+        block = self.root / ".resume-example"
+        with patch.object(storage, "LOCK_TIMEOUT", 0):
+            with self.assertRaisesRegex(DataError, "^DISK_BUSY$"):
+                storage.save_block(block, b"example")
+        for code in (errno.EIO, errno.EACCES):
+            with self.subTest(code=code), patch.object(Path, "open", side_effect=OSError(code, "private")):
+                with self.assertRaises(OSError) as caught:
+                    storage.save_block(block, b"example")
+                self.assertEqual(caught.exception.errno, code)
+        self.assertFalse(block.exists())
+
     def test_out_of_space_during_staging(self):
         with patch.object(Path, "write_bytes", side_effect=OSError(errno.ENOSPC, "private")):
             with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):

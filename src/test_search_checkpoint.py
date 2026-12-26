@@ -1,6 +1,8 @@
 """Kill and resume an ordinary search without network access or a registry."""
 
 import errno
+import io
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -155,6 +157,33 @@ with patch("search.read_dataset", return_value=candles()):
         with patch.dict(os.environ, STRATEGYLAB_SEARCH_MIB="0"):
             self.assertEqual(digest, search.search(self.root, EXPLORE, VERSION, resume=True))
         self.assertEqual(storage.used_bytes(self.reports), free)
+
+    def test_worker_reports_disk_limit_on_restart_and_reuses_the_saved_block(self):
+        block = self.crash()
+        original = block.read_bytes()
+        open_file = Path.open
+
+        def fail_lock(path, *args, **kwargs):
+            if path == self.reports / ".publish.lock":
+                raise OSError(errno.ENOSPC, "private")
+            return open_file(path, *args, **kwargs)
+
+        request = json.dumps({"spec": EXPLORE, "dataset": VERSION})
+        with patch.object(Path, "open", fail_lock), \
+                patch.object(sys, "argv", ["search.py", "worker", "--root", str(self.root)]), \
+                patch.object(sys, "stdin", io.StringIO(request)), \
+                patch.object(sys, "stdout", io.StringIO()) as output, \
+                patch.object(sys, "stderr", io.StringIO()) as errors:
+            self.assertEqual(search.main(), 3)
+        self.assertEqual(errors.getvalue(), "DISK_LIMIT\n")
+        self.assertTrue(all(line.isdecimal() and len(line) <= 2 for line in output.getvalue().splitlines()))
+        self.assertEqual(block.read_bytes(), original)
+        self.assertFalse(any(p.is_dir() for p in self.reports.iterdir()))
+        with patch("search.strategy", wraps=search.strategy) as calc:
+            recovered = search.search(self.root, EXPLORE, VERSION, resume=True)
+            self.assertEqual(calc.call_count, 2)
+        self.assertEqual(recovered, search.search(self.root / "clean", EXPLORE, VERSION))
+        self.assertFalse(block.exists())
 
     def test_disk_full_writing_checkpoint_never_exposes_partial_block(self):
         with patch("search_storage.os.fsync", side_effect=OSError(errno.ENOSPC, "disk")):
