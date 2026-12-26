@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>История расчёта · StrategyLab</title>
+  <style>/* STYLE */</style>
+</head>
+<body>
+<header><div class="shell bar">
+  <div class="brand"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</div>
+  <strong id="origin">Локальная копия</strong>
+</div></header>
+<main class="shell">
+  <noscript>Для просмотра локального расчёта включите JavaScript в браузере.</noscript>
+  <div class="bar title">
+    <div><p class="eyebrow">M1 · Период разработки</p><h1>История расчёта</h1></div>
+    <div class="badges"><span>2019–2020 · 731 день</span><span id="lean"></span></div>
+  </div>
+  <section class="controls" aria-label="Условия эксперимента">
+    <label>Инструмент<select id="symbol"></select></label>
+    <label>Правило и окно<select id="rule"></select></label>
+    <label>Расходы за сторону<select id="fee"></select></label>
+  </section>
+  <section class="panel" aria-label="Итоги за весь период">
+    <div id="metrics" class="metrics" aria-live="polite"></div>
+    <div class="charthead bar">
+      <h2>Капитал, USDT</h2>
+      <div class="legend"><span id="legend"></span><span>Удержание</span></div>
+    </div>
+    <svg id="chart" role="img" aria-label="Сравнение капитала по дням. Для выбора дня используйте ползунок под графиком."></svg>
+    <input id="cursor" type="range" min="0" max="730" value="0" aria-label="День на графике">
+    <div class="bar axis"><span>1 янв 2019</span><span>1 янв 2020</span><span>31 дек 2020</span></div>
+  </section>
+  <section class="panel" aria-labelledby="dayTitle">
+    <div class="bar">
+      <h2 id="dayTitle">Разбор дня</h2>
+      <div class="calendar">
+        <button id="prev" aria-label="Предыдущий день">←</button>
+        <input id="day" type="date" min="2019-01-01" max="2020-12-31" required aria-label="Дата UTC">
+        <button id="next" aria-label="Следующий день">→</button>
+      </div>
+    </div>
+    <div class="events">
+      <label>Сделки и пропуски<select id="event"></select></label>
+      <p id="count"></p>
+    </div>
+    <div id="detail" class="steps" aria-live="polite"></div>
+    <details open>
+      <summary>Формулы и параметры</summary>
+      <div id="formulas"></div>
+    </details>
+    <details>
+      <summary>Исходные строки и контрольные суммы</summary>
+      <div id="sources"></div>
+    </details>
+    <div class="bar save"><p id="line"></p><button id="download">Сохранить разбор дня · JSON</button></div>
+  </section>
+  <footer><p id="notice"></p><p>Проверка методики на окне разработки. Нет допуска к раскрытию закрытого периода или к торговле.</p></footer>
+</main>
+<script type="application/json" id="data">M1_DATA</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>

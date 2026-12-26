@@ -102,11 +102,12 @@ def check_source(root, version, release):
 
     series = dataset.read_dataset(root, version)
     quality = {}
-    coverage = {}
+    coverage, sources = {}, {}
     for symbol, bars in series.items():
         # This also checks URL, month boundaries, every checksum, every ZIP
         # member and the source-to-bar correspondence for all OHLCV fields.
         proof = source(root, version, symbol, bars, verify_archives=True)
+        sources[symbol] = proof
         snapshot = proof["snapshot"]
         meta = metadata(root / "snapshots" / snapshot / "manifest.json", proof["manifestSha256"])
         source_hash = proof["sourceSha256"]
@@ -124,7 +125,7 @@ def check_source(root, version, release):
                                 barsSha256=proof["barsSha256"], earliestIngestionUtc=min(received),
                                 latestIngestionUtc=max(received), **facts)
     require(sha(encode(quality)) == release["quality_sha256"], "M1_QUALITY")
-    return series, dict(status="MATCH", profile=release["profile"], calendar=release["calendar"],
+    return series, sources, dict(status="MATCH", profile=release["profile"], calendar=release["calendar"],
                         qualitySha256=release["quality_sha256"], archivesVerified=len(months) * len(coverage),
                         createdUtc=release["created_utc"], availability=available, pairs=coverage)
 
@@ -157,7 +158,7 @@ def check_history(root, version, report, series, release):
     }
     for name, fresh in outputs.items():
         require(verified(folder / name, saved["files"][name]) == fresh, "M1_REPLAY")
-    return attribution, dict(status="REPRODUCED", report=report, first=str(SCORE), last=str(STOP - DAY),
+    return attribution, summary, trace, dict(status="REPRODUCED", report=report, first=str(SCORE), last=str(STOP - DAY),
                              warmupDays=130, costsBps=[10, 20], scenarios=len(summary), scoredRows=len(trace),
                              fills=len(trades),
                              blocked=sum(row["action"] == "BLOCKED" for row in trace), files=saved["files"])
@@ -200,7 +201,7 @@ def check_lean(root, version, comparison, series):
                 engineRerun=False, binariesVerified=False)
 
 
-def review(root, version, report, comparison=None):
+def review(root, version, report, comparison=None, *, html=None):
     require_id(version)
     require_id(report)
     if comparison is not None:
@@ -210,12 +211,16 @@ def review(root, version, report, comparison=None):
     folder = root / "versions" / version
     dataset._check_release(folder, {"manifest.json", "quality.json"})
     release = metadata(folder / "manifest.json", version)
-    series, coverage = check_source(root, version, release)
-    declarations, result = check_history(root, version, report, series, release)
+    series, sources, coverage = check_source(root, version, release)
+    declarations, summary, trace, result = check_history(root, version, report, series, release)
     lean = check_lean(root, version, comparison, series)
-    return dict(schema="m1-review-v1", scope="demo" if series.demo else "origin_unverified",
-                dataset=version, coverage=coverage, history=result, lean=lean, rights=declarations,
-                accepted=False, disclosureAuthorized=False)
+    review_result = dict(schema="m1-review-v1", scope="demo" if series.demo else "origin_unverified",
+                         dataset=version, coverage=coverage, history=result, lean=lean, rights=declarations,
+                         accepted=False, disclosureAuthorized=False)
+    if html is not None:
+        from m1_view import export
+        review_result["view"] = export(html, root, review_result, sources, series, summary, trace)
+    return review_result
 
 
 def main(argv=None):
@@ -224,9 +229,10 @@ def main(argv=None):
     parser.add_argument("--dataset", required=True, help="Pinned SHA-256 of the release manifest")
     parser.add_argument("--report", required=True, help="Pinned SHA-256 of the history report manifest")
     parser.add_argument("--comparison", help="Pinned development LEAN comparison SHA-256")
+    parser.add_argument("--html", type=Path, help="New offline HTML file outside the data folder")
     args = parser.parse_args(argv)
     try:
-        result = review(args.root, args.dataset, args.report, args.comparison)
+        result = review(args.root, args.dataset, args.report, args.comparison, html=args.html)
     except DataError as error:
         print(json.dumps(dict(error=str(error).split()[0])), file=sys.stderr)
         return 2
