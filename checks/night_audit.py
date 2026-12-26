@@ -259,7 +259,10 @@ def audit(task, read=get, load=receipt):
         job = matches[0]
         require(job["id"] == key and same_spec(job["spec"], spec), "JOB_MISMATCH")
         facts["job"] = key
-        require(job["state"] == "completed", "JOB_INCOMPLETE")
+        # Older night.json records omitted progress and error.
+        progress = job.get("progress", 100)
+        require(job["state"] == "completed" and type(progress) is int and progress == 100
+                and job.get("error") is None, "JOB_INCOMPLETE")
         require(type(job["attempts"]) is int and 1 <= job["attempts"] <= 3, "INVALID_DATA")
         facts["attempts"] = job["attempts"]
         facts["variants"] = verify_report(job, read)

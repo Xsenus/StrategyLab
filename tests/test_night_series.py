@@ -173,11 +173,16 @@ class NightSeriesTests(unittest.TestCase):
                 ("manifest", lambda m, s: m.update(demo=True)),
                 ("archive", lambda m, s: m["series"]["ETH/USDT"]["pages"][0].update(demo=True)),
                 ("usage", lambda m, s: m.update(usage="StrategyLab synthetic data (DEMO)")),
+                ("availability", lambda m, s: m.update(
+                    available_utc="Artificial daily candles for offline exercises only")),
                 ("report", lambda m, s: s.update(source="DEMO · synthetic")),
-                ("proposal", lambda m, s: s["rows"][-1]["proposal"].update(source="DEMO · indicators.py"))):
+                ("proposal", lambda m, s: s["rows"][-1]["proposal"].update(source="DEMO · indicators.py")),
+                ("report suffix", lambda m, s: s.update(source="history (demo)")),
+                ("proposal suffix", lambda m, s: s["rows"][-1]["proposal"].update(
+                    source="indicators.py (DEMO)"))):
             with self.subTest(label=label):
                 fixture = example(self.root, 1, change=change)
-                if label in ("report", "proposal"):
+                if label.startswith(("report", "proposal")):
                     (self.root / "versions" / fixture.job["dataset"] / "manifest.json").unlink()
                 before = set((self.root / "reports/night-evidence").iterdir())
                 with self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
@@ -259,6 +264,29 @@ class NightSeriesTests(unittest.TestCase):
         replay.write_bytes(raw)
         with self.assertRaisesRegex(night.AuditError, "RETRY_WINDOW"):
             self.review()
+
+    def test_completion_evidence_is_retained_and_rechecked_alongside_legacy_nights(self):
+        fixture = self.examples[0]
+        fixture.job.update(progress=100, error=None)
+        fixture.files["state"] = encode(fixture.state)
+        self.items[0]["evidence"] = save(self.root, fixture)["evidence"]
+        record = night.parse(self.path(0).read_bytes())
+        self.assertEqual(record["job"]["progress"], 100)
+        self.assertIsNone(record["job"]["error"])
+        self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+        for change in (dict(progress=1), dict(error="INTERRUPTED")):
+            with self.subTest(change=change), patch.dict(fixture.job, change), patch.dict(record["job"], change):
+                fixture.files["state"] = encode(fixture.state)
+                before = set(self.path(0).parent.parent.iterdir())
+                with self.assertRaisesRegex(night.AuditError, "JOB_INCOMPLETE"):
+                    save(self.root, fixture)
+                self.assertEqual(set(self.path(0).parent.parent.iterdir()), before)
+                raw = encode(record)
+                with patch.dict(self.items[0], evidence=sha(raw)):
+                    self.path(0).parent.mkdir()
+                    self.path(0).write_bytes(raw)
+                    with self.assertRaisesRegex(night.AuditError, "JOB_INCOMPLETE"):
+                        self.review()
 
     def test_incident_edges_are_compared_at_windows_precision(self):
         offline, restart = self.items[1:]
