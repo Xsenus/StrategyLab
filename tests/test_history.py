@@ -142,6 +142,29 @@ class HistoryTests(unittest.TestCase):
                 client.get(self.path)
             self.assertEqual(http.request.call_count, 3)
 
+    def test_overlapping_downloads_preserve_the_latest_parent_and_avoid_duplicate_publication(self):
+        # Complete a second release while the first importer is still waiting for data.
+        with patch.object(vision.Client, "get", side_effect=response):
+            original = dataset.sync(self.root)
+        next_version = []
+
+        def interrupted(*args):
+            with patch("dataset.download", vision.download), patch.object(
+                    vision.Client, "get", side_effect=lambda p: response(p, int("BTCUSDT-1d-2020-12" in p))):
+                next_version.append(dataset.sync(self.root, refresh=True))
+            with patch.object(vision.Client, "get", side_effect=response):
+                return vision.download(self.root, True, False)
+
+        with patch.object(dataset, "download", side_effect=interrupted):
+            last = dataset.sync(self.root, refresh=True)
+        self.assertNotEqual(next_version[0], original)
+        self.assertNotEqual(last, original)
+        self.assertEqual(dataset.latest(self.root), last)
+        for version, parent in ((last, next_version[0]), (next_version[0], original)):
+            release = json.loads((self.root / "versions" / version / "manifest.json").read_bytes())
+            self.assertEqual(release["parent"], parent)
+        self.assertEqual(dataset.sync(self.root), last)
+
     def test_sync_revision_failure_replay_and_tamper(self):
         with patch.object(vision.Client, "get", side_effect=response) as get:
             version = dataset.sync(self.root)

@@ -38,6 +38,10 @@ async function test() {
       return response({ queueStopped: true, test: true });
     },
   };
+  let content, filename;
+  env.Blob = Blob;
+  env.URL = { createObjectURL(blob) { content = blob; return "blob:local"; }, revokeObjectURL() {} };
+  env.document.createElement = () => ({ click() { filename = this.download; } });
   vm.runInNewContext(app, env);
   await flush();
   const button = element("queueStop"), start = element("start");
@@ -75,6 +79,17 @@ async function test() {
   assert.equal(start.disabled, false);
   assert.equal(element("queueResume").hidden, true);
   assert.equal(timers.size, 1);
+
+  // Both overview and trade downloads must preserve the scope after the dialog opens.
+  for (const demo of [true, false]) {
+    vm.runInNewContext('csv("BTC-sma-20-trades", [{fee:1.5}], ["fee"], ' + demo + ')', env);
+    assert.equal(filename, (demo ? "DEMO-" : "") + "BTC-sma-20-trades.csv");
+    assert.equal(await content.text(), demo ? "scope;fee\r\nDEMO;1,5" : "fee\r\n1,5");
+    vm.runInNewContext('report={source:"' + (demo ? "DEMO · Test" : "Binance Vision") +
+      '"};csv("overview", [], ["symbol"])', env);
+    assert.equal(filename, (demo ? "DEMO-" : "") + "overview.csv");
+    assert.equal(await content.text(), demo ? "scope;symbol" : "symbol");
+  }
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });
