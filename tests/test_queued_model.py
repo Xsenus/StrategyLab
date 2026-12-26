@@ -30,8 +30,7 @@ class ModeTests(unittest.TestCase):
                 select_candidates([], [], 1)
 
 
-@unittest.skipUnless(sys.platform == "win32", "Requires Windows AppContainer")
-class QueueModelTests(unittest.TestCase):
+class QueueFixture:
     @classmethod
     def setUpClass(cls):
         for project in (HOST, ROOT / "apps" / "StrategyLab.Data"):
@@ -58,6 +57,9 @@ class QueueModelTests(unittest.TestCase):
              sys.executable, self.data, "4096", option],
             cwd=self.home, env=env, input=payload, capture_output=True, timeout=timeout)
 
+
+@unittest.skipUnless(sys.platform == "win32", "Requires Windows AppContainer")
+class QueueModelTests(QueueFixture, unittest.TestCase):
     def invoke(self, day, success=True, *, enabled=True):
         job = dict(spec=dict(NIGHT, day=day), dataset=self.version, previous=[])
         reports = self.data / "search"

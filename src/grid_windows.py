@@ -16,7 +16,10 @@ MODULES = ("contracts", "dataset", "grid_exchange", "history", "indicators", "la
            "search_storage", "vision")
 
 
-def stage_runtime(folder):
+RESEARCH_MODULES = ("research", "night_verifier", "verify_research", "idea_catalog", "research_exchange")
+
+
+def stage_runtime(folder, *, research=False):
     import pandas
     sandbox.runtime(folder, include_model=False)
     packages = Path(pandas.__file__).resolve().parents[1]
@@ -29,11 +32,12 @@ def stage_runtime(folder):
         shutil.copyfile(sandbox._direct(packages / "six.py"), folder / "six.py")
     src = sandbox._direct(ROOT / "src")
     (folder / "src").mkdir()
-    for module in MODULES:
+    for module in MODULES + (RESEARCH_MODULES if research else ()):
         path = sandbox._direct(src / (module + ".py"))
         shutil.copyfile(path, folder / "src" / path.name)
     shutil.copyfile(sandbox._direct(src / "model_windows.py"), folder / "model_windows.py")
-    shutil.copyfile(sandbox._direct(src / "grid_entry.py"), folder / "entry.py")
+    entry = "research_entry.py" if research else "grid_entry.py"
+    shutil.copyfile(sandbox._direct(src / entry), folder / "entry.py")
     (folder / "protocol").mkdir()
     plan = sandbox._direct(ROOT / "protocol") / "search-v1.json"
     shutil.copyfile(sandbox._direct(plan), folder / "protocol" / plan.name)
