@@ -11,5 +11,6 @@
     <EmbeddedResource Include="../../protocol/search-v1.json" LogicalName="search-v1.json" />
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="registry-access.sql" LogicalName="registry-access.sql" />
+    <EmbeddedResource Include="registry-schema.sql" LogicalName="registry-schema.sql" />
   </ItemGroup>
 </Project>
