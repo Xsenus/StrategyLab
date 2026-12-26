@@ -143,7 +143,7 @@ def published(root, result):
 
 
 def build(root, raw, extra=None, *, previous=None):
-    archive, info = verify_registry(root, raw, previous=previous)
+    archive, info = verify_registry(root, raw, previous=previous, allow_unpublished=True)
     jobs = sorted(archive["jobs"], key=lambda j: (timestamp(j["created_at"]), j["id"]))
     origins, outside, pauses = declarations(extra, {j["id"] for j in jobs})
     results = {r["fingerprint"]: published(root, r) for r in archive["results"]}

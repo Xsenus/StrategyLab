@@ -81,6 +81,81 @@ class AttemptLedgerTests(unittest.TestCase):
         self.assertEqual(sum(c["decisions"].values()), 7)
         self.assertEqual(len(record["pauses"]), 2)
 
+    def test_before_first_publication_reconcile_cancellations_failures_and_manual_events(self):
+        cancelled = dict(self.jobs[0], state="cancelled", progress=0, attempts=0, fingerprint=None)
+        failed = dict(self.jobs[-1], attempts=3)
+        initial = vision.encode(dict(schema=1, jobs=[cancelled], results=[]))
+        later = vision.encode(dict(schema=1, jobs=[failed, cancelled], results=[]))
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.registry.local.json"
+            second = Path(tmp) / "second.registry.local.json"
+            with patch.object(backup, "database", return_value=initial) as call:
+                receipt = backup.execute("export-attempts", self.root, first)
+                call.assert_called_once_with("export", b"")
+            self.assertEqual(receipt, dict(status="ATTEMPTS_EXPORTED", jobs=1, results=0,
+                                           datasets=1, sha256=vision.sha(initial)))
+            options = dict(previous=first, previous_digest=receipt["sha256"])
+            with patch.object(backup, "database", return_value=later) as call:
+                receipt = backup.execute("export-attempts", self.root, second, **options)
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_DESTINATION"):
+                    backup.execute("export-attempts", self.root, second)
+                call.assert_called_once_with("export", b"")
+            events = Path(tmp) / "events.local.json"
+            events.write_bytes(vision.encode([self.events[0], *self.events[2:]]))
+            publication = ledger.export(self.root, second, receipt["sha256"],
+                                        events, vision.sha(events.read_bytes()), **options)
+            record = json.loads(Path(publication["ledger"]).read_bytes())
+            self.assertEqual(publication["checkedPreviousRegistry"], vision.sha(initial))
+            self.assertEqual((record["results"], record["counts"]["decisions"]), ({}, {}))
+            counts = record["counts"]
+            self.assertEqual((counts["jobs"], counts["unpublishedJobs"], counts["rows"]), (2, 2, 0))
+            self.assertEqual((counts["manualRejected"], counts["pauses"], counts["restarts"]), (1, 1, 2))
+            self.assertEqual([r["executions"] for r in record["requests"]], [0, 3])
+            self.assertTrue(all(r["published"] is None and r["sameResultAs"] is None for r in record["requests"]))
+            self.assertEqual(first.read_bytes(), initial)
+            self.assertEqual(second.read_bytes(), later)
+
+    def test_first_full_report_must_preserve_unpublished_jobs(self):
+        failed = self.jobs[-1]
+        previous = vision.encode(dict(schema=1, jobs=[failed], results=[]))
+        self.assertEqual(ledger.build(self.root, self.archive, previous=previous),
+                         ledger.build(self.root, self.archive))
+        for jobs in (self.jobs[:-1], [*self.jobs[:-1], dict(failed, error="TIMEOUT")]):
+            changed = vision.encode(dict(schema=1, jobs=jobs, results=self.results))
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_REGISTRY_CHANGED"):
+                ledger.build(self.root, changed, previous=previous)
+
+    def test_early_ledger_still_requires_complete_terminal_jobs_and_valid_links(self):
+        failed = self.jobs[-1]
+        for jobs, code in (([], "REGISTRY_SCHEMA"), ([dict(failed, state="queued")], "REGISTRY_ACTIVE"),
+                           ([self.jobs[0]], "REGISTRY_LINK"), ([dict(failed, lease="active")], "REGISTRY_ACTIVE"),
+                           ([dict(failed, fingerprint=self.jobs[0]["fingerprint"])], "REGISTRY_LINK"),
+                           ([failed, failed], "REGISTRY_DUPLICATE")):
+            raw = vision.encode(dict(schema=1, jobs=jobs, results=[]))
+            path = self.root / "invalid-early.registry.local.json"
+            with self.subTest(code=code), patch.object(backup, "database", return_value=raw):
+                with self.assertRaisesRegex(vision.DataError, code):
+                    backup.execute("export-attempts", self.root, path)
+                self.assertFalse(path.exists())
+                with self.assertRaisesRegex(vision.DataError, code):
+                    ledger.build(self.root, raw)
+
+    def test_early_ledger_is_not_a_backup_or_a_restore_drill(self):
+        raw = vision.encode(dict(schema=1, jobs=[self.jobs[-1]], results=[]))
+        path = self.root / "early.registry.local.json"
+        with patch.object(backup, "database", return_value=raw) as db:
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                backup.execute("export", self.root, path)
+            db.assert_called_once_with("export", b"")
+        self.assertFalse(path.exists())
+        path.write_bytes(raw)
+        with patch.object(backup, "database", side_effect=AssertionError("must not connect")):
+            for action in ("verify", "drill"):
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                    backup.execute(action, self.root, path, vision.sha(raw))
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                backup.verify(self.root, raw)
+
     def check_republished(self, report, code):
         body = vision.encode(report)
         digest = vision.sha(body)

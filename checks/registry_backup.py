@@ -356,7 +356,7 @@ def check_dataset(root, version, validation, locate):
     return check_copy(root, version, validation, {})
 
 
-def verified_snapshot(root, data, *, locate=False):
+def verified_snapshot(root, data, *, locate=False, allow_unpublished=False):
     # Use the same regular-file and directory checks as the portable bundle.
     if isinstance(root, Path):
         root = Members(root, None, {})
@@ -364,7 +364,7 @@ def verified_snapshot(root, data, *, locate=False):
     require(isinstance(archive, dict) and set(archive) == {"schema", "jobs", "results"}
             and type(archive["schema"]) is int and archive["schema"] == 1
             and isinstance(archive["jobs"], list) and isinstance(archive["results"], list)
-            and archive["jobs"] and archive["results"], "REGISTRY_SCHEMA")
+            and archive["jobs"] and (archive["results"] or allow_unpublished), "REGISTRY_SCHEMA")
     seen, versions, days = set(), {}, {}
     results, links = {}, {}
     for number, result in enumerate(archive["results"], 1):
@@ -476,12 +476,14 @@ def check_previous(archive, earlier):
                         raise DataError("TRIAL_REGISTRY_CHANGED")
 
 
-def verify_registry(root, data, *, previous=None, locate=False):
+def verify_registry(root, data, *, previous=None, locate=False, allow_unpublished=False):
+    # The attempt ledger may start before the first successful run. All other
+    # callers still need a publication to exercise backup and restore.
     with at(archive="current"):
-        archive, info = verified_snapshot(root, data, locate=locate)
+        archive, info = verified_snapshot(root, data, locate=locate, allow_unpublished=allow_unpublished)
     if previous is not None and previous != data:
         with at(archive="previous"):
-            earlier, _ = verified_snapshot(root, previous, locate=locate)
+            earlier, _ = verified_snapshot(root, previous, locate=locate, allow_unpublished=allow_unpublished)
             check_previous(archive, earlier)
     return archive, info
 
@@ -508,30 +510,32 @@ def execute(action, root, file, digest=None, *, previous=None, previous_digest=N
     require(not locate or action == "verify", "REGISTRY_ACTION")
     with at(archive="previous"):
         earlier = read_previous(previous, previous_digest)
-    if action == "export":
+    exporting = action in ("export", "export-attempts")
+    if exporting:
         require(file.name.endswith(".registry.local.json") and not file.exists(),
                 "REGISTRY_DESTINATION")
-        data = database(action, b"")
+        data = database("export", b"")
     else:
         require(action in ("verify", "drill"), "REGISTRY_ACTION")
         with at(archive="current"):
             data = verified(regular(file), require_id(digest))
-    _, info = verify_registry(root, data, previous=earlier, locate=locate)
+    _, info = verify_registry(root, data, previous=earlier, locate=locate,
+                              allow_unpublished=action == "export-attempts")
     if previous is not None:
         info["checkedPreviousRegistry"] = previous_digest
-    if action == "export":
+    if exporting:
         with file.open("xb") as out:
             out.write(data)
         verified(file, info["sha256"])
     elif action == "drill":
         require(database(action, data) == b"ROLLED_BACK", "REGISTRY_DRILL")
     return dict(info, status={"verify": "VERIFIED", "drill": "ROLLED_BACK",
-                             "export": "EXPORTED"}[action])
+                             "export": "EXPORTED", "export-attempts": "ATTEMPTS_EXPORTED"}[action])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("export", "verify", "drill"))
+    parser.add_argument("action", choices=("export", "export-attempts", "verify", "drill"))
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--file", required=True, type=Path)
     parser.add_argument("--sha256")
