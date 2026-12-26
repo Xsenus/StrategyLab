@@ -130,7 +130,7 @@ function detail() {
     ["После затрат", pct(r.net)], ["Удержание", pct(r.hold)], ["Разница, п.п.", fmt.format(r.net - r.hold)],
     ["Затраты, USDT", fmt.format(costs)], ["Макс. просадка", pct(-r.dd || 0)], ["Исполнено сделок", r.fills],
   ]);
-  chart();
+  chart();/* COMPARISON_LINK */
 }
 function chart() {
   const {run, data, r} = current;
