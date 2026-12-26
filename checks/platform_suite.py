@@ -1,4 +1,4 @@
-"""Run the platform unittest modules and surface individual failures in GitHub Checks."""
+"""Run unittest discovery or selected platform modules and surface individual failures in GitHub Checks."""
 from pathlib import Path
 import os
 import sys
@@ -10,9 +10,12 @@ def escape(text):
 
 
 def main():
-    # The tests use the same sibling imports as 'python -m unittest' in tests/.
+    # Keep project-root discovery and the platform jobs' sibling imports.
     sys.path.insert(0, str(Path.cwd()))
-    suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+    if len(sys.argv) == 3 and sys.argv[1] == "--discover":
+        suite = unittest.defaultTestLoader.discover(sys.argv[2])
+    else:
+        suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         for test, detail in result.failures + result.errors:
