@@ -68,7 +68,8 @@ class RegistrySchema(unittest.TestCase):
             with self.subTest(change=change):
                 self.db.execute("SAVEPOINT change")
                 try:
-                    self.assertGreater(self.db.execute(change).rowcount, 0)
+                    sql, params = (change, ()) if isinstance(change, str) else change
+                    self.assertGreater(self.db.execute(sql, params).rowcount, 0)
                     self.assertEqual(self.db.execute(SQL).fetchall(), [(expected,)])
                 finally:
                     self.db.execute("ROLLBACK TO change")
@@ -101,6 +102,25 @@ class RegistrySchema(unittest.TestCase):
                            "UPDATE pg_constraint SET confrelid=30 WHERE contype='f'",
                            "UPDATE pg_constraint SET oid='CHECK (true)' WHERE oid LIKE '%progress%'",
                            "INSERT INTO pg_constraint SELECT * FROM pg_constraint WHERE contype='f'")
+
+    def test_equivalent_active_predicates_require_manual_review(self):
+        # PostgreSQL 17 renders these differently from the expression in schema.sql.
+        # Neither variant means that a second active job was actually admitted.
+        update = "UPDATE pg_index SET indpred=? WHERE indpred IS NOT NULL"
+        swapped = "(state = ANY (ARRAY['queued'::text, 'running'::text]))"
+        expanded = "((state = 'running'::text) OR (state = 'queued'::text))"
+        self.check_changes("REGISTRY_UNIQUENESS", (update, (swapped,)), (update, (expanded,)))
+
+    def test_equivalent_state_check_requires_manual_review(self):
+        update = "UPDATE pg_constraint SET oid=? WHERE conrelid=10 AND oid LIKE 'CHECK ((state = ANY%'"
+        swapped = ("CHECK ((state = ANY (ARRAY['running'::text, 'queued'::text, 'completed'::text, "
+                   "'cancelled'::text, 'failed'::text])))")
+        self.check_changes("REGISTRY_CONSTRAINTS", (update, (swapped,)))
+
+    def test_reordered_columns_keep_their_contract(self):
+        # id and spec have no defaults. Swap only their physical positions.
+        self.check_changes("REGISTRY_OK",
+                           "UPDATE pg_attribute SET attnum=3-attnum WHERE attrelid=10 AND attnum IN (1,2)")
 
     def test_active_slot_and_other_unique_indexes(self):
         self.check_changes("REGISTRY_UNIQUENESS",
