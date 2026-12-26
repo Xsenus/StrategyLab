@@ -1,8 +1,18 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using Npgsql;
+
+if (args.Contains("--model-owner"))
+{
+    Environment.ExitCode = args.Length == 1 ? await ModelProfiles.OwnAsync() : 2;
+    return;
+}
+
+if (args.Contains("--recover-research"))
+{
+    Environment.ExitCode = await ReportReplay.Run(args);
+    return;
+}
 
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
@@ -167,20 +177,5 @@ app.MapPost("/api/jobs", async (Request request) =>
 });
 app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
-app.MapGet("/api/jobs/{id:guid}", async (Guid id) =>
-{
-    var digest = await registry.Digest(id);
-    return digest is null ? Results.NotFound() : Results.Bytes(paths.Summary(digest), "application/json");
-});
-app.MapGet("/api/jobs/{id:guid}/variants/{key}", async (Guid id, string key) =>
-{
-    var digest = await registry.Digest(id);
-    if (digest is null || !Regex.IsMatch(key, "^(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}$")) return Results.NotFound();
-    using var doc = JsonDocument.Parse(paths.Summary(digest));
-    foreach (var row in doc.RootElement.GetProperty("rows").EnumerateArray())
-        if (row.GetProperty("id").GetString() == key)
-            return Results.Bytes(paths.Artifact(digest, key, row.GetProperty("hash").GetString()!), "application/json");
-    return Results.NotFound();
-});
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();

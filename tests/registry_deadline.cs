@@ -2,7 +2,7 @@
 if (args is ["probe"])
 {
     foreach (var busyPool in new[] { false, true })
-    foreach (var phase in new[] { "history", "result" })
+    foreach (var phase in new[] { "history", "result", "state", "find", "enqueue", "claim", "pulse", "fail" })
     {
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         listener.Start();
@@ -19,9 +19,18 @@ if (args is ["probe"])
         var store = new Registry(pool, new QueueGate("synthetic"));
         var job = new Work(Guid.NewGuid(), Guid.NewGuid(), "{}", new string('d', 64));
         using var stop = new CancellationTokenSource();
-        Task operation = phase == "history"
-            ? store.Previous(new Storage("."), "2020-01-02", stop.Token)
-            : store.Complete(job, new string('a', 64), new string('b', 64), 1, stop.Token);
+        Task operation = phase switch
+        {
+            "history" => store.Previous(new Storage("."), "2020-01-02", stop.Token),
+            "result" => store.Complete(job, new string('a', 64), new string('b', 64), 1, stop.Token),
+            "state" => store.State(job.Id, stop.Token),
+            "find" => store.Find(job.Id, stop.Token),
+            "enqueue" => store.Enqueue(Nightly.ForDay("2020-01-02"), job.Dataset, token: stop.Token),
+            "claim" => store.Claim(stop.Token),
+            "pulse" => store.Pulse(job, 2, stop.Token),
+            "fail" => store.Fail(job, "ARTIFACT", stop.Token),
+            _ => throw new Exception("Invalid phase")
+        };
         using var peer = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
         // Withhold the first server response until cancellation has been observed.
         var bytes = await peer.GetStream().ReadAsync(new byte[256]).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
@@ -37,6 +46,9 @@ if (args is ["probe"])
         {
             Console.WriteLine(phase + (busyPool ? " pool" : " handshake") + " cancelled");
         }
+        // A cancelled admission must not hold the file lock until the peer responds.
+        using (var released = await new QueueGate("synthetic").Enter().WaitAsync(TimeSpan.FromSeconds(2)))
+            if (released.Length != 0) throw new Exception("Unexpected stop");
         listener.Stop();
         peer.Close();
         if (pending != null)

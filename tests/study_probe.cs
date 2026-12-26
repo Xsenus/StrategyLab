@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Routing;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 var builder = WebApplication.CreateBuilder();
 builder.Logging.ClearProviders();
@@ -18,15 +19,18 @@ static void Check(bool pass)
 {
     if (!pass) throw new Exception("Unexpected study API result");
 }
-async Task<JsonElement> Call(string route, int expected, string? id = null, string body = "", string? key = null)
+async Task<JsonElement> Call(string route, int expected, string? id = null, string body = "", string? key = null,
+    string? variant = null, byte[]? exact = null)
 {
     var ctx = new DefaultHttpContext { RequestServices = app.Services };
     var req = ctx.Request;
-    req.Method = route.StartsWith("/runs/") || route == "/studies/{id}" || route.StartsWith("GET ") ? "GET" : "POST";
+    req.Method = route.StartsWith("/runs/") || route.StartsWith("/api/jobs/") ||
+        route == "/studies/{id}" || route.StartsWith("GET ") ? "GET" : "POST";
     req.ContentType = "application/json";
     req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
     req.ContentLength = req.Body.Length;
     if (id != null) req.RouteValues["id"] = id;
+    if (variant != null) req.RouteValues["key"] = variant;
     if (key != null) req.Headers["Idempotency-Key"] = key;
     using var output = new MemoryStream();
     ctx.Response.Body = output;
@@ -35,6 +39,8 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
     { ctx.Response.StatusCode = 503; } // Same storage errors as the panel middleware.
     if (expected == 0 ? ctx.Response.StatusCode is not (200 or 409) : ctx.Response.StatusCode != expected)
         throw new Exception($"{route} status {ctx.Response.StatusCode}, expected {expected}");
+    if (exact != null) Check(output.ToArray().SequenceEqual(exact));
+    if (expected is 404 or 503 && route.StartsWith("/api/jobs/")) Check(output.Length == 0);
     return output.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(output.ToArray());
 }
 static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
@@ -78,6 +84,7 @@ async Task ProbeFreeze(string plan, bool reject)
     db.Job = null;
     await Call(route, 404, id, body, key);
     foreach (var invalid in new[] { job with { State = "running" }, job with { State = "cancelled" },
+        job with { Spec = JsonElement.Parse(job.Spec.GetRawText()[..^1] + ",\"day\":null}") },
         job with { Dataset = plan }, job with { Variants = 35 }, job with { Digest = null } })
     {
         db.Job = invalid;
@@ -130,6 +137,131 @@ async Task ProbeFreeze(string plan, bool reject)
     Console.WriteLine(current.GetRawText());
 }
 
+const string direct = "/api/jobs/{id:guid}", variantRoute = direct + "/variants/{key}";
+
+async Task ProbeHistory(string protocol)
+{
+    // Build separate nights with real hashes. No order or shared dataset is assumed.
+    RunInfo Night(string day, int startPeriod, string[] previous, string? proposalDay = null)
+    {
+        var spec = Spec.Research(day);
+        var snapshotId = Hash(Encoding.UTF8.GetBytes(day));
+        var files = Enumerable.Range(startPeriod, 3).Select(n => $"BTC-sma-and-momentum-{n}")
+            .ToDictionary(id => id, id => JsonSerializer.SerializeToUtf8Bytes(new { id }));
+        var report = JsonSerializer.SerializeToUtf8Bytes(new {
+            dataset = snapshotId, spec, protocol, fingerprint = snapshotId,
+            research = new { model = false, previous },
+            rows = files.Select(pair => new {
+                id = pair.Key, hash = Hash(pair.Value),
+                proposal = new { id = pair.Key, arm = "baseline", day = proposalDay ?? day }
+            })
+        }, Study.Format);
+        var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(report))).FullName;
+        File.WriteAllBytes(Path.Combine(dir, "summary.json"), report);
+        foreach (var (id, data) in files) File.WriteAllBytes(Path.Combine(dir, id + ".json"), data);
+        return new RunInfo(Request.ResearchId(day), "completed", JsonSerializer.SerializeToElement(spec, Study.Format),
+            DateTime.UnixEpoch, DateTime.UnixEpoch, 100, 1, null, snapshotId, files.Count, Hash(report), snapshotId);
+    }
+    var first = Night("2020-02-28", 5, []);
+    string[] earlier = ["BTC-sma-and-momentum-5", "BTC-sma-and-momentum-6", "BTC-sma-and-momentum-7"];
+    var next = Night("2020-02-29", 8, earlier);
+    var twoNights = new[] { next, first };
+    var expectedKeys = earlier.Concat(["BTC-sma-and-momentum-8", "BTC-sma-and-momentum-9", "BTC-sma-and-momentum-10"]);
+    string[] History(string day, IEnumerable<RunInfo> jobs) =>
+        ReportFiles.Previous(storage, jobs, day, CancellationToken.None);
+    Check(History("2020-02-28", twoNights).Length == 0);
+    Check(History("2020-02-29", twoNights).SequenceEqual(earlier));
+    Check(History("2020-03-01", twoNights).SequenceEqual(expectedKeys.Order(StringComparer.Ordinal)));
+    void RejectHistory(params RunInfo[] jobs)
+    {
+        try { History("2020-03-01", jobs); throw new Exception("Invalid history accepted"); }
+        catch (InvalidDataException) { }
+    }
+    // An equally sized grid passport alone must not hide a night. A real
+    // grid has a matching summary and contributes no exclusions. Its variant
+    // files are intentionally absent in this probe.
+    var grid = new Spec("explore", "BTC", "sma", 5, 7, 1);
+    var passport = JsonSerializer.SerializeToElement(grid, Study.Format);
+    RejectHistory(first, next with { Spec = passport });
+    var gridBytes = JsonSerializer.SerializeToUtf8Bytes(new {
+        dataset = next.Dataset, spec = grid, protocol, fingerprint = next.Fingerprint,
+        rows = Enumerable.Range(5, 3).Select(n => new { id = $"BTC-sma-{n}", hash = Hash([(byte)n]) })
+    }, Study.Format);
+    var gridRun = next with { Id = Guid.NewGuid(), Spec = passport, Digest = Hash(gridBytes) };
+    var gridDir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", gridRun.Digest!));
+    File.WriteAllBytes(Path.Combine(gridDir.FullName, "summary.json"), gridBytes);
+    Check(History("2020-03-01", [first, gridRun, gridRun with { Id = Guid.NewGuid() }]).SequenceEqual(earlier));
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(), Dataset = first.Dataset });
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(), Fingerprint = first.Fingerprint });
+    RejectHistory(first, gridRun, gridRun with { Id = Guid.NewGuid(),
+        Spec = JsonSerializer.SerializeToElement(grid with { Symbol = "ETH" }, Study.Format) });
+    foreach (var bad in new[] {
+        "{}", "null", "[]", "false", """{"mode":"unknown"}""", """{"mode":"explore","day":null}""",
+        """{"mode":"explore","symbol":"ALL","family":"all","min":5,"max":44,"step":1,"day":null}""",
+        """{"mode":"unknown","symbol":"ALL","family":"combined","min":5,"max":120,"step":1}"""
+    })
+    {
+        try { RejectHistory(first, next with { Spec = JsonElement.Parse(bad) }); }
+        catch (JsonException) { }
+    }
+    RejectHistory(first, gridRun with { Variants = 2 });
+    // The digest, passport, count and row IDs agree. Only mode-specific
+    // fields distinguish these from the legitimate three-row grid.
+    foreach (var field in new[] { "research", "proposal" })
+    {
+        var mixed = JsonNode.Parse(gridBytes)!;
+        if (field == "research")
+            mixed[field] = new JsonObject { ["previous"] = new JsonArray(), ["model"] = false };
+        else
+            mixed["rows"]![2]![field] = null;
+        var body = JsonSerializer.SerializeToUtf8Bytes(mixed, Study.Format);
+        var dir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(body)));
+        File.WriteAllBytes(Path.Combine(dir.FullName, "summary.json"), body);
+        RejectHistory(first, gridRun with { Digest = Hash(body) });
+
+        // Conversely a night requires both objects, before any detail I/O.
+        var night = JsonNode.Parse(storage.Summary(next.Digest!))!;
+        var source = field == "research" ? night : night["rows"]![2]!;
+        foreach (var missing in new[] { true, false })
+        {
+            if (missing) Check(source.AsObject().Remove(field));
+            else source[field] = null;
+            var damaged = JsonSerializer.SerializeToUtf8Bytes(night, Study.Format);
+            var nightDir = Directory.CreateDirectory(Path.Combine(storage.Root, "search", Hash(damaged)));
+            File.WriteAllBytes(Path.Combine(nightDir.FullName, "summary.json"), damaged);
+            try
+            {
+                ReportFiles.Published(storage, next with { Digest = Hash(damaged) });
+                throw new Exception("Incomplete research accepted");
+            }
+            catch (InvalidDataException) { }
+        }
+    }
+    RejectHistory(next);
+    RejectHistory(first, first);
+    RejectHistory(first, next with { Id = Guid.NewGuid() });
+    RejectHistory(first, next with { Digest = null });
+    RejectHistory(first, next with { Variants = 1 });
+    RejectHistory(first, next with { Fingerprint = new string('0',64) });
+    RejectHistory(first, next with { Dataset = first.Dataset });
+    RejectHistory(first, next with { Spec = JsonSerializer.SerializeToElement(Spec.Research("2020-02-30"), Study.Format) });
+    RejectHistory(first, Night("2020-02-29", 8, []));
+    RejectHistory(first, Night("2020-02-29", 8, [..earlier, earlier[0]]));
+    RejectHistory(first, Night("2020-02-29", 6, earlier));
+    RejectHistory(first, Night("2020-02-29", 8, earlier, "2020-03-01"));
+    db.Job = next;
+    await Call(direct, 200, next.Id.ToString());
+    await Call(variantRoute, 200, next.Id.ToString(), variant:"BTC-sma-and-momentum-8");
+    File.AppendAllText(Path.Combine(storage.Root, "search", first.Digest!, earlier[0] + ".json"), "!");
+    RejectHistory(first, next);
+    Console.WriteLine("STUDY_HISTORY_PASS");
+}
+
+if (args is [var plan, "history"])
+{
+    await ProbeHistory(plan);
+    return;
+}
 if (args.Length == 2)
 {
     await ProbeFreeze(args[0], args[1] == "reject");
@@ -214,6 +346,17 @@ File.Delete(pinnedPath);
 await Call(start, 404, study, key:"not-the-original");
 Check(!File.Exists(pinnedPath) && db.Count == 1);
 var jobBeforeRestore = db.Job!;
+// The file API reads the same stored passport even for already completed research.
+foreach (var day in new[] { "2020-02-29", "2026-02-29", "2026-04-31", "20260210", "2026-1-02", "2026-02-01 " })
+{
+    var research = new Spec("research", "ALL", "combined", 5, 120, 1, day);
+    var stored = Study.StoredSpec(JsonSerializer.SerializeToElement(research, Study.Format));
+    Check(stored == (day == "2020-02-29" ? research : null));
+}
+var nullDay = JsonElement.Parse(jobBeforeRestore.Spec.GetRawText()[..^1] + ",\"day\":null}");
+db.Job = jobBeforeRestore with { Spec = nullDay };
+await Call(start, 409, study, key:"first");
+Check(!File.Exists(pinnedPath) && db.Count == 1);
 db.Job = jobBeforeRestore with { Dataset = new string('0',64) };
 try { await Call(start, 200, study, key:"first"); throw new Exception("Recovered wrong snapshot"); }
 catch (InvalidDataException) { }
@@ -231,6 +374,9 @@ db.RefuseSubmission = true; // Simulates a busy registry. See checks/study_queue
 await Call(start, 409, study, key:"other");
 Check((await Call(start, 200, study, key:"first")).GetProperty("id").GetString() == run);
 await Call(get, 404, Guid.NewGuid().ToString());
+await Call(direct, 404, Guid.NewGuid().ToString());
+await Call(direct, 404, run);
+await Call(variantRoute, 404, run, variant:"BTC-sma-5");
 await Call(artifacts, 409, run);
 await Call("/jobs/{id:guid}/cancel", 200, run);
 Check((await Call(get, 200, run)).GetProperty("state").GetString() == "cancelled");
@@ -256,6 +402,24 @@ Check(published.GetProperty("protocol").GetString() == protocol);
 Check(published.GetProperty("units").GetProperty("edge").GetString() == "bp/day");
 await Call(artifacts + "/bootstrap", 404, run);
 var completed = db.Job;
+await Call(direct, 200, run, exact:summary);
+await Call(variantRoute, 200, run, variant:row.id, exact:bytes);
+await Call(variantRoute, 404, run, variant:"ETH-sma-5");
+await Call(variantRoute, 404, run, variant:"invalid");
+foreach (var broken in new[] {
+    completed with { Spec = nullDay }, completed with { Digest = null },
+    completed with { Variants = 2 }, completed with { Fingerprint = new string('b', 64) },
+    completed with { Dataset = new string('c', 64) } })
+{
+    db.Job = broken;
+    await Call(direct, 503, run);
+    await Call(variantRoute, 503, run, variant:row.id);
+}
+db.Job = completed with { Spec = nullDay };
+await Call(start, 409, study, key:"first");
+await Call(artifacts, 503, run);
+await Call(artifacts + "/bootstrap", 503, run);
+db.Job = completed;
 async Task RejectSummary(object invalid, Spec spec, int count)
 {
     var bad = JsonSerializer.SerializeToUtf8Bytes(invalid, Study.Format);
@@ -264,10 +428,20 @@ async Task RejectSummary(object invalid, Spec spec, int count)
     File.WriteAllBytes(Path.Combine(dir, "summary.json"), bad);
     File.WriteAllBytes(Path.Combine(dir, row.id + ".json"), bytes);
     db.Job = completed with { Digest = key, Variants = count, Spec = JsonSerializer.SerializeToElement(spec, Study.Format) };
+    await Call(direct, 503, run);
+    await Call(variantRoute, 503, run, variant:row.id);
     try { await Call(artifacts, 200, run); throw new Exception("Inconsistent report accepted"); }
     catch (InvalidDataException) { }
     db.Job = completed;
 }
+await RejectSummary(new { dataset = version, spec = nullDay, rows = new[] {row},
+    protocol, fingerprint = Hash(bytes) }, request.Passport, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
+    research = new { previous = Array.Empty<string>(), model = false }, protocol, fingerprint = Hash(bytes) },
+    request.Passport, 1);
+await RejectSummary(new { dataset = version, spec = request.Passport,
+    rows = new[] {new {row.id, row.hash, proposal = new {row.id, arm = "baseline", day = "2020-02-29"}}},
+    protocol, fingerprint = Hash(bytes) }, request.Passport, 1);
 // Internally consistent files and registry. Only the protocol is not pinned.
 await RejectSummary(new { dataset = version, spec = request.Passport, rows = new[] {row},
     protocol = Hash(bytes), fingerprint = Hash(bytes) }, request.Passport, 1);
@@ -292,8 +466,21 @@ var controls = (from symbol in new[] { "BTC", "ETH" }
                 where validation.Passport.Includes(id)
                 select id).ToDictionary(id => id, id => JsonSerializer.SerializeToUtf8Bytes(new { id }));
 Check(controls.Count == 36);
-var bootstrap = "[]"u8.ToArray();
-foreach (var declared in new[] { protocol, Hash(bytes) })
+var samples = new[] { "7", "14", "28" }.ToDictionary(k => k, k => new double[1999]);
+var valid = JsonSerializer.SerializeToUtf8Bytes(samples);
+var text = Encoding.UTF8.GetString(valid);
+foreach (var (declared, bootstrap, status) in new[]
+{
+    (protocol, valid, 200),
+    (Hash(bytes), valid, 503),
+    (protocol, "{"u8.ToArray(), 503),
+    (protocol, "[]"u8.ToArray(), 503),
+    (protocol, Encoding.UTF8.GetBytes("{\"7\":[]," + text[1..]), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("\"28\"", "\"29\"")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,0,", "[0,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[1e999,")), 503),
+    (protocol, Encoding.UTF8.GetBytes(text.Replace("[0,", "[\"0\",")), 503)
+})
 {
     var report = JsonSerializer.SerializeToUtf8Bytes(new {
         validation.Dataset, spec = validation.Passport, protocol = declared,
@@ -306,10 +493,14 @@ foreach (var declared in new[] { protocol, Hash(bytes) })
     foreach (var (id, data) in controls) File.WriteAllBytes(Path.Combine(dir, id + ".json"), data);
     db.Job = completed with { Digest = Hash(report), Variants = 36, Dataset = validation.Dataset,
         Spec = JsonSerializer.SerializeToElement(validation.Passport, Study.Format) };
-    foreach (var route in new[] { artifacts, artifacts + "/bootstrap" })
+    foreach (var route in new[] { artifacts, artifacts + "/bootstrap", direct })
+        await Call(route, status, run);
+    await Call(variantRoute, status, run, variant:controls.Keys.First());
+    if (status == 200)
     {
-        try { await Call(route, 200, run); Check(declared == protocol); }
-        catch (InvalidDataException) when (declared != protocol) { }
+        File.AppendAllText(Path.Combine(dir, controls.Keys.Last() + ".json"), "!");
+        await Call(direct, 503, run);
+        await Call(variantRoute, 503, run, variant:controls.Keys.First());
     }
 }
 db.Job = completed;
@@ -317,6 +508,8 @@ Check(validation.Passport.Includes("ETH-momentum-150") && validation.Passport.In
 Check(!validation.Passport.Includes("BTC-momentum-149") && !validation.Passport.Includes("ETH-rsi-120"));
 Check(!(request.Passport with { Min = 5, Max = 10, Step = 5 }).Includes("BTC-sma-6"));
 File.AppendAllText(detail, "!");
+await Call(direct, 503, run);
+await Call(variantRoute, 503, run, variant:row.id);
 try { await Call(artifacts, 200, run); throw new Exception("Corruption ignored"); }
 catch (InvalidDataException) { }
 File.AppendAllText(Path.Combine(storage.Root,"studies",study+".json"), "!");

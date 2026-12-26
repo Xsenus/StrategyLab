@@ -3,14 +3,193 @@
 import json
 from math import isfinite
 
+import numpy as np
+
+from portfolio import INITIAL
 from search_storage import publication_lock, save_block
-from vision import DataError, sha
+from vision import DAY, START, DataError, sha
 
 BLOCK = 8
+ROW_FIELDS = frozenset(
+    "id symbol family period core edge net dd hold holdDD cycles fills turnover sharpe "
+    "windows wins hash stress late status reasons spark".split()
+)
+DETAIL_FIELDS = frozenset("id metrics curve hold trades prices stress late".split())
+METRIC_FIELDS = frozenset(
+    "gross_pct net_pct liquidated_pct max_dd_pct longest_underwater_days cagr_pct "
+    "volatility_pct sharpe fills cycles turnover invested_pct".split()
+)
+TRADE_FIELDS = frozenset("day signal close action fee cash quantity equity".split())
+
+
+def compact(value):
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+
+
+def number(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
+def valid_metrics(metrics):
+    if type(metrics) is not dict or metrics.keys() != METRIC_FIELDS:
+        return False
+    for field, value in metrics.items():
+        if field in ("cycles", "fills", "longest_underwater_days"):
+            if type(value) is not int or value < 0:
+                return False
+        elif value is None and field in ("liquidated_pct", "cagr_pct", "sharpe"):
+            continue
+        elif not number(value):
+            return False
+    return True
+
+
+def validate_record(record, choice, days):
+    """Only unclassified grid rows are eligible for restart, even in validation mode."""
+    if type(record) is not list or len(record) != 3:
+        raise ValueError()
+    row, body, delta = record
+    symbol, family, period, core = choice
+    key = f"{symbol[:3]}-{family}-{period}"
+    if (type(row) is not dict or row.keys() != ROW_FIELDS
+            or row["id"] != key or row["symbol"] != symbol or row["family"] != family
+            or type(row["period"]) is not int or row["period"] != period or row["core"] is not core
+            or row["status"] != "EXPLORE" or row["reasons"] != []
+            or not all(number(row[k]) for k in ("stress", "late"))
+            or not (row["sharpe"] is None or number(row["sharpe"]))
+            or type(delta) is not list or len(delta) != days or not all(map(number, delta))):
+        raise ValueError()
+    raw = body.encode()
+    detail = json.loads(raw)
+    if (sha(raw) != row["hash"] or type(detail) is not dict or detail.keys() != DETAIL_FIELDS
+            or compact(detail) != raw or detail["id"] != key
+            or not all(valid_metrics(detail[k]) for k in ("metrics", "stress", "late"))
+            or row["sharpe"] != detail["metrics"]["sharpe"]
+            or type(detail["trades"]) is not list
+            or any(type(t) is not dict or t.keys() != TRADE_FIELDS for t in detail["trades"])):
+        raise ValueError()
+
+
+def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(), code="CHECKPOINT_INVALID"):
+    """Reconcile a sparse base-case ledger without recomputing the strategy.
+
+    Checkpoints and queue replies must also match the pinned candles and
+    daily excess returns. A portable view may have only the published files.
+    """
+    try:
+        _account(row, detail, begin, days, bars, delta, windows)
+    except (ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError) as exc:
+        raise DataError(code) from exc
+
+
+def _account(row, detail, begin, days, bars, delta, windows):
+    def require(ok):
+        if not ok:
+            raise ValueError("Invalid account")
+
+    def check(value, expected):
+        require(type(value) in (float, int) and isfinite(value) and value == expected)
+
+    def series(values, expected):
+        require(type(values) is list and len(values) == len(expected))
+        for value, point in zip(values, expected):
+            check(value, point)
+
+    prices, trades, metrics = detail["prices"], detail["trades"], detail["metrics"]
+    require(type(prices) is list and len(prices) == days and type(trades) is list and len(trades) < days)
+    # The published base case is all-in/all-out at 10 bps. Do not infer the
+    # fee rate from the same fields whose consistency is being checked.
+    rate = 10 / 10_000
+    cash = peak = INITIAL
+    units = turnover = worst = 0.0
+    hold_units = None
+    curve, hold = [], []
+    cursor = fills = cycles = invested = 0
+    first = (begin - START).days
+    if bars is not None:
+        require(first > 0 and len(bars) == first + days)
+    for i, price in enumerate(prices):
+        require(type(price) in (int, float) and isfinite(price) and price > 0)
+        day = begin + i * DAY
+        last = i == days - 1
+        invested += units > 0
+        if bars is not None:
+            bar = bars[first + i]
+            require(bar["day_utc"] == str(day) and price == float(bar["close"]))
+            require(bar["tradable"] in ("true", "false"))
+            tradable = bar["tradable"] == "true"
+            if hold_units is None and tradable and not last:
+                hold_units = (INITIAL / (1 + rate)) / price
+            hold.append(INITIAL if hold_units is None else hold_units * price)
+        if cursor < len(trades) and trades[cursor]["day"] == str(day):
+            trade = trades[cursor]
+            cursor += 1
+            require(not last and trade["signal"] == str(day - DAY))
+            check(trade["close"], price)
+            action = trade["action"]
+            if bars is not None:
+                require((action != "BLOCKED") == tradable)
+            notional = 0.0
+            if action == "BUY":
+                require(units == 0 and cash > 0)
+                notional = cash / (1 + rate)
+                units, cash = notional / price, 0.0
+            elif action == "SELL":
+                require(units > 0)
+                notional = units * price
+                cash, units = notional - notional * rate, 0.0
+                cycles += 1
+            else:
+                require(action == "BLOCKED")
+            charge = notional * rate
+            equity = cash + units * price
+            check(trade["quantity"], units)
+            check(trade["cash"], cash)
+            check(trade["fee"], charge)
+            check(trade["equity"], equity)
+            turnover += notional / (equity + charge)
+            fills += action != "BLOCKED"
+        equity = cash + units * price
+        peak = max(peak, equity)
+        worst = max(worst, 1 - equity / peak)
+        curve.append(equity)
+    # Unconsumed events include duplicate, reordered and out-of-period dates.
+    require(cursor == len(trades))
+    balances = np.asarray(curve)
+    series(detail["curve"], balances.round(4))
+    series(row["spark"], balances[np.linspace(0, days - 1, 45, dtype=int)].round(2))
+    for key, expected in (("fills", fills), ("cycles", cycles)):
+        require(type(metrics[key]) is int and type(row[key]) is int and metrics[key] == row[key] == expected)
+    for key, field, expected in (("net_pct", "net", 100 * (curve[-1] / INITIAL - 1)),
+                                 ("max_dd_pct", "dd", 100 * worst),
+                                 ("turnover", "turnover", turnover)):
+        check(metrics[key], expected)
+        check(row[field], expected)
+    check(metrics["invested_pct"], 100 * invested / (days - 1))
+    if bars is not None:
+        benchmark = np.asarray(hold)
+        series(detail["hold"], benchmark.round(4))
+        check(row["hold"], 100 * (hold[-1] / INITIAL - 1))
+        peaks = np.maximum.accumulate(np.r_[INITIAL, benchmark])[1:]
+        check(row["holdDD"], 100 * float((1 - benchmark / peaks).max()))
+        returns = balances / np.r_[INITIAL, balances[:-1]] - 1
+        excess = returns - (benchmark / np.r_[INITIAL, benchmark[:-1]] - 1)
+        series(delta, excess)
+        check(row["edge"], float(excess.mean() * 10_000))
+        edges = [float(excess[(b - begin).days:(c - begin).days].mean() * 10_000) for _, b, c in windows]
+        series(row["windows"], edges)
+        require(type(row["wins"]) is int and row["wins"] == sum(x > 0 for x in edges))
 
 
 class Checkpoints:
-    def __init__(self, base, fingerprint, choices, days):
+    def __init__(self, base, fingerprint, choices, days, *, record_error="CHECKPOINT_INVALID"):
+        self.record_error = record_error
         self.base = base
         self.fingerprint = fingerprint
         self.choices = choices
@@ -21,27 +200,31 @@ class Checkpoints:
     def path(self, offset):
         return self.base / f".resume-{self.fingerprint}-{offset:03d}.json"
 
+    def check_record(self, index, record):
+        try:
+            if type(index) is not int or not 0 <= index < len(self.choices):
+                raise ValueError()
+            validate_record(record, self.choices[index], self.days)
+        except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+            raise DataError(self.record_error) from error
+
     def decode(self, raw, start):
         try:
             checksum, data = raw.split(b"\n", 1)
             if checksum != sha(data).encode("ascii"):
                 raise ValueError()
-            fingerprint, offset, records = json.loads(data)
+            fields = json.loads(data)
+            fingerprint, offset, records = fields
             grid = self.choices[start:start + BLOCK]
-            if (fingerprint, offset, len(records)) != (self.fingerprint, start, len(grid)):
+            if (type(fields) is not list or compact(fields) != data or fingerprint != self.fingerprint
+                    or type(offset) is not int or offset != start or type(records) is not list
+                    or not grid or len(records) != len(grid)):
                 raise ValueError()
-            for (row, body, delta), (symbol, family, period, core) in zip(records, grid):
-                key = f"{symbol[:3]}-{family}-{period}"
-                if (row["id"], row["symbol"], row["family"], row["period"], row["core"]) != (
-                    key, symbol, family, period, core
-                ):
-                    raise ValueError()
-                if (sha(body.encode()) != row["hash"] or json.loads(body)["id"] != key
-                        or len(delta) != self.days or not all(isfinite(x) for x in delta)):
-                    raise ValueError()
-            return records
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+        except (ValueError, TypeError, ArithmeticError, RecursionError) as error:
             raise DataError("CHECKPOINT_INVALID") from error
+        for index, record in enumerate(records, start):
+            self.check_record(index, record)
+        return records
 
     def load(self):
         found = {}
@@ -66,10 +249,12 @@ class Checkpoints:
         if len(self.pending) < BLOCK and index + 1 < len(self.choices):
             return
         start = index + 1 - len(self.pending)
-        data = json.dumps([self.fingerprint, start, self.pending], ensure_ascii=False,
-                          separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+        data = compact([self.fingerprint, start, self.pending])
         raw = sha(data).encode("ascii") + b"\n" + data
         self.pending.clear()
+        self.store(start, raw)
+
+    def store(self, start, raw):
         path = self.path(start)
         if save_block(path, raw):
             self.blocks[path] = sha(raw)

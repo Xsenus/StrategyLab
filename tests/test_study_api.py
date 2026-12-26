@@ -119,6 +119,10 @@ class StudyApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIn("STUDY_ROUTES_PASS", run_probe(self.dll, tmp))
 
+    def test_previous_nights_across_snapshots_reject_missing_duplicate_or_changed_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("STUDY_HISTORY_PASS", run_probe(self.dll, tmp, "history"))
+
     def test_freeze_race_replay_and_ranking(self):
         for empty in (True, False):
             with self.subTest(empty=empty), tempfile.TemporaryDirectory() as tmp:
