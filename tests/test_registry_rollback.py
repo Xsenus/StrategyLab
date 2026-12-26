@@ -123,6 +123,11 @@ class RegistryRollback(unittest.TestCase):
         observer = "_ = ObserveLateRead(reading);"
         assert runner.count(observer) == 1
         runner = runner.replace(observer, "Probe.LateReport = ObserveLateRead(reading);")
+        # Mark the return to the caller, independent of the final lease check.
+        # Entering the last file read is too early: periodic renewals still run.
+        verified = "}, Pulse, token);"
+        assert runner.count(verified) == 1
+        runner = runner.replace(verified, verified + " Probe.ReportVerified = verified != null;")
         runner = runner.replace("Process.Start(start)", "Probe.Start(start)")
         runner = runner.replace("WorkerPipe.Send(worker,", "Probe.Send(worker,")
         runner = runner.replace("worker.Kill(entireProcessTree: true)", "Probe.Kill(worker)")
