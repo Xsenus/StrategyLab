@@ -21,6 +21,13 @@ DECISIONS = {
 }
 
 
+def semantic_rule(symbol, family, period):
+    components = sorted(family.split("-and-"))
+    return dict(symbol=symbol, period=period, components=components,
+                operator="AND" if len(components) > 1 else "single",
+                interval="1d", execution="next_close", portfolio="spot_long_or_cash")
+
+
 def identity(row, *, grid_rows=None):
     symbol, family, period = row["symbol"], row["family"], row["period"]
     require(symbol in SYMBOLS and family in FAMILIES and type(period) is int, "TRIAL_RULE")
@@ -32,10 +39,7 @@ def identity(row, *, grid_rows=None):
         require(type(row["core"]) is bool and key in grid_rows, "TRIAL_GRID")
     canonical = candidate(symbol, family, period)
     require(row["id"] == canonical["id"], "TRIAL_ID")
-    components = sorted(family.split("-and-"))
-    rule = dict(symbol=symbol, period=period, components=components,
-                operator="AND" if len(components) > 1 else "single",
-                interval="1d", execution="next_close", portfolio="spot_long_or_cash")
+    rule = semantic_rule(symbol, family, period)
     return dict(**canonical, semanticKey=sha(encode(rule)))
 
 
@@ -127,6 +131,41 @@ def night_pool(study, training):
     return pool - excluded
 
 
+def recorded_catalog(study, dataset):
+    # Pre-L29 reports have no catalog or passports. Never reconstruct old
+    # source digests from the code installed on the reviewing machine.
+    if "catalog" not in study:
+        return None
+    catalog = study["catalog"]
+    require(isinstance(catalog, dict) and catalog.get("schema") == "idea-catalog-v1"
+            and catalog.get("dataset") == dataset
+            and isinstance(catalog.get("sources"), dict)
+            and isinstance(catalog.get("implementation"), dict), "TRIAL_CATALOG")
+    for digest in catalog["implementation"].values():
+        require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest), "TRIAL_CATALOG")
+    return sha(encode(catalog))
+
+
+def check_passport(proposal, idea, study, catalog_id):
+    if catalog_id is None:
+        require("passport" not in proposal, "TRIAL_PASSPORT")
+        return
+    ticket = proposal.get("passport")
+    require(isinstance(ticket, dict) and ticket.get("schema") == "idea-v1"
+            and ticket.get("proposedOn") == proposal["day"]
+            and ticket.get("catalogSha256") == catalog_id, "TRIAL_PASSPORT")
+    require(ticket.get("semanticKey") == idea["semanticKey"], "TRIAL_KEY")
+    rule = semantic_rule(idea["symbol"], idea["family"], idea["period"])
+    # Canonical JSON distinguishes integers from floats and booleans.
+    require(encode({k: ticket.get(k) for k in rule}) == encode(rule), "TRIAL_PASSPORT")
+    catalog = study["catalog"]
+    for component in ticket["components"]:
+        source = catalog["sources"].get(component)
+        require(isinstance(source, dict) and isinstance(source.get("modules"), list) and source["modules"]
+                and all(isinstance(m, str) and m in catalog["implementation"] for m in source["modules"]),
+                "TRIAL_CATALOG")
+
+
 def published(root, result, *, expected_previous=None):
     folder = root / "search" / require_id(result["digest"])
     raw = verified(folder / "summary.json", result["digest"])
@@ -144,6 +183,7 @@ def published(root, result, *, expected_previous=None):
         require(len(training) == len(expected) and
                 {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
         available = night_pool(study, training)
+        catalog_id = recorded_catalog(study, report["dataset"])
         if expected_previous is not None:
             require(set(study["previous"]) == expected_previous, "TRIAL_HISTORY")
     else:
@@ -161,8 +201,7 @@ def published(root, result, *, expected_previous=None):
                     and arm in ("baseline", "researcher") and proposal["id"] == idea["id"]
                     and proposal["day"] == spec["day"], "TRIAL_NIGHT")
             available.remove(idea["id"])
-            if "passport" in proposal:
-                require(proposal["passport"]["semanticKey"] == idea["semanticKey"], "TRIAL_KEY")
+            check_passport(proposal, idea, study, catalog_id)
         else:
             arm = "grid" if row["core"] else "neighbor"
             expected.remove((row["symbol"], row["family"], row["period"], row["core"]))

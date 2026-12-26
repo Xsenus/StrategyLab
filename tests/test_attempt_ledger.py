@@ -1,5 +1,6 @@
 """Receipt reconciliation on synthetic snapshots. No database or external services."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -85,12 +86,12 @@ class AttemptLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(vision.DataError, code):
             ledger.published(self.root, dict(digest=digest, fingerprint=report["fingerprint"]))
 
-    def test_conflicting_critic_blocks_ledger_even_if_the_hash_is_updated(self):
-        result = self.results[1]
-        source = self.root / "search" / result["digest"]
-        report = json.loads((source / "summary.json").read_bytes())
-        row = report["rows"][0]
-        row["critic"]["verdict"] = "REJECT" if row["status"] == "INVESTIGATE" else "INVESTIGATE"
+    def night_report(self):
+        folder = self.root / "search" / self.results[1]["digest"]
+        return json.loads((folder / "summary.json").read_bytes())
+
+    def repin_night(self, report):
+        source = self.root / "search" / self.results[1]["digest"]
         body = vision.encode(report)
         key = vision.sha(body)
         folder = source.parent / key
@@ -101,13 +102,71 @@ class AttemptLedgerTests(unittest.TestCase):
             (folder / name).write_bytes((source / name).read_bytes())
         archive = json.loads(self.archive)
         archive["results"][1]["digest"] = key
-        data = vision.encode(archive)
+        return vision.encode(archive)
+
+    def test_conflicting_critic_blocks_ledger_even_if_the_hash_is_updated(self):
+        report = self.night_report()
+        row = report["rows"][0]
+        row["critic"]["verdict"] = "REJECT" if row["status"] == "INVESTIGATE" else "INVESTIGATE"
+        data = self.repin_night(report)
         path = self.root / "inconsistent.registry.local.json"
         path.write_bytes(data)
         with patch.object(ledger, "publish") as publish, self.assertRaisesRegex(
                 vision.DataError, "REGISTRY_CRITIC"):
             ledger.export(self.root, path, vision.sha(data))
         publish.assert_not_called()
+
+    def test_passport_from_another_catalog_blocks_export_even_after_repinning(self):
+        report = self.night_report()
+        report["rows"][-1]["proposal"]["passport"]["catalogSha256"] = "a" * 64
+        data = self.repin_night(report)
+        path = self.root / "crossed.registry.local.json"
+        path.write_bytes(data)
+        with patch.object(ledger, "publish") as publish, self.assertRaisesRegex(
+                vision.DataError, "TRIAL_PASSPORT"):
+            ledger.export(self.root, path, vision.sha(data))
+        publish.assert_not_called()
+
+    def test_passport_fields_are_bound_to_the_actual_night_and_rule(self):
+        original = self.night_report()
+        ticket = original["rows"][0]["proposal"]["passport"]
+        for field, value in (("schema", "idea-v2"), ("period", float(ticket["period"])),
+                             ("proposedOn", "2026-12-21"), ("components", ticket["components"][::-1]),
+                             ("execution", "same_close"), ("symbol", "other"), ("semanticKey", "0" * 64)):
+            report = deepcopy(original)
+            report["rows"][0]["proposal"]["passport"][field] = value
+            with self.subTest(field=field):
+                self.check_republished(report, "TRIAL_KEY" if field == "semanticKey" else "TRIAL_PASSPORT")
+        for missing in ("catalog", "passport"):
+            report = deepcopy(original)
+            if missing == "catalog":
+                del report["research"]["catalog"]
+            else:
+                del report["rows"][-1]["proposal"]["passport"]
+            with self.subTest(missing=missing):
+                self.check_republished(report, "TRIAL_PASSPORT")
+
+    def test_recorded_catalog_survives_source_changes_but_must_match_the_snapshot(self):
+        report = self.night_report()
+        catalog = report["research"]["catalog"]
+        catalog["implementation"]["indicators"] = "b" * 64
+        for row in report["rows"]:
+            row["proposal"]["passport"]["catalogSha256"] = vision.sha(vision.encode(catalog))
+        expected = ledger.build(self.root, self.archive)["counts"]
+        self.assertEqual(ledger.build(self.root, self.repin_night(report))["counts"], expected)
+        for field, value in (("dataset", "c" * 64), ("schema", "unknown"), ("sources", {}),
+                             ("implementation", {"indicators": "bad"})):
+            changed = deepcopy(report)
+            changed["research"]["catalog"][field] = value
+            for row in changed["rows"]:
+                row["proposal"]["passport"]["catalogSha256"] = vision.sha(vision.encode(changed["research"]["catalog"]))
+            with self.subTest(field=field):
+                self.check_republished(changed, "TRIAL_CATALOG")
+        # A report predating L29 carries neither a catalog nor any passports.
+        del report["research"]["catalog"]
+        for row in report["rows"]:
+            del row["proposal"]["passport"]
+        self.assertEqual(ledger.build(self.root, self.repin_night(report))["counts"], expected)
 
     def test_rehashed_night_counts_and_exclusions_are_checked(self):
         path = self.root / "search" / self.results[1]["digest"] / "summary.json"
