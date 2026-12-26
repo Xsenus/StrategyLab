@@ -16,7 +16,7 @@ from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
 from indicators import COMBOS  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
-from vision import DAY, STOP, SYMBOLS, DataError, sha  # noqa: E402
+from vision import DAY, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
 
 DLL = ROOT / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
 JOB_FIELDS = {"id", "spec", "dataset", "state", "progress", "attempts", "created_at",
@@ -106,6 +106,48 @@ def check_totals(totals, group, size):
         totals["meanEdge"], mean, rel_tol=1e-12, abs_tol=1e-10), "REGISTRY_GROUPS")
 
 
+def semantic_rule(symbol, family, period):
+    components = sorted(family.split("-and-"))
+    return dict(symbol=symbol, period=period, components=components,
+                operator="AND" if len(components) > 1 else "single",
+                interval="1d", execution="next_close", portfolio="spot_long_or_cash")
+
+
+def recorded_catalog(study, dataset):
+    # Pre-L29 reports have no catalog or passports. Never reconstruct old
+    # source digests from the code installed on the reviewing machine.
+    if "catalog" not in study:
+        return None
+    catalog = study["catalog"]
+    require(isinstance(catalog, dict) and catalog.get("schema") == "idea-catalog-v1"
+            and catalog.get("dataset") == dataset
+            and isinstance(catalog.get("sources"), dict)
+            and isinstance(catalog.get("implementation"), dict), "TRIAL_CATALOG")
+    for digest in catalog["implementation"].values():
+        require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest), "TRIAL_CATALOG")
+    return sha(encode(catalog))
+
+
+def check_passport(proposal, idea, study, catalog_id):
+    if catalog_id is None:
+        require("passport" not in proposal, "TRIAL_PASSPORT")
+        return
+    ticket = proposal.get("passport")
+    require(isinstance(ticket, dict) and ticket.get("schema") == "idea-v1"
+            and ticket.get("proposedOn") == proposal["day"]
+            and ticket.get("catalogSha256") == catalog_id, "TRIAL_PASSPORT")
+    rule = semantic_rule(idea["symbol"], idea["family"], idea["period"])
+    require(ticket.get("semanticKey") == sha(encode(rule)), "TRIAL_KEY")
+    # Canonical JSON distinguishes integers from floats and booleans.
+    require(encode({k: ticket.get(k) for k in rule}) == encode(rule), "TRIAL_PASSPORT")
+    catalog = study["catalog"]
+    for component in ticket["components"]:
+        source = catalog["sources"].get(component)
+        require(isinstance(source, dict) and isinstance(source.get("modules"), list) and source["modules"]
+                and all(isinstance(m, str) and m in catalog["implementation"] for m in source["modules"]),
+                "TRIAL_CATALOG")
+
+
 def check_groups(spec, study, rows, days):
     require(isinstance(study, dict) and type(study.get("model")) is bool
             and type(study.get("budget")) is int and study["budget"] == BUDGET
@@ -161,8 +203,42 @@ def check_rows(spec, summary, rows):
         require(summary.get("first") == str(TEST) and summary.get("last") == str(STOP - DAY),
                 "REGISTRY_CRITIC")
         check_groups(spec, summary.get("research"), rows, summary.get("days"))
+        study = summary["research"]
+        catalog_id = recorded_catalog(study, summary["dataset"])
+        for row in rows:
+            check_passport(row["proposal"], row, study, catalog_id)
     else:
         require(not expected, "REGISTRY_GRID")
+
+
+def check_metrics(row, detail, *, night):
+    """Match the six fields copied by search() and count only executed trades."""
+    code = "REGISTRY_METRICS"
+    metrics = detail.get("metrics")
+    require(isinstance(metrics, dict) and type(metrics.get("cycles")) is int
+            and type(row.get("cycles")) is int and metrics["cycles"] == row["cycles"],
+            "REGISTRY_CRITIC" if night else code)
+    for field, key in (("net", "net_pct"), ("dd", "max_dd_pct"), ("turnover", "turnover"),
+                       ("sharpe", "sharpe")):
+        require(field in row and key in metrics, code)
+        left, right = row[field], metrics[key]
+        if field == "sharpe" and left is None and right is None:
+            continue
+        require(finite_number(left) and finite_number(right) and left == right, code)
+
+    trades = detail.get("trades")
+    require(isinstance(trades, list), code)
+    fills = 0
+    for trade in trades:
+        require(isinstance(trade, dict) and finite_number(trade.get("fee")), code)
+        if trade.get("action") == "BLOCKED":
+            require(trade["fee"] == 0, code)
+            continue
+        # The account starts in cash and has at most one open position.
+        require(trade.get("action") == ("BUY" if fills % 2 == 0 else "SELL") and trade["fee"] > 0, code)
+        fills += 1
+    require(type(row.get("fills")) is int and type(metrics.get("fills")) is int
+            and fills == row["fills"] == metrics["fills"] and fills // 2 == row["cycles"], code)
 
 
 def report(root, result):
@@ -182,11 +258,8 @@ def report(root, result):
     for row in rows:
         key = row["id"]
         body = json.loads(verified(folder / (key + ".json"), row["hash"]), object_pairs_hook=unique_fields)
-        require(body["id"] == key, "REGISTRY_VARIANT")
-        if spec["mode"] == "research":
-            metrics = body.get("metrics")
-            require(isinstance(metrics, dict) and type(metrics.get("cycles")) is int
-                    and metrics["cycles"] == row["cycles"], "REGISTRY_CRITIC")
+        require(isinstance(body, dict) and body.get("id") == key, "REGISTRY_VARIANT")
+        check_metrics(row, body, night=spec["mode"] == "research")
     if spec["mode"] == "validation":
         verified(folder / "bootstrap.json", summary["bootstrap"])
     return summary["dataset"], spec
