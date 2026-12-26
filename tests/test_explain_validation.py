@@ -78,6 +78,8 @@ class ExplainValidation(unittest.TestCase):
                                "--commit", self.commit, "--rule", self.rule, "--metric", "late", "--day", "2021-01-01"])
         self.assertEqual((code, err.getvalue()), (0, ""))
         result = json.loads(out.getvalue())
+        self.assertNotIn("demo", result)
+        self.assertTrue(all(vision.HOST in page["url"] for page in result["source"]["archives"].values()))
         self.assertEqual(result["checked"], dict(archives=130, rows=3912, variants=36, files=38))
         row, = result["rows"]
         self.assertEqual(row["rule"]["signalDay"], "2020-12-30")
@@ -89,6 +91,44 @@ class ExplainValidation(unittest.TestCase):
         self.assertEqual(row["rule"]["assumedSignalAvailableUtc"], "2020-12-31T00:00:00Z")
         self.assertEqual(row["assumedAvailableUtc"], "2021-01-02T00:00:00Z")
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.root.rglob("*") if p.is_file()})
+
+    def test_validation_checks_both_original_marker_locations_before_replay(self):
+        for folder in (self.root, self.data):
+            marker = folder / dataset.DEMO_MARKER
+            marker.touch()
+            try:
+                with self.subTest(folder=folder.name), self.assertRaisesRegex(vision.DataError, "^EXPLAIN_SOURCE$"):
+                    trace.verify(*self.params)
+            finally:
+                marker.unlink()
+
+    def test_transferred_validation_demo_has_local_archive_references_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "validation"
+            shutil.copytree(self.data, data, ignore=shutil.ignore_patterns("latest"))
+            old = data / "versions" / self.version
+            release = json.loads((old / "manifest.json").read_bytes())
+            release.update(demo=True, usage="StrategyLab synthetic data (DEMO)", terms=None, license=None)
+            for item in release["series"].values():
+                for page in item["pages"]:
+                    page["demo"] = True
+            raw = vision.encode(release)
+            version = vision.sha(raw)
+            dataset.publish(data / "versions" / version, {
+                "manifest.json": raw, "quality.json": (old / "quality.json").read_bytes()})
+            digest = search.search(root, search.FIXED, version)
+            verified = trace.verify(root, version, digest, self.commit)
+            detail = trace.explain(verified, self.rule, "late", vision.STOP)
+            self.assertIs(detail["demo"], True)
+            self.assertIs(detail["source"]["demo"], True)
+            self.assertEqual(detail["source"]["author"], "StrategyLab · DEMO")
+            self.assertEqual(detail["checked"]["archives"], 130)
+            self.assertNotIn(vision.HOST, json.dumps(detail))
+            for info in verified.sources.values():
+                for page in info["archives"].values():
+                    self.assertNotIn("url", page)
+                    self.assertEqual(vision.sha((data / page["file"]).read_bytes()), page["sha256"])
 
     def test_no_read_for_dates_outside_validation_or_unknown_rule(self):
         for args in (["--day", "2020-12-31"], ["--day", "2024-01-01"], ["--rule", "../../missing"]):

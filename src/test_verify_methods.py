@@ -18,7 +18,9 @@ from vision import DataError, sha
 class SavedComparisonTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.manifest = cm.compact(dict(demo=True))
+        cls.manifest = cm.compact(dict(demo=True, series={
+            symbol: dict(pages=[dict(demo=True)] * 29) for symbol in cm.SYMBOLS
+        }))
         cls.version = sha(cls.manifest)
         plan = cm.protocol()
         cls.small = dict(plan, seeds=plan["seeds"][:2], planned=plan["planned"][:2])
@@ -91,6 +93,37 @@ class SavedComparisonTests(unittest.TestCase):
         with patch.object(cm, "trial", return_value=(self.first, {})):
             with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
                 self.check(key)
+
+    def test_reissued_pins_cannot_hide_conflicting_demo_labels(self):
+        legacy = dict(series={symbol: dict(pages=[{} for _ in range(29)]) for symbol in cm.SYMBOLS})
+        for field in ("usage", "available_utc", "series", "page", "numeric", "missing", "duplicate", "marker"):
+            release = json.loads(self.manifest) if field == "missing" else deepcopy(legacy)
+            entry = release["series"]["ETH/USDT"]
+            if field == "usage":
+                release[field] = "StrategyLab synthetic data (DEMO)"
+            elif field == "available_utc":
+                release[field] = "Artificial daily candles for offline exercises only"
+            elif field == "series":
+                entry["demo"] = True
+            elif field == "missing":
+                del entry["pages"][-1]["demo"]
+            elif field == "marker":
+                (self.root / "SYNTHETIC-DEMO.txt").touch()
+            elif field in ("page", "numeric"):
+                entry["pages"][-1]["demo"] = True if field == "page" else 0
+            raw = cm.compact(release)
+            if field == "duplicate":
+                raw = b'{"demo":true,"demo":false,' + raw[1:]
+            version = sha(raw)
+            folder = self.root / "versions" / version
+            folder.mkdir()
+            (folder / "manifest.json").write_bytes(raw)
+            first = dict(self.first, dataset=version)
+            key = self.save(first=first, summary=dict(self.summary, dataset=version))
+            with self.subTest(field=field), patch.object(cm, "trial", return_value=(first, {})) as replay:
+                with self.assertRaisesRegex(DataError, "^METHODS_SOURCE$"):
+                    vm.verify(self.root, version, self.root, key)
+                replay.assert_not_called()
 
     def test_equal_totals_cannot_hide_work_shifted_to_another_seed_or_slot(self):
         for arm in cm.ARMS:

@@ -102,6 +102,7 @@ class ExplainMethodsTests(unittest.TestCase):
                 redirect_stdout(StringIO()) as out:
             self.assertEqual(explain.main(self.args + ["--day", "2020-03-01", "--verify-archives"]), 0)
         result = json.loads(out.getvalue())
+        self.assertNotIn("demo", result)
         source = result["source"]
         self.assertEqual(source["archiveVerification"],
                          dict(status="MATCH", months=29, rows=len(self.bars)))
@@ -122,6 +123,45 @@ class ExplainMethodsTests(unittest.TestCase):
             self.assertEqual(sha((self.root / archive["file"]).read_bytes()), archive["sha256"])
             self.assertTrue(archive["file"].endswith(archive["member"][:-4] + ".zip"))
             self.assertTrue(archive["url"].endswith(Path(archive["file"]).name))
+
+    def test_portable_demo_keeps_archive_pins_without_provider_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(self.root, root, ignore=shutil.ignore_patterns("latest"))
+            old = root / "versions" / self.version
+            release = json.loads((old / "manifest.json").read_bytes())
+            release.update(demo=True, usage="StrategyLab synthetic data (DEMO)", terms=None, license=None)
+            for item in release["series"].values():
+                for page in item["pages"]:
+                    page["demo"] = True
+
+            def publish():
+                raw = vision.encode(release)
+                dataset.publish(root / "versions" / sha(raw), {
+                    "manifest.json": raw, "quality.json": (old / "quality.json").read_bytes()})
+                return sha(raw)
+
+            version = publish()
+            for archives in (False, True):
+                with patch.object(explain, "audit", return_value=dict(self.proof, demo=True)):
+                    detail = explain.explain(root, version, root, self.digest, "planned", 1,
+                                             "late", date(2020, 1, 1), verify_archives=archives)
+                self.assertIs(detail["demo"], True)
+                self.assertIs(detail["source"]["demo"], True)
+                self.assertNotIn(vision.HOST, json.dumps(detail))
+                pages = detail["source"]["archives"]
+                self.assertEqual(len(pages), 29)
+                self.assertTrue(all("url" not in entry for entry in pages.values()))
+                self.assertEqual("file" in pages["2020-12"], archives)
+
+            # A BTC explanation must still reject inconsistent ETH attribution.
+            release["series"]["ETH/USDT"]["demo"] = False
+            with self.assertRaisesRegex(DataError, "^EXPLAIN_SOURCE$"):
+                explain.source(root, publish(), self.symbol, self.bars)
+            del release["series"]["ETH/USDT"]["demo"]
+            release["series"][self.symbol]["pages"][0]["url"] = "invalid"
+            with self.assertRaisesRegex(DataError, "^EXPLAIN_ARCHIVE$"):
+                explain.source(root, publish(), self.symbol, self.bars, verify_archives=True)
 
     def test_missing_last_archive_blocks_one_day_without_changing_default_or_repairing(self):
         with tempfile.TemporaryDirectory() as tmp:

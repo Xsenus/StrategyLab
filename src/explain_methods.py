@@ -18,7 +18,7 @@ import compare_methods as methods
 from dataset import read_dataset, require_id, verified
 from portfolio import INITIAL
 from search import compact
-from verify_methods import artifact, require
+from verify_methods import artifact, pinned_manifest, require
 from vision import (DAY, HEADER, HOST, LIMIT, NUMBER, START, STOP, DataError,
                     decode_page, endpoint, months, sha)
 
@@ -63,8 +63,12 @@ def verify_month(root, symbol, month, page, lines, *, validation=False):
     offset = (start - START).days + 1  # CSV header, then the trimmed first month
     expected = [",".join(("BINANCE", symbol, *row)) for row in rows]
     require(lines[offset:offset + len(rows)] == expected, "EXPLAIN_ARCHIVE_ROWS")
-    return dict(file=relative.as_posix(), member=member, url=page["url"],
-                firstArchiveLine=start.day, firstSourceLine=offset + 1, rows=len(rows))
+    entry = dict(file=relative.as_posix(), member=member, firstArchiveLine=start.day,
+                 firstSourceLine=offset + 1, rows=len(rows))
+    # DEMO uses the provider's filename and URL template for import compatibility only.
+    if not page.get("demo", False):
+        entry["url"] = page["url"]
+    return entry
 
 
 def archive_line(day):
@@ -74,7 +78,8 @@ def archive_line(day):
 
 def source(root, version, symbol, bars, *, verify_archives=False, validation=False):
     """Check that the reported physical line numbers identify the original observations."""
-    manifest = json.loads(verified(root / "versions" / require_id(version) / "manifest.json", version))
+    manifest = pinned_manifest(root, version, validation=validation, code="EXPLAIN_SOURCE")
+    demo = manifest.get("demo", False)
     item = manifest["series"][symbol]
     folder = Path("snapshots") / require_id(item["id"])
     snapshot = json.loads(verified(root / folder / "manifest.json", item["manifest_sha256"]))
@@ -92,15 +97,12 @@ def source(root, version, symbol, bars, *, verify_archives=False, validation=Fal
             else:
                 require(NUMBER.fullmatch(raw) and Decimal(raw) == Decimal(bar[field]), "EXPLAIN_SOURCE")
 
-    demo = manifest.get("demo", False)
-    require(type(demo) is bool, "EXPLAIN_SOURCE")
     archives = {}
     if verify_archives:
         root = root.resolve(strict=True)
     require(isinstance(item["pages"], list) and len(item["pages"]) == len(list(months(validation))),
             "EXPLAIN_ARCHIVE")
     for month, page in zip(months(validation), item["pages"], strict=True):
-        require(page.get("demo", False) is demo, "EXPLAIN_SOURCE")
         first = max(month, START)
         last = month.replace(day=calendar.monthrange(month.year, month.month)[1])
         require(page["first"] == str(first) and page["last"] == str(last)
@@ -190,6 +192,7 @@ def explain(root, version, reports, digest, arm, slot, metric, day=None, *, veri
             for side in ("rule", "hold"):
                 row[side]["signalArchive"] = archive_line(row[side]["signalDay"])
     return dict(scope="development-only", dataset=version, protocol=saved["protocol"],
+                **({"demo": True} if provenance.get("demo") else {}),
                 summarySha256=digest, evidenceSha256=proof["evidenceSha256"],
                 engineSha256=proof["engineSha256"], verifierSha256=proof["verifierSha256"],
                 explainerSha256=sha(Path(__file__).read_bytes()), arm=arm, slot=slot,

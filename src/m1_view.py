@@ -19,7 +19,7 @@ def export(path, root, review, sources, series, summary, trace):
         for month, record in proof["archives"].items():
             item = record.copy()
             if series.demo:
-                item.pop("url")
+                item.pop("url", None)
             archives[month] = item
         candles = [[bar["day_utc"], bar["close"], bar["volume"]] for bar in series[symbol]]
         inputs[symbol] = dict(proof, archives=archives, candles=candles)
