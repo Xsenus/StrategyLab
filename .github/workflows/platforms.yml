@@ -43,7 +43,7 @@ jobs:
               test_grid_container test_grid_queue test_research_queue test_recover_isolated
           - os: windows-2025
             suite: Windows operator rehearsal
-            modules: test_demo_kit
+            modules: test_demo_kit test_queue_recovery
             rehearsal: true
           - os: macos-15-intel
             suite: macOS immutable snapshots
@@ -113,4 +113,13 @@ jobs:
           if ($result.status -ne 'DEMO_KIT_VERIFIED' -or $result.files -ne $info.files -or
               $result.manifestSha256 -ne $record.manifestSha256) { throw 'Mismatched evidence' }
           $checked
+          $source = Join-Path $copy 'data-kit'
+          $target = Join-Path $base 'Отчёт'
+          $raw = & $python -I -B checks/recovery_drill.py --rehearsal $source --sha256 $record.manifestSha256 --destination $target --exercise-queue
+          if ($LASTEXITCODE -ne 0) { throw 'Recovery drill failed' }
+          $drill = $raw | ConvertFrom-Json
+          if ($drill.status -ne 'DEMO_RECOVERY_VERIFIED' -or $drill.plantedDifference.field -ne 'trade.fee' -or
+              ($drill.isolatedQueue.state -join ' ') -ne 'OPEN STOPPED STOPPED OPEN OPEN') { throw 'Incomplete drill' }
+          & $python -I -B checks/recover_report.py --verify-restored $target --digest $drill.report
+          if ($LASTEXITCODE -ne 0) { throw 'Restored report verification failed' }
       - run: git diff --exit-code

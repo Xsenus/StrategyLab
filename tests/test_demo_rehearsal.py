@@ -48,6 +48,71 @@ class DemoRehearsal(unittest.TestCase):
         self.assertEqual(data["decision"]["bars"], 39420)
         self.assertEqual(demo.verify(self.root, self.digest), info)
 
+    def test_operator_recovers_without_rule_files_and_finds_the_planted_fee(self):
+        import recovery_drill as drill
+
+        target = self.base / "восстановление отчёта"
+        args = ["--rehearsal", str(self.root), "--sha256", self.digest, "--destination", str(target),
+                "--exercise-queue"]
+        recover = drill.recover_report.restore
+        calls = []
+
+        def inspect(backup, digest, destination):
+            calls.append(sorted(p.name for p in (backup / "search" / digest).iterdir()))
+            return recover(backup, digest, destination)
+
+        with patch.object(drill.recover_report, "restore", side_effect=inspect), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(drill.main(args), 0)
+        self.assertEqual(calls, [["summary.json"], ["BTC-sma-20.json", "summary.json"]])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "DEMO_RECOVERY_VERIFIED")
+        self.assertEqual(result["report"], self.manifest["search"])
+        self.assertEqual((result["scope"], result["files"], result["scenarios"]), ("demo", 46, 108))
+        self.assertIs(result["databaseChecked"], False)
+        self.assertEqual([step["state"] for step in result["isolatedQueue"]],
+                         ["OPEN", "STOPPED", "STOPPED", "OPEN", "OPEN"])
+        self.assertIs(result["accepted"], False)
+        self.assertEqual(result["plantedDifference"], dict(scope="day", field="trade.fee",
+                                                           day="2021-01-01", variant="BTC-sma-20"))
+        self.assertEqual(drill.recover_report.verify_restored(target, result["report"])["status"], "VERIFIED")
+        self.assertEqual(demo.verify(self.root, self.digest), self.manifest)
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(drill.main(args), 3)
+        self.assertEqual(json.loads(err.getvalue())["error"], "DRILL_DESTINATION")
+
+    def test_operator_cannot_write_inside_evidence_or_publish_incomplete_restores(self):
+        import recovery_drill as drill
+
+        for src, dest in ((self.root, self.root / "new"), (self.root / "data-kit", self.root / "peer")):
+            with self.assertRaisesRegex(vision.DataError, "DRILL_DESTINATION"):
+                drill.exercise(src, self.digest, dest)
+            self.assertFalse(dest.exists())
+        dest = self.base / "failed drill"
+        with self.assertRaises(vision.DataError):
+            drill.exercise(self.root, "a" * 64, dest)
+        with (patch.object(drill.recover_report, "restore", return_value={"status": "BLOCKED"}),
+              self.assertRaisesRegex(vision.DataError, "DRILL_REPLAY")):
+            drill.exercise(self.root, self.digest, dest)
+        self.assertFalse(dest.exists())
+        self.assertFalse(list(self.base.glob(".drill-*")))
+
+    def test_operator_queue_uses_only_private_cwd_and_checks_the_persisted_gate(self):
+        import recovery_drill as drill
+
+        folder = self.base / "test gate"
+        folder.mkdir()
+        def forged_status(args, **kwargs):
+            self.assertEqual(kwargs["cwd"], folder / "queue")
+            self.assertEqual(kwargs["env"]["STRATEGYLAB_DATABASE"], "strategylab_test")
+            self.assertNotIn("STRATEGYLAB_PASSWORD", kwargs["env"])
+            self.assertEqual(args[-2:], ["--queue", "status"])
+            return drill.subprocess.CompletedProcess(args, 0, b"strategylab_test OPEN")
+
+        with (patch.dict(drill.os.environ, STRATEGYLAB_PASSWORD="synthetic"),
+              patch.object(drill.subprocess, "run", side_effect=forged_status),
+              self.assertRaisesRegex(vision.DataError, "DRILL_QUEUE")):
+            drill.queue_cycle(folder)
+
     def test_real_match_refusal_and_verified_restore(self):
         meta = self.manifest
         self.assertEqual(self.created["status"], "DEMO_REHEARSED")
