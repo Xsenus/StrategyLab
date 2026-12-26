@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from pathlib import Path
 
 from dataset import ROOT, publish, read_dataset, require_id, verified
@@ -62,6 +62,27 @@ def differences(expected, actual, price):
     return changed
 
 
+def lean_product(x, y):
+    """Round one System.Decimal multiplication from the original product."""
+    value = x * y
+    # Keep the largest scale fitting a 96-bit coefficient, at most 28 places.
+    # Rounding an already reduced coefficient could introduce a second tie.
+    for scale in range(max(0, min(28, -value.as_tuple().exponent)), -1, -1):
+        coefficient = value.scaleb(scale).to_integral_value(rounding=ROUND_HALF_EVEN)
+        if abs(coefficient) < 2**96:
+            return coefficient.scaleb(-scale)
+    raise DataError("LEAN_NUMERIC")
+
+
+def ledger_fee(row, previous, close, bps):
+    # The adapter is all-in/all-out. The sale uses the asset balance
+    # immediately before execution, never the closing zero position.
+    with localcontext(Context(prec=96)):
+        quantity = amount(row["quantity"] if row["action"] == "BUY" else previous)
+        notional = lean_product(abs(quantity), Decimal(str(close)))
+        return lean_product(notional, Decimal(bps) / 10_000)
+
+
 def reconcile(symbol, bars, validation, scenarios):
     first = ((STOP if validation else SCORE) - START).days
     rules = rules_for(symbol, validation)
@@ -81,13 +102,19 @@ def reconcile(symbol, bars, validation, scenarios):
         if len(ledger) != len(actual):
             raise DataError("LEAN_LENGTH")
         issues = []
+        previous = 0
         for i, (row, observed) in enumerate(zip(ledger, actual, strict=True), first):
             expected = dict(day=bars[i]["day_utc"], signalDay=bars[i - 1]["day_utc"],
                             **{k: row[k] for k in ("signal", "action", "cost", "cash",
                                                   "quantity", "equity")})
             if "smaPrecisionLoss" not in observed:
                 raise DataError("LEAN_PRECISION")
-            changed = differences(expected, observed, bars[i]["close"])
+            close = bars[i]["close"]
+            changed = differences(expected, observed, close)
+            if (observed["action"] in ("BUY", "SELL") and "cost" not in changed
+                    and amount(observed["cost"]) != ledger_fee(observed, previous, close, rule["bps"])):
+                changed.append("cost")
+            previous = observed["quantity"]
             if changed:
                 detail = {k: str(v) if isinstance(v, Decimal) else v for k, v in observed.items()}
                 issues.append(dict(index=i, fields=changed, python=expected, lean=detail,

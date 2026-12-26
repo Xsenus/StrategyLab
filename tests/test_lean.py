@@ -1,6 +1,7 @@
 """Offline integration with the actual Release build and invented price series."""
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import lean_replay as lean  # noqa: E402
-from compare_lean import compare, diagnose, differences  # noqa: E402
+from compare_lean import compare, diagnose, differences, ledger_fee  # noqa: E402
 from portfolio import simulate  # noqa: E402
 from vision import DAY, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
 
@@ -76,6 +77,24 @@ class LeanTests(unittest.TestCase):
         self.assertEqual(differences(buy, dict(buy, cash=Decimal("-1e-8")), "1000000"), [])
         self.assertEqual(differences(buy, dict(buy, cost=Decimal("0.014")), "1000000"), [])
 
+    def test_two_stage_clr_fee_rounding_and_sale_balance(self):
+        # .NET 10 decimal results for qty * close * (bps / 10000m).
+        # Rounding only the final product ends the first example in 227.
+        cases = [
+            ("2037.5914018550477240597511529", "120.25", 20, "490.04073214613897763637015228"),
+            ("1e-25", "2.5", 10, "2e-28"),
+            ("1e-25", "3.5", 10, "4e-28"),
+        ]
+        with localcontext() as ctx:
+            ctx.prec = 6
+            for units, price, bps, result in cases:
+                buy = dict(action="BUY", quantity=Decimal(units))
+                sell = dict(action="SELL", quantity=0)
+                self.assertEqual(ledger_fee(buy, 0, price, bps), Decimal(result))
+                self.assertEqual(ledger_fee(sell, buy["quantity"], price, bps), Decimal(result))
+            with self.assertRaisesRegex(DataError, "LEAN_NUMERIC"):
+                ledger_fee(dict(action="SELL"), 2**96 - 1, "2", 10)
+
     def test_archived_rows_reject_ambiguous_evidence_and_locate_bad_values(self):
         data = artificial()
         with (tempfile.TemporaryDirectory() as work,
@@ -118,6 +137,21 @@ class LeanTests(unittest.TestCase):
                 issue, = [r for case in saved["cases"] for r in case["issues"]]
                 self.assertEqual(issue["fields"], [field])
                 self.assertEqual(issue["python"]["day"], result["first_error"])
+            # Keep the fee positive and within a cent of Python. The stored
+            # LEAN operation must still obey its own price, size and rate.
+            for action in (b"BUY", b"SELL"):
+                match = re.search(rb'"action":"' + action + rb'","cost":([0-9.]+),', btc)
+                self.assertIsNotNone(match)
+                with localcontext() as ctx:
+                    ctx.prec = 50
+                    wrong = Decimal(match[1].decode()) + Decimal("0.001")
+                replacement = match[0].replace(match[1], str(wrong).encode())
+                result = compare(root, edited(match[0], replacement))
+                self.assertEqual((result["status"], result["differences"]), ("BLOCKED", 1))
+                path = root / "reports" / "comparison" / result["digest"] / "comparison.json"
+                issue, = [r for case in json.loads(path.read_bytes())["cases"] for r in case["issues"]]
+                self.assertEqual(issue["fields"], ["cost"])
+                self.assertEqual(issue["lean"]["action"], action.decode())
             self.assertEqual(compare(root, source.name)["status"], "MATCH")
 
     def test_replay_preserves_clr_decimal_text(self):
