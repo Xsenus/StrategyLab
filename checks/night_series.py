@@ -184,16 +184,16 @@ def check_registry(root, observed, registry, digest, previous, previous_digest):
     try:
         ledger = build(root, raw, previous=earlier)
     except NightIdentityError as exc:
-        if exc.registry_location["archive"] == "current" and any(
+        if exc.registry_location.get("archive") == "current" and any(
                 r["job"]["spec"]["day"] == exc.day or r["job"]["id"] == exc.job_id for r in observed):
             raise AuditError("NIGHT_REGISTRY_MISMATCH") from exc
         raise
     # build() verifies all result links, uniqueness per research day (even
     # failed jobs), and the exclusions up to and including the first night.
     requests = {request["id"]: request for request in ledger["requests"]}
-    # A research day has one unique job and report. Registry.Complete uses
-    # now() for both rows of the same transaction. An unrelated grid result
-    # can be reused across multiple jobs, so only check the observed nights.
+    # Each research day has a fresh result. Its now() is the start of
+    # Complete's transaction, before the guarded clock_timestamp() update.
+    # A grid job may instead reuse a result from an earlier transaction.
     published = {row["fingerprint"]: row["created_at"] for row in parse(raw)["results"]}
 
     # PostgreSQL and the corresponding launcher receipt use microseconds.
@@ -204,11 +204,14 @@ def check_registry(root, observed, registry, digest, previous, previous_digest):
     for record in observed:
         job = record["job"]
         entry = requests.get(job["id"])
+        created, updated = instant(job["created"]), instant(job["updated"])
+        earliest = created + night.MIN_REISSUE * (job["attempts"] - 1)
         require(entry is not None and entry["state"] == "completed" and entry["reason"] is None
                 and night.same_spec(entry["spec"], job["spec"]) and entry["dataset"] == job["dataset"]
                 and entry["executions"] == job["attempts"] and entry["published"] == job["variants"]
-                and instant(entry["created"]) == instant(job["created"]) == instant(record["origin"]["created"])
-                and instant(entry["updated"]) == instant(job["updated"]) == instant(published[entry["result"]])
+                and instant(entry["created"]) == created == instant(record["origin"]["created"])
+                and instant(entry["updated"]) == updated
+                and earliest <= instant(published[entry["result"]]) <= updated
                 and ledger["results"][entry["result"]]["digest"] == job["digest"],
                 "NIGHT_REGISTRY_MISMATCH")
     receipt = dict(checkedRegistry=ledger["registry"], registryJobs=len(requests))

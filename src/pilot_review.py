@@ -64,7 +64,7 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
         ledger = tools.build(root, raw, declarations, previous=earlier)
     except NightIdentityError as exc:
         day = by_id.get(exc.job_id, exc.day)
-        if exc.registry_location["archive"] == "current" and day in days:
+        if exc.registry_location.get("archive") == "current" and day in days:
             raise DataError(f"PILOT_REGISTRY_MISMATCH {day}") from exc
         raise
     # L21 omits progress (including failed and cancelled jobs). Read it from
@@ -94,13 +94,14 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
                         and (job["state"] != "completed" or job["error"] is None), error)
         morning_calendar.check_attempt(job, None, error)
         if result is not None:
-            # L21 establishes one research job per day. Only these jobs
-            # publish a fresh result in Complete's transaction. Grids can reuse one.
+            # A unique night inserts a fresh row with now() at transaction
+            # start. The fenced update samples clock_timestamp() later.
             stamp = morning.timestamp(published[row["fingerprint"]], error)
-            morning.require(stamp == job["updated"], error)
+            earliest = created + morning_calendar.MIN_REISSUE * (job["attempts"] - 1)
+            morning.require(earliest <= stamp <= updated, error)
         selected[day] = job
     # Non-night jobs can reuse an existing result. Check its publication time
-    # independently, without imposing the night-only transaction equality.
+    # independently, without imposing the night-only lower bound.
     for stamp in published.values():
         morning.require(morning.timestamp(stamp, "PILOT_REGISTRY_CUTOFF") <= now,
                         "PILOT_REGISTRY_CUTOFF")
