@@ -26,6 +26,19 @@ class ObservationTests(unittest.TestCase):
     def move(self, days=0, minutes=0):
         self.time.return_value = self.first + days * DAY + timedelta(minutes=minutes)
 
+    def test_optional_report_cutoff_is_the_verified_instant_outside_the_window_hash(self):
+        self.move()
+        obs.observe(self.root)
+        plain = obs.report(self.root, first_30=True)
+        self.assertNotIn("checked_utc", plain)
+        for minutes in (1, 2):
+            self.move(minutes=minutes)
+            self.time.reset_mock()
+            result = obs.report(self.root, first_30=True, include_checked=True)
+            self.time.assert_called_once_with()
+            self.assertEqual(result.pop("checked_utc"), self.time.return_value.isoformat())
+            self.assertEqual(result, plain)
+
     def test_activation_retries_and_stale_clock(self):
         self.assertEqual(obs.start(self.root, "synthetic"), self.spec)
         with self.assertRaisesRegex(DataError, "OBS_SOURCE_LOCKED"):
