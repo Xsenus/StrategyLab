@@ -142,28 +142,57 @@ class HistoryTests(unittest.TestCase):
                 client.get(self.path)
             self.assertEqual(http.request.call_count, 3)
 
-    def test_overlapping_downloads_preserve_the_latest_parent_and_avoid_duplicate_publication(self):
-        # Complete a second release while the first importer is still waiting for data.
+    def test_cached_import_cannot_undo_racing_refresh_in_either_order(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import search_storage
+
         with patch.object(vision.Client, "get", side_effect=response):
             original = dataset.sync(self.root)
-        next_version = []
+        for first_refresh in (False, True):
+            before = dataset.latest(self.root)
+            cached, resume, contended = Event(), Event(), Event()
+            order = []
+            try_lock = search_storage.try_lock
 
-        def interrupted(*args):
-            with patch("dataset.download", vision.download), patch.object(
-                    vision.Client, "get", side_effect=lambda p: response(p, int("BTCUSDT-1d-2020-12" in p))):
-                next_version.append(dataset.sync(self.root, refresh=True))
-            with patch.object(vision.Client, "get", side_effect=response):
-                return vision.download(self.root, True, False)
+            def observe_lock(lock):
+                try:
+                    try_lock(lock)
+                except OSError:
+                    contended.set()
+                    raise
 
-        with patch.object(dataset, "download", side_effect=interrupted):
-            last = dataset.sync(self.root, refresh=True)
-        self.assertNotEqual(next_version[0], original)
-        self.assertNotEqual(last, original)
-        self.assertEqual(dataset.latest(self.root), last)
-        for version, parent in ((last, next_version[0]), (next_version[0], original)):
-            release = json.loads((self.root / "versions" / version / "manifest.json").read_bytes())
-            self.assertEqual(release["parent"], parent)
-        self.assertEqual(dataset.sync(self.root), last)
+            def pause_first(root, refresh, validation):
+                order.append(refresh)
+                data = vision.download(root, refresh, validation)
+                if refresh == first_refresh:
+                    cached.set()
+                    self.assertTrue(resume.wait(15))
+                return data
+
+            def revised(path):
+                return response(path, (1 + int(first_refresh)) * int("BTCUSDT-1d-2020-12" in path))
+
+            with (patch.object(vision.Client, "get", side_effect=revised),
+                  patch.object(dataset, "download", side_effect=pause_first),
+                  patch.object(search_storage, "try_lock", side_effect=observe_lock),
+                  ThreadPoolExecutor(max_workers=2) as pool):
+                first = pool.submit(dataset.sync, self.root, first_refresh)
+                try:
+                    self.assertTrue(cached.wait(15))
+                    second = pool.submit(dataset.sync, self.root, not first_refresh)
+                    self.assertTrue(contended.wait(5))
+                    self.assertEqual(order, [first_refresh])
+                finally:
+                    resume.set()
+                released, final = first.result(), second.result()
+            self.assertEqual(order, [first_refresh, not first_refresh])
+            self.assertEqual(released, final if first_refresh else before)
+            self.assertNotIn(final, (original, before))
+            self.assertEqual(dataset.latest(self.root), final)
+            manifest = json.loads((self.root / "versions" / final / "manifest.json").read_bytes())
+            self.assertEqual(manifest["parent"], before)
+            self.assertEqual(dataset.sync(self.root), final)
 
     def test_sync_revision_failure_replay_and_tamper(self):
         with patch.object(vision.Client, "get", side_effect=response) as get:
