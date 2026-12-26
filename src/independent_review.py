@@ -132,6 +132,8 @@ def main(argv=None):
         command = actions.add_parser(name, allow_abbrev=False)
         command.add_argument("--scope", choices=("demo", "research"), required=True)
         command.add_argument("--packet", required=True)
+        if name == "inspect":
+            command.add_argument("--html", type=Path, help="New offline review sheet outside the data root")
         if name == "record":
             command.add_argument("--review", type=Path, required=True)
         if name == "verify":
@@ -148,6 +150,9 @@ def main(argv=None):
             result = verify(args.root, args.packet, args.scope, args.receipt)
         else:
             result = dict(inspect(args.root, args.packet, args.scope), status="PENDING_REVIEW")
+            if args.html is not None:
+                from review_sheet import export
+                result["view"] = export(args.html, args.root, result, CHECKS)
     except DataError as error:
         print(json.dumps({"error": str(error).split()[0]}), file=sys.stderr)
     except (OSError, KeyError, ValueError, TypeError, ArithmeticError, RuntimeError, AttributeError):
