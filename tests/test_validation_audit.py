@@ -88,6 +88,48 @@ class ValidationAudit(unittest.TestCase):
                 actual = search.decisions(changed, family, period, True)
                 self.assertEqual(actual[:cutoff], expected[:cutoff], (key, first))
 
+    def test_transferred_snapshot_cannot_lose_its_demo_origin_with_reissued_pins(self):
+        # Standalone recovery deliberately omits the root markers and latest pointer.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        snapshot = self.root / "validation"
+        shutil.copytree(snapshot / "snapshots", root / "validation/snapshots")
+        old = snapshot / "versions" / self.version
+        versions = root / "validation/versions"
+        shutil.copytree(old, versions / self.version)
+        shutil.copytree(self.folder, root / "search" / self.digest)
+        self.assertEqual(audit.audit(root, self.digest)["scope"], "demo")
+
+        original = json.loads((old / "manifest.json").read_bytes())
+        unlabelled = deepcopy(original)
+        for field in ("demo", "usage", "available_utc"):
+            del unlabelled[field]
+        for entry in unlabelled["series"].values():
+            for page in entry["pages"]:
+                del page["demo"]
+        for field in ("usage", "available_utc", "series", "page", "numeric_flag"):
+            release = deepcopy(unlabelled)
+            entry = release["series"]["ETH/USDT"]
+            if field in ("usage", "available_utc"):
+                release[field] = original[field]
+            elif field == "series":
+                entry["demo"] = True
+            else:
+                entry["pages"][-1]["demo"] = True if field == "page" else 0
+            raw = vision.encode(release)
+            version = vision.sha(raw)
+            shutil.copytree(old, versions / version)
+            (versions / version / "manifest.json").write_bytes(raw)
+            summary = dict(self.summary, dataset=version, source="Binance Vision · CC BY-NC-SA 4.0")
+            body = search.compact(summary)
+            digest = vision.sha(body)
+            folder = root / "search" / digest
+            shutil.copytree(self.folder, folder)
+            (folder / "summary.json").write_bytes(body)
+            with self.subTest(field=field), patch.object(
+                    audit, "account", side_effect=AssertionError("calculated inconsistent data")), \
+                    self.assertRaisesRegex(vision.DataError, "^AUDIT_SCOPE$"):
+                audit.audit(root, digest)
+
     def test_detect_leak_confined_to_unseen_half_year_with_self_consistent_account(self):
         def leak(prices, family, n):
             result = portfolio.signals(prices, family, n)
