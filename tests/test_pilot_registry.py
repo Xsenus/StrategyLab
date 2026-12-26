@@ -360,6 +360,35 @@ class PilotRegistryTests(unittest.TestCase):
         self.review("PILOT_REGISTRY_MISMATCH 2026-11-01", control_time=FIRST)
         self.assertEqual(self.review()["calendar"][0]["registryState"], "completed")
 
+    def test_cancelled_grid_outside_calendar_obeys_the_same_inclusive_cutoff(self):
+        before = self.review(control_time=FIRST)
+        row = dict(self.final, id=str(uuid.UUID(int=42)), state="cancelled", attempts=0,
+                   spec=dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1),
+                   fingerprint=None, progress=0, updated_at="2026-11-01T10:00:00+07:00")
+        self.jobs.append(row)
+        at = self.review(control_time=FIRST)
+        self.assertEqual((at["registry"]["jobs"], at["registry"]["inWindow"]), (2, 1))
+        self.assertNotEqual(before["registry"]["sha256"], at["registry"]["sha256"])
+        for field in ("calendar", "controls", "timelyTogether", "accepted"):
+            self.assertEqual(before[field], at[field])
+        for stamp in ("2026-11-01T03:00:00.000001Z", "2026-11-01T03:00:00.0000001Z"):
+            with self.subTest(stamp=stamp), patch.dict(row, updated_at=stamp):
+                self.review("PILOT_REGISTRY_CUTOFF", control_time=FIRST)
+        row["updated_at"] = "2026-11-01T03:00:00.000001Z"
+        self.assertEqual(self.review()["registry"]["jobs"], 2)
+
+    def test_unrelated_grid_publication_cannot_postdate_the_verified_instant(self):
+        spec = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)
+        digest = search(self.root, spec, self.version)
+        summary = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+        key = summary["fingerprint"]
+        self.jobs.append(dict(self.final, id=str(uuid.UUID(int=43)), spec=spec,
+                              fingerprint=key, updated_at=FIRST.isoformat()))
+        self.results.append(dict(digest=digest, fingerprint=key, variants=1, created_at=FIRST.isoformat()))
+        self.assertEqual(self.review(control_time=FIRST)["registry"]["inWindow"], 1)
+        self.results[-1]["created_at"] = "2026-11-01T03:00:00.000001Z"
+        self.review("PILOT_REGISTRY_CUTOFF", control_time=FIRST)
+
     def test_event_versions_and_time_must_be_valid_before_display(self):
         origin = dict(event="one", kind="origin", job=self.final["id"], source="scheduled",
                       at="2026-11-01T02:05:00+07:00")
