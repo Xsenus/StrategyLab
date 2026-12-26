@@ -705,6 +705,7 @@ function modal(title, html) {
 function details() {
   const r = selected,
     d = detail,
+    demo = demoReport(),
     m = d.metrics;
   const cells = (items) => items.map((v) => `<td>${v}</td>`).join("");
   const head = (labels) =>
@@ -741,7 +742,7 @@ function details() {
       "fee",
       "cash",
       "equity",
-    ]);
+    ], demo);
 }
 $("help").onclick = () =>
   modal(
@@ -750,7 +751,12 @@ $("help").onclick = () =>
 <h3>Проверка на 2021–2023 годах</h3><p>В каждом из шести полугодий для прогрева используются предыдущие 24 месяца. Позиция переносится через границу. Сравниваются 12 исходных правил и 24 соседних окна. Основная метрика — средняя дневная разница чистой доходности и удержания в базисных пунктах. 1 б.п. равен 0,01%.</p>
 <p>Порог для разбора — от 30 завершённых циклов, положительная разница в целом и в 4 из 6 окон, сохранение преимущества при двойных затратах, просадка не глубже удержания и p ≤ 0,05 после поправки на перебор. Используются 1 999 повторов по блокам дат.</p><p>Данные за 2024–2025 закрыты. Реальные заявки не отправляются. Выберите строку таблицы для просмотра графика и откройте разбор для проверки сделок.</p>`,
   );
-function csv(name, rows, keys) {
+function csv(name, rows, keys, demo = demoReport()) {
+  if (demo) {
+    name = "DEMO-" + name;
+    keys = ["scope", ...keys];
+    rows = rows.map((row) => ({...row, scope: "DEMO"}));
+  }
   const blob = new Blob(
     [
       "\uFEFF" +
@@ -771,16 +777,14 @@ function csv(name, rows, keys) {
 }
 $("export").onclick = () =>
   csv(
-    (demoReport() ? "StrategyLab-DEMO-" : "StrategyLab-") + run.id.slice(0, 8),
+    "StrategyLab-" + run.id.slice(0, 8),
     visible.map((r) => ({
       ...r,
-      scope: demoReport() ? "DEMO" : "Binance Vision",
       arm: r.proposal?.arm,
       prediction: r.proposal?.prediction,
       lower_bps: r.critic?.lowerBps,
     })),
     [
-      ...(demoReport() ? ["scope"] : []),
       ...(report.research ? ["arm", "prediction", "lower_bps"] : []),
       "symbol",
       "family",

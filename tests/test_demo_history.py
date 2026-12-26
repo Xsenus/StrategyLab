@@ -122,6 +122,20 @@ class DemoHistory(unittest.TestCase):
             with self.assertRaisesRegex(vision.DataError, "^OUTSIDE_DEVELOPMENT$"):
                 demo.archive("BTC/USDT", first, True)
 
+    def test_standalone_release_without_latest_blocks_both_live_profiles_before_writes(self):
+        import shutil
+
+        for validation in (False, True):
+            target = self.base / f"standalone-{validation}"
+            prefix = Path("validation") if validation else Path()
+            shutil.copytree(self.root / prefix / "versions", target / prefix / "versions")
+            before = list(target.rglob("*"))
+            for mode in (False, True):
+                path = target / "validation" if mode else target
+                with self.assertRaisesRegex(vision.DataError, "^DEMO_SCOPE$"):
+                    dataset.sync(path, validation=mode)
+            self.assertEqual(list(target.rglob("*")), before)
+
     def test_missing_marker_and_invalid_manifest_flag_fail_closed(self):
         root = self.base / "without-marker"
         original = self.root / "versions" / dataset.latest(self.root)

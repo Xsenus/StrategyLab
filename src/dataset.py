@@ -168,19 +168,52 @@ def _demo_release(release):
     return demo
 
 
+def _release_metadata(root, version, demo):
+    folder = root / "versions" / require_id(version)
+    _check_release(folder, {"manifest.json", "quality.json"})
+    manifest = json.loads(verified(folder / "manifest.json", version))
+    if _demo_release(manifest) != demo:
+        raise DataError("DEMO_SCOPE")
+    return manifest
+
+
+def _current_release(root, demo):
+    if os.path.lexists(root / "latest"):
+        _release_entry(root / "latest")
+        version = latest(root)
+        return version, _release_metadata(root, version, demo)
+    # Standalone restores intentionally have no marker or latest pointer.
+    # Check immutable releases before creating any cache, lock or live client.
+    versions = root / "versions"
+    if os.path.lexists(versions):
+        _release_entry(versions, folder=True)
+        for folder in versions.iterdir():
+            if re.fullmatch(r"[a-f0-9]{64}", folder.name):
+                _release_metadata(root, folder.name, demo)
+    return None, None
+
+
+def _scope(root, validation, demo):
+    base = root.parent if validation else root
+    if _marked(base) != demo or (validation and _marked(root) != demo):
+        raise DataError("DEMO_SCOPE")
+    _current_release(root, demo)
+    # A restored validation tree must not receive a new live development
+    # release either, and vice versa.
+    other = base if validation else base / "validation"
+    if _marked(other) and not demo:
+        raise DataError("DEMO_SCOPE")
+    _current_release(other, demo)
+
+
 def sync(root, refresh=False, *, validation=False, demo_inputs=None):
     """Only a marked DEMO tree can receive generated inputs. Never refresh it online."""
+    from search_storage import publication_lock
+
     demo = demo_inputs is not None
-    if (_marked(root) != demo or (validation and _marked(root.parent) != demo)
-            or (demo and refresh)):
+    if demo and refresh:
         raise DataError("DEMO_SCOPE")
-    previous = latest(root) if (root / "latest").exists() else None
-    if previous:
-        folder = root / "versions" / previous
-        _check_release(folder, {"manifest.json", "quality.json"})
-        old = json.loads(verified(folder / "manifest.json", previous))
-        if _demo_release(old) != demo:
-            raise DataError("DEMO_SCOPE")
+    _scope(root, validation, demo)
     stop = VALIDATION_END if validation else STOP
     root.mkdir(parents=True, exist_ok=True)
     if not DLL.is_file():
@@ -221,18 +254,24 @@ def sync(root, refresh=False, *, validation=False, demo_inputs=None):
     if demo:
         manifest.update(demo=True, usage="StrategyLab synthetic data (DEMO)", terms=None, license=None,
                         available_utc="Artificial daily candles for offline exercises only")
-    if previous:
-        if {k: old.get(k) for k in manifest} == manifest:
+    # HTTP and parsing stay outside the critical section. Re-read the
+    # current head under the same interprocess lock as its replacement.
+    lock = root / ".release.lock"
+    _release_parents(lock)
+    if os.path.lexists(lock):
+        _release_entry(lock)
+    with publication_lock(lock):
+        _release_entry(lock)
+        previous, old = _current_release(root, demo)
+        if previous and {k: old.get(k) for k in manifest} == manifest:
             read_dataset(root, previous, validation=validation)
             return previous
-    body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
-    version = sha(body)
-    publish(
-        root / "versions" / version, {"manifest.json": body, "quality.json": report}
-    )
-    read_dataset(root, version, validation=validation)
-    replace(root / "latest", (version + "\n").encode())
-    return version
+        body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
+        version = sha(body)
+        publish(root / "versions" / version, {"manifest.json": body, "quality.json": report})
+        read_dataset(root, version, validation=validation)
+        replace(root / "latest", (version + "\n").encode())
+        return version
 
 
 def read_dataset(root, version, *, validation=False):
