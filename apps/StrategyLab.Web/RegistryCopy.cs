@@ -7,9 +7,10 @@ static class RegistryCopy
     static string Snapshot(bool drill)
     {
         var prefix = drill ? "pg_temp" : "public";
+        var resultOrder = drill ? "fingerprint COLLATE \"C\"" : "fingerprint";
         return $"""
             SELECT jsonb_build_object('schema', 1,
-                'results', coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY fingerprint)
+                'results', coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY {resultOrder})
                     FROM {prefix}.search_result r), '[]'::jsonb),
                 'jobs', coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY id)
                     FROM {prefix}.search_job j), '[]'::jsonb))
@@ -44,10 +45,12 @@ static class RegistryCopy
                 config.Host != "127.0.0.1" || config.Port != 5433)
                 throw new InvalidDataException();
             var data = drill ? await Console.In.ReadToEndAsync() : "";
+            var expected = data;
             if (drill)
             {
                 using var document = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 CheckArchive(document.RootElement);
+                expected = RegistryComparison.Ordered(document.RootElement);
             }
             await using var db = new NpgsqlConnection(config.ConnectionString);
             await db.OpenAsync();
@@ -93,7 +96,7 @@ static class RegistryCopy
                 if (await insert.ExecuteNonQueryAsync() < 1) throw new InvalidDataException();
             }
             await using var compare = new NpgsqlCommand(Snapshot(true) + " = $1::jsonb", db, tx);
-            compare.Parameters.AddWithValue(data);
+            compare.Parameters.AddWithValue(expected);
             if (await compare.ExecuteScalarAsync() is not true)
                 throw new InvalidDataException();
             await tx.RollbackAsync();
