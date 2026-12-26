@@ -143,6 +143,21 @@ class AttemptLedgerTests(unittest.TestCase):
                 with self.assertRaisesRegex(vision.DataError, code):
                     ledger.build(self.root, raw)
 
+    def test_failed_job_requires_an_execution_in_early_and_full_exports(self):
+        failed = dict(self.jobs[-1], attempts=0)
+        for progress in (0, 100):
+            for jobs, results in (([], []), (self.jobs[:-1], self.results)):
+                raw = vision.encode(dict(schema=1, jobs=[*jobs, dict(failed, progress=progress)], results=results))
+                with self.subTest(rows=len(jobs), progress=progress), self.assertRaisesRegex(
+                        vision.DataError, "REGISTRY_JOB"):
+                    ledger.build(self.root, raw)
+                if results:
+                    self.check_location(raw, "REGISTRY_JOB", job=len(jobs) + 1)
+        # Cancellation before any worker took the job is a real terminal state.
+        cancelled = dict(failed, state="cancelled", progress=0, error=None)
+        raw = vision.encode(dict(schema=1, jobs=[cancelled], results=[]))
+        self.assertEqual(ledger.build(self.root, raw)["counts"]["executions"], 0)
+
     def test_early_ledger_is_not_a_backup_or_a_restore_drill(self):
         raw = vision.encode(dict(schema=1, jobs=[self.jobs[-1]], results=[]))
         path = self.root / "early.registry.local.json"
