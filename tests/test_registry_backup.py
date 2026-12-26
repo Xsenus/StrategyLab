@@ -64,6 +64,28 @@ class RegistryBackup(unittest.TestCase):
         if code != 2:
             return json.loads((err if code else out).getvalue())
 
+    def test_result_creation_bound_applies_to_every_reference_and_preserves_cache_hits(self):
+        later = "2026-03-01T04:31:00Z"
+        # Put the valid, later link first to catch validation of only one job per result.
+        self.archive["jobs"].insert(0, dict(self.job, id=str(uuid.uuid4()), updated_at=later))
+        for stamp in (later, "2026-03-01T11:30:59.000001+07:00", "2026-03-01T04:30:59.0000001Z",
+                      "2026-03-01T04:30:59+00:60", "2026-03-01T04:30:59"):
+            with self.subTest(stamp=stamp), patch.dict(self.result, created_at=stamp):
+                failure = self.cli("--locate")
+                self.assertEqual(failure["error"], "REGISTRY_TIME")
+                self.assertEqual(failure["location"]["result"], 1)
+                if stamp in (later, "2026-03-01T11:30:59.000001+07:00"):
+                    self.assertEqual(failure["location"]["job"], 2)
+        for stamp in ("2026-03-01T11:30:59.0000000+07:00", "2026-02-28T10:30:58Z"):
+            with self.subTest(stamp=stamp), patch.dict(self.result, created_at=stamp):
+                self.assertEqual(self.cli(code=0)["status"], "VERIFIED")
+
+    def test_job_timestamps_cannot_discard_a_nonzero_fraction(self):
+        for field in ("created_at", "updated_at"):
+            with patch.dict(self.job, {field: "2026-03-01T04:30:59.0000001Z"}):
+                self.assertEqual(self.cli("--locate"), dict(error="REGISTRY_TIME",
+                                                           location=dict(archive="current", job=1)))
+
     def test_locate_is_read_only_opt_in_and_preserves_receipts(self):
         self.assertEqual(self.cli(code=0), self.cli("--locate", code=0))
         for action in ("export", "drill"):

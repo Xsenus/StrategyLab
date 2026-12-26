@@ -441,7 +441,8 @@ class AttemptLedgerTests(unittest.TestCase):
             (self.jobs[:2] + self.jobs[3:], self.results),  # reused result still present
             ([*self.jobs[:-1], dict(self.jobs[-1], error="OTHER")], self.results),
             ([dict(self.jobs[0], attempts=2), *self.jobs[1:]], self.results),
-            (self.jobs, [self.results[0], dict(self.results[1], created_at="2026-12-22T02:03:00+07:00")]),
+            # Earlier grid publications can be reused and remain valid in isolation.
+            (self.jobs, [dict(self.results[0], created_at="2026-12-22T01:57:00+07:00"), self.results[1]]),
         ]
         for i, (jobs, results) in enumerate(cases):
             data = vision.encode(dict(schema=1, jobs=jobs, results=results))

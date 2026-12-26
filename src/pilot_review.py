@@ -56,16 +56,18 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     raw = verified(path, require_id(digest))
     earlier = verified(previous, require_id(prior_digest)) if previous is not None else None
     tools = ledger_tools()
-    from registry_backup import NightIdentityError
+    from registry_backup import NightIdentityError, RegistryClockError
 
     by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
     days = set(by_id.values())
     try:
         ledger = tools.build(root, raw, declarations, previous=earlier)
-    except NightIdentityError as exc:
+    except (NightIdentityError, RegistryClockError) as exc:
         day = by_id.get(exc.job_id, exc.day)
         if exc.registry_location.get("archive") == "current" and day in days:
             raise DataError(f"PILOT_REGISTRY_MISMATCH {day}") from exc
+        if isinstance(exc, RegistryClockError) and exc.registry_location.get("archive") == "current":
+            raise DataError("PILOT_REGISTRY_CUTOFF") from exc
         raise
     # L21 omits progress (including failed and cancelled jobs). Read it from
     # the same verified bytes, never by reopening the mutable export path.

@@ -20,7 +20,7 @@ from bundle_files import Members, regular  # noqa: E402
 from dataset import ROOT, require_id, verified  # noqa: E402
 from idea_evidence import check_passport, check_report_scope, recorded_catalog, semantic_rule  # noqa: E402
 from indicators import COMBOS, FAMILIES  # noqa: E402
-from morning import night_id  # noqa: E402
+from morning import night_id, timestamp as postgres_time  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
 from snapshot_copy import check_copy  # noqa: E402
@@ -57,6 +57,21 @@ class NightIdentityError(DataError):
         super().__init__("TRIAL_NIGHT_ID")
         self.day = day
         self.job_id = job_id
+
+
+class RegistryClockError(DataError):
+    """Map a timestamp failure to the affected observation without exposing identifiers."""
+    def __init__(self, job):
+        super().__init__("REGISTRY_TIME")
+        self.job_id = job["id"]
+        self.day = job["spec"].get("day") if job["spec"]["mode"] == "research" else None
+
+
+def registry_time(job, value):
+    try:
+        return postgres_time(value, "REGISTRY_TIME")
+    except DataError as exc:
+        raise RegistryClockError(job) from exc
 
 
 def timestamp(value):
@@ -355,7 +370,6 @@ def verified_snapshot(root, data, *, locate=False):
     for number, result in enumerate(archive["results"], 1):
         with at(result=number):
             require(set(result) == RESULT_FIELDS, "REGISTRY_SCHEMA")
-            timestamp(result["created_at"])
             key = require_id(result["fingerprint"])
             require(key not in results, "REGISTRY_DUPLICATE")
             results[key] = number, result
@@ -369,8 +383,7 @@ def verified_snapshot(root, data, *, locate=False):
                     "REGISTRY_ACTIVE")
             require(job["error"] is None or re.fullmatch(r"[A-Z_]{1,48}", job["error"]),
                     "REGISTRY_ERROR")
-            require(timestamp(job["created_at"]) <= timestamp(job["updated_at"])
-                    and type(job["attempts"]) is int and 0 <= job["attempts"] <= 3
+            require(type(job["attempts"]) is int and 0 <= job["attempts"] <= 3
                     and type(job["progress"]) is int and 0 <= job["progress"] <= 100,
                     "REGISTRY_JOB")
             spec = checked_spec(job["spec"])
@@ -382,6 +395,8 @@ def verified_snapshot(root, data, *, locate=False):
                 days[day] = number
             else:
                 grid(spec)
+            updated = registry_time(job, job["updated_at"])
+            require(registry_time(job, job["created_at"]) <= updated, "REGISTRY_JOB")
             version = require_id(job["dataset"])
             validation = spec["mode"] == "validation"
             if (version, validation) not in versions:
@@ -390,6 +405,12 @@ def verified_snapshot(root, data, *, locate=False):
             if job["state"] == "completed":
                 require(job["attempts"] > 0 and job["progress"] == 100 and key in results,
                         "REGISTRY_LINK")
+                # A reused grid result may predate the job. Every linked job
+                # must finish after (or at) publication, even on a cache hit.
+                result_number, result = results[key]
+                with at(result=result_number):
+                    if registry_time(job, result["created_at"]) > updated:
+                        raise RegistryClockError(job)
                 link = (version, spec)
                 first, expected = links.setdefault(key, (number, link))
                 require(expected == link, "REGISTRY_LINK", firstJob=first)
