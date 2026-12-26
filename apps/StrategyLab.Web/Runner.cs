@@ -72,6 +72,35 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         catch (Exception) { /* Observe any late error after this attempt stopped. */ }
     }
 
+    // Report reads can block synchronously even after the child has exited.
+    // Only the caller owns the database transition and profile lifetimes.
+    static async Task<ReportFiles?> ReadWithLease(Func<CancellationToken, ReportFiles> read,
+        Func<CancellationToken, Task<bool>> pulse, CancellationToken token)
+    {
+        using var check = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var readingToken = check.Token;
+        var reading = Task.Run(() => read(readingToken), readingToken);
+        try
+        {
+            if (!await WorkerPipe.Wait(reading, pulse, token)) return null;
+            return await reading;
+        }
+        finally
+        {
+            if (!reading.IsCompletedSuccessfully)
+            {
+                check.Cancel();
+                _ = ObserveLateRead(reading);
+            }
+        }
+    }
+
+    static async Task ObserveLateRead(Task reading)
+    {
+        try { await reading; }
+        catch (Exception) { /* A revoked read may still fail when the file system returns. */ }
+    }
+
     async Task StopWorker(Process worker)
     {
         if (worker.HasExited) return;
@@ -179,8 +208,9 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, "AUDIT_FAILED", stop);
                     return;
                 }
-                var report = new ReportFiles(storage, digest, job.Dataset, spec);
-                var rows = report.Rows;
+                var report = await ReadWithLease(_ => new ReportFiles(storage, digest, job.Dataset, spec),
+                    Pulse, token);
+                if (report == null) return;
                 if (spec.Mode == "research")
                 {
                     var study = report.Summary.GetProperty("research");
@@ -192,10 +222,15 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     }
                     report.CheckPrevious(previous);
                 }
-                report.CheckVariants(token);
-                token.ThrowIfCancellationRequested();
-                report.ReadBootstrap();
-                await db.Complete(job, report.Fingerprint, digest, rows.GetArrayLength(), token);
+                var verified = await ReadWithLease(reading =>
+                {
+                    report.CheckVariants(reading);
+                    reading.ThrowIfCancellationRequested();
+                    report.ReadBootstrap();
+                    return report;
+                }, Pulse, token);
+                if (verified == null || !await WorkerPipe.CheckLease(Pulse, token)) return;
+                await db.Complete(job, verified.Fingerprint, digest, verified.Rows.GetArrayLength(), token);
             }
             finally
             {

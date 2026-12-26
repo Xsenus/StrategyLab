@@ -149,6 +149,54 @@ Probe.Stage = stage;
 Probe.Cause = cause;
 Probe.Stop = host.Cancel;
 var execution = runner.Execute(job, host.Token);
+if (stage == "report")
+{
+    bool stopped = false;
+    try { await execution.WaitAsync(TimeSpan.FromSeconds(15)); }
+    catch (OperationCanceledException) when (host.IsCancellationRequested) { stopped = true; }
+    CheckReleased();
+    if (cause == "handoff")
+    {
+        if (Probe.ReportReads != 38 || pool.Lease != Probe.Successor || pool.Inserts != 0 ||
+            pool.Failures != 0 || pool.Commits != 0) throw new Exception("Stale result reached transaction");
+    }
+    else
+    {
+        if (Probe.Renewals < 2) throw new Exception("Lease not renewed during " + cause);
+        if (cause.StartsWith("renew-"))
+        {
+            if (Probe.ReportReads != 38 || pool.State != "completed" || pool.Results != 1 ||
+                pool.Inserts != 1 || pool.Commits != 1 || pool.Failures != 0)
+                throw new Exception("Incomplete or repeated publication");
+        }
+        else
+        {
+            // Complete the blocked read only after the runner has released its inputs.
+            int reads = Probe.ReportReads;
+            var observing = Probe.LateReport ?? throw new Exception("Missing late read observer");
+            if (observing.IsCompleted) throw new Exception("Report read was not held");
+            Probe.Resume.SetResult();
+            await observing.WaitAsync(TimeSpan.FromSeconds(3));
+            if (Probe.ReportReads != reads || pool.Inserts != 0 || pool.Commits != 0 || pool.Results != 0)
+                throw new Exception("Report read continued after revocation");
+            if (cause == "deadline")
+            {
+                if (pool.State != "failed" || pool.Error != "TIME_LIMIT" || pool.Failures != 1)
+                    throw new Exception("Lost deadline");
+            }
+            else if (cause == "cancel-variant")
+            {
+                if (stopped || pool.State != "cancelled" || pool.Failures != 0 || pool.Lease != null)
+                    throw new Exception("Cancelled job changed");
+            }
+            else if (stopped != (cause == "stop") || pool.State != "running" || pool.Failures != 0 ||
+                     pool.Lease != (stopped ? job.Lease : Probe.Successor))
+                throw new Exception("Lost shutdown or successor state");
+        }
+    }
+    Console.WriteLine($"{pool.State} {pool.Results}");
+    return;
+}
 if (stage == "lease" || stage == "exit")
 {
     bool stopped = false;
@@ -311,9 +359,38 @@ static class Probe
         Ready = true;
     }
 
+    internal static Task? LateReport { get; set; }
+    internal static int ReportReads;
+
+    internal static void ReportRead(string name)
+    {
+        if (Stage != "report") return;
+        Interlocked.Increment(ref ReportReads);
+        string phase = name switch { "summary" or "bootstrap" => name, _ => "variant" };
+        if (Resume.Task.IsCompleted || Cause == "handoff" ||
+            (Cause.Contains('-') ? !Cause.EndsWith("-" + phase) : phase != "variant")) return;
+        Waiting = true;
+        // File reads can complete late even when the cancellation token is set.
+        if (!Resume.Task.Wait(TimeSpan.FromSeconds(6))) throw new TimeoutException("Report read stalled");
+        Waiting = false;
+        if (Cause == "error-variant") throw new IOException("Late read error");
+    }
+
     internal static bool Renew()
     {
         if (Stage == "exit" && Started) Stop();
+        if (Stage == "report")
+        {
+            if (Cause == "handoff") return Volatile.Read(ref ReportReads) != 38;
+            if (Waiting && ++Renewals == 2)
+            {
+                if (Cause.StartsWith("renew-")) Resume.SetResult();
+                else if (Cause == "stop") Stop();
+                else if (Cause == "deadline") CaptureDeadline.Attempt.Cancel();
+                else return false;
+            }
+            return true;
+        }
         if (Stage != "lease") return true;
         if (Waiting && ++Renewals == 2)
         {
@@ -516,7 +593,7 @@ namespace Npgsql
                 if (sql.StartsWith("update search_job set progress="))
                 {
                     if (Probe.Renew()) return 1;
-                    if (Probe.Cause == "history-lost")
+                    if (Probe.Cause is "history-lost" or "cancel-variant")
                     {
                         pool.State = "cancelled";
                         pool.Lease = null;
