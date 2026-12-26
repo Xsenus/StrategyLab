@@ -6,6 +6,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import platform
+import subprocess
 import sys
 
 import numpy as np
@@ -18,6 +19,7 @@ import dataset  # noqa: E402
 from dataset import require_id, verified  # noqa: E402
 from explain_methods import source  # noqa: E402
 import history  # noqa: E402
+import lean_replay  # noqa: E402
 import vision  # noqa: E402
 from vision import DAY, SCORE, START, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
 
@@ -169,7 +171,27 @@ def check_history(root, version, report, series, release):
                              blocked=sum(row["action"] == "BLOCKED" for row in trace), files=saved["files"])
 
 
-def check_lean(root, version, comparison, series):
+def replay_lean(version, series, engine):
+    """Compare raw journals in memory, using only the trusted local Release installation."""
+    def check_build():
+        try:
+            for name in ("StrategyLab.Lean.dll", "QuantConnect.Common.dll", "QuantConnect.Indicators.dll"):
+                binary = lean_replay.DLL.parent / name
+                require(sha(binary.read_bytes()) == engine["binaries"][name], "M1_LEAN_BUILD")
+        except OSError as exc:
+            raise DataError("M1_LEAN_BUILD") from exc
+
+    check_build()
+    for symbol in SYMBOLS:
+        bars = [dict(day=b["day_utc"], close=b["close"], volume=b["volume"]) for b in series[symbol]]
+        request = dict(dataset=version, mode="development", symbol=symbol, bars=bars,
+                       rules=lean_replay.rules_for(symbol, False))
+        raw = lean_replay.invoke(request, raw=True)
+        require(sha(raw) == engine["files"][symbol[:3] + ".json"], "M1_LEAN_REPLAY")
+    check_build()
+
+
+def check_lean(root, version, comparison, series, *, rerun=False):
     if comparison is None:
         return dict(status="NOT_CHECKED")
     folder = root / "reports" / "comparison" / comparison
@@ -202,11 +224,14 @@ def check_lean(root, version, comparison, series):
                     tolerance_usdt=float(compare_lean.TOLERANCE))
     require(len(cases) == 32 and all(not case["issues"] and case["bars"] == 731 for case in cases)
             and encode({key: saved[key] for key in expected}) == encode(expected), "M1_COMPARISON")
+    if rerun:
+        replay_lean(version, series, engine)
     return dict(status="MATCH", comparison=comparison, replay=replay, scenarios=32, bars=32 * 731,
-                engineRerun=False, binariesVerified=False)
+                engineRerun=rerun, binariesVerified=rerun)
 
 
-def review(root, version, report, comparison=None, *, html=None):
+def review(root, version, report, comparison=None, *, html=None, rerun_lean=False):
+    require(type(rerun_lean) is bool and (not rerun_lean or comparison is not None), "M1_LEAN_OPTIONS")
     require_id(version)
     require_id(report)
     if comparison is not None:
@@ -218,7 +243,7 @@ def review(root, version, report, comparison=None, *, html=None):
     release = metadata(folder / "manifest.json", version)
     series, sources, coverage = check_source(root, version, release)
     declarations, summary, trace, result = check_history(root, version, report, series, release)
-    lean = check_lean(root, version, comparison, series)
+    lean = check_lean(root, version, comparison, series, rerun=rerun_lean)
     review_result = dict(schema="m1-review-v1", scope="demo" if series.demo else "origin_unverified",
                          dataset=version, coverage=coverage, history=result, lean=lean, rights=declarations,
                          accepted=False, disclosureAuthorized=False)
@@ -234,14 +259,16 @@ def main(argv=None):
     parser.add_argument("--dataset", required=True, help="Pinned SHA-256 of the release manifest")
     parser.add_argument("--report", required=True, help="Pinned SHA-256 of the history report manifest")
     parser.add_argument("--comparison", help="Pinned development LEAN comparison SHA-256")
+    parser.add_argument("--rerun-lean", action="store_true", help="Require the same three binaries and rerun both pairs")
     parser.add_argument("--html", type=Path, help="New offline HTML file outside the data folder")
     args = parser.parse_args(argv)
     try:
-        result = review(args.root, args.dataset, args.report, args.comparison, html=args.html)
+        result = review(args.root, args.dataset, args.report, args.comparison, html=args.html, rerun_lean=args.rerun_lean)
     except DataError as error:
         print(json.dumps(dict(error=str(error).split()[0])), file=sys.stderr)
         return 2
-    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, IndexError, AttributeError, RuntimeError):
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, IndexError, AttributeError,
+            RuntimeError, subprocess.SubprocessError):
         print('{"error":"M1_INPUT"}', file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
