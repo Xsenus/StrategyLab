@@ -43,9 +43,9 @@ def archive_bytes(path):
     return data
 
 
-def verify_month(root, symbol, month, page, lines):
+def verify_month(root, symbol, month, page, lines, *, validation=False):
     # Derive the filename locally. Never follow a URL, cache index or mutable 'latest'.
-    filename = endpoint(symbol, month).rsplit("/", 1)[1]
+    filename = endpoint(symbol, month, validation).rsplit("/", 1)[1]
     digest = require_id(page["sha256"])
     relative = Path("archives") / digest / filename
     path = root / relative
@@ -53,7 +53,7 @@ def verify_month(root, symbol, month, page, lines):
     require(proof.split() == [digest.encode(), filename.encode()], "EXPLAIN_ARCHIVE_PROOF")
     data = archive_bytes(path)
     require(sha(data) == digest, "EXPLAIN_ARCHIVE_DIGEST")
-    rows = decode_page(data, filename, month)
+    rows = decode_page(data, filename, month, validation)
     # The importer has checked the single member, its size and ASCII contents.
     # Inspect the same bounded bytes, including days trimmed before the warmup.
     member = filename[:-4] + ".csv"
@@ -72,7 +72,7 @@ def archive_line(day):
     return dict(month=day[:7], line=date.fromisoformat(day).day)
 
 
-def source(root, version, symbol, bars, *, verify_archives=False):
+def source(root, version, symbol, bars, *, verify_archives=False, validation=False):
     """Check that the reported physical line numbers identify the original observations."""
     manifest = json.loads(verified(root / "versions" / require_id(version) / "manifest.json", version))
     item = manifest["series"][symbol]
@@ -95,16 +95,16 @@ def source(root, version, symbol, bars, *, verify_archives=False):
     archives = {}
     if verify_archives:
         root = root.resolve(strict=True)
-    require(isinstance(item["pages"], list) and len(item["pages"]) == len(list(months())),
+    require(isinstance(item["pages"], list) and len(item["pages"]) == len(list(months(validation))),
             "EXPLAIN_ARCHIVE")
-    for month, page in zip(months(), item["pages"], strict=True):
+    for month, page in zip(months(validation), item["pages"], strict=True):
         first = max(month, START)
         last = month.replace(day=calendar.monthrange(month.year, month.month)[1])
         require(page["first"] == str(first) and page["last"] == str(last)
-                and page["url"] == f"https://{HOST}{endpoint(symbol, month)}", "EXPLAIN_ARCHIVE")
+                and page["url"] == f"https://{HOST}{endpoint(symbol, month, validation)}", "EXPLAIN_ARCHIVE")
         entry = dict(sha256=require_id(page["sha256"]), ingestedUtc=page["ingested_utc"])
         if verify_archives:
-            entry.update(verify_month(root, symbol, month, page, lines))
+            entry.update(verify_month(root, symbol, month, page, lines, validation=validation))
         archives[month.strftime("%Y-%m")] = entry
     result = dict(snapshot=item["id"], manifestSha256=item["manifest_sha256"],
                   file=(folder / "source.csv").as_posix(), sourceSha256=snapshot["source_sha256"],
