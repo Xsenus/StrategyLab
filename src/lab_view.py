@@ -12,6 +12,7 @@ import sys
 from dataset import ROOT, publish
 from history import default_root
 from html_output import save_html
+from idea_evidence import check_passport, recorded_catalog
 from indicators import COMBOS
 from legacy_account import legacy_balances
 from portfolio import INITIAL
@@ -134,7 +135,8 @@ def read_series(root, key):
     if mode == "research":
         require(spec == dict(NIGHT, day=str(date.fromisoformat(spec["day"]))))
         require(0 < len(rows) <= 2 * BUDGET)
-        require(type(report["research"]["paidCalls"]) is int and report["research"]["paidCalls"] >= 0)
+        require(type(report["research"]["paidCalls"]) is int and report["research"]["paidCalls"] == 0)
+        catalog_id = recorded_catalog(report["research"], report["dataset"])
     else:
         expected = set(grid(spec))
         require(len(expected) == len(rows))
@@ -149,7 +151,18 @@ def read_series(root, key):
             require(symbol in SYMBOLS and family in COMBOS and 5 <= period <= 120)
             proposal = row["proposal"]
             require(proposal["id"] == row["id"] and proposal["arm"] in ("baseline", "researcher"))
-            require(all(isinstance(proposal[k], str) for k in ("hypothesis", "falsifier")))
+            require(all(isinstance(proposal[k], str) for k in ("hypothesis", "falsifier", "source")))
+            require(proposal["day"] == spec["day"], "VIEW_IDEA_DATE")
+            check_passport(proposal, row, report["research"], catalog_id)
+            if catalog_id:
+                ticket = proposal["passport"]
+                require(isinstance(ticket.get("mechanism"), str) and isinstance(ticket.get("falsifier"), dict)
+                        and all(isinstance(ticket["falsifier"].get(k), str) for k in ("criterion", "limitation")),
+                        "VIEW_FALSIFIER")
+                for name in ticket["components"]:
+                    item = report["research"]["catalog"]["sources"][name]
+                    require(all(isinstance(item.get(k), str) for k in ("rule", "mechanism", "limitation")),
+                            "VIEW_COMPONENT")
         else:
             require((symbol, family, period, row["core"]) in expected)
         name = f"{symbol[:3]}-{family}-{period}"
@@ -193,8 +206,28 @@ def read_series(root, key):
     return dict(digest=key, summary=original, variants=variants)
 
 
-def render(root, ids, demo=False, *, decision=None, output=None):
-    require(ids and len(ids) == len(set(ids)), "VIEW_SELECTION")
+def prepare_morning(root, pins, demo):
+    from morning import STATES, prepare
+
+    day, state, digest = pins
+    when = date.fromisoformat(day)
+    require(when.isoformat() == day, "VIEW_DAY")
+    _, note, _, receipt = prepare(root.resolve(), Path(state), digest, when, demo)
+    # Export only the selected job, never other tasks or the raw /api/state.
+    return note, dict(receipt=receipt.decode(), digest=sha(receipt), message=STATES.get(note["status"]))
+
+
+def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
+    require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
+    ids = list(ids)
+    morning_data = None
+    if morning is not None:
+        note, morning_data = prepare_morning(root, morning, demo)
+        demo = note["demo"]
+        if note["job"] and note["job"]["state"] == "completed":
+            digest = note["job"]["digest"]
+            if digest not in ids:
+                ids.append(digest)
     plan = PLAN.read_bytes()
     require(sha(plan) == PLAN_SHA, "PROTOCOL_CHANGED")
     series = [read_series(root, key) for key in ids]
@@ -202,14 +235,15 @@ def render(root, ids, demo=False, *, decision=None, output=None):
     sources = [r.get("source", "") for r in reports.values()]
     require(all(isinstance(s, str) for s in sources), "VIEW_SCOPE")
     scopes = {s.startswith("DEMO") for s in sources}
-    require(len(scopes) == 1, "VIEW_SCOPE")
+    require(len(scopes) <= 1, "VIEW_SCOPE")
     demo = demo or True in scopes or (root / "SYNTHETIC-DEMO.txt").exists()
     evidence = None
     if decision is not None:
         require(len(decision) == 3 and (not demo or decision[0] == "demo"), "VIEW_SCOPE")
         evidence = decision_evidence(root, reports, decision)
         demo = demo or decision[0] == "demo"
-    data = dict(demo=demo, plan=plan.decode("utf-8"), series=series, decision=evidence)
+    data = dict(demo=demo, plan=plan.decode("utf-8"), series=series, decision=evidence,
+                morning=morning_data)
 
     def source(extension):
         return (SOURCE / ("lab_view." + extension)).read_text(encoding="utf-8")
@@ -218,6 +252,7 @@ def render(root, ids, demo=False, *, decision=None, output=None):
     page = (source("html").replace("<!-- MARK -->", mark)
             .replace("/* STYLE */", source("css")).replace("/* SCRIPT */", source("js"))
             .replace("/* COMPARISON */", (SOURCE / "lab_comparison.js").read_text(encoding="utf-8"))
+            .replace("/* NIGHT */", (SOURCE / "lab_night.js").read_text(encoding="utf-8"))
             .replace("SERIES_DATA", compact(data).decode().replace("<", "\\u003c")))
     body = page.encode("utf-8")
     if output is None:
@@ -236,15 +271,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=default_root())
     parser.add_argument("--demo", action="store_true", help="Mark synthetic inputs explicitly")
-    parser.add_argument("--series", nargs="+", required=True, metavar="DIGEST")
+    parser.add_argument("--series", nargs="+", default=[], metavar="DIGEST")
+    parser.add_argument("--morning", nargs=3, metavar=("DAY", "STATE", "SHA256"),
+                        help="Rebuild the selected morning from a pinned local /api/state response")
     parser.add_argument("--output", type=Path, help="New HTML file outside the data root")
     parser.add_argument("--decision", nargs=3, metavar=("SCOPE", "PACKET", "RECEIPT"),
                         help="Attach a verified refusal or human review, including the reviewer's name")
     args = parser.parse_args()
     try:
-        print(json.dumps(render(args.root, args.series, args.demo, decision=args.decision, output=args.output)))
+        print(json.dumps(render(args.root, args.series, args.demo, decision=args.decision,
+                                output=args.output, morning=args.morning)))
         return 0
-    except (OSError, KeyError, TypeError, ValueError, OverflowError, sqlite3.Error) as error:
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, AttributeError, RecursionError, sqlite3.Error) as error:
         print(str(error) if isinstance(error, DataError) else "VIEW_INPUT", file=sys.stderr)
         return 3
 

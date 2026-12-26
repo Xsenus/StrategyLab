@@ -21,7 +21,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
-from lab_view import read_series  # noqa: E402
+from lab_view import read_series, render  # noqa: E402
 from morning import verify_observation  # noqa: E402
 from search import compact  # noqa: E402
 from vision import DataError, sha  # noqa: E402
@@ -48,6 +48,45 @@ class LegacyReports(unittest.TestCase):
     def verify(self):
         return verify_observation(self.root, self.state, sha(self.state.read_bytes()),
                                   date(2026, 12, 22), False, self.proof.name)
+
+    def export(self, day):
+        pins = (day, self.state, sha(self.state.read_bytes()))
+        result = render(self.root, [], morning=pins)
+        page = Path(result["html"]).read_text(encoding="utf-8")
+        self.assertNotIn(str(self.root), page)
+        self.assertNotIn("private-canary", page)
+        data = json.loads(page.split('id="data">')[1].split("</script>")[0])
+        self.assertIs(data["demo"], True)
+        self.assertEqual(sha(data["morning"]["receipt"].encode()), data["morning"]["digest"])
+        return data, json.loads(data["morning"]["receipt"])
+
+    def test_evening_and_missed_job_use_only_selected_state(self):
+        state = json.loads(self.state.read_bytes())
+        state["private"] = "private-canary"
+        self.state.write_bytes(compact(state))
+        data, note = self.export("2026-12-22")
+        self.assertEqual(note["status"], "COMPLETE")
+        self.assertEqual(len(note["ideas"]), 6)
+        self.assertEqual(data["series"][0]["digest"], self.key)
+        self.assertEqual(len(data["series"]), 1)
+        missed, note = self.export("2026-12-23")
+        self.assertEqual(note["status"], "absent")
+        self.assertIsNone(note["paidCalls"])
+        self.assertEqual(missed["series"], [])
+        self.assertIsNone(missed["decision"])
+
+    def test_refuse_wrong_pin_or_mismatched_idea_identity(self):
+        with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+            render(self.root, [], morning=("2026-12-22", self.state, "a" * 64))
+        summary = json.loads((self.folder / "summary.json").read_bytes())
+        summary["rows"][0]["proposal"]["passport"]["semanticKey"] = "0" * 64
+        body = compact(summary)
+        key = sha(body)
+        self.folder.rename(self.folder.parent / key)
+        (self.folder.parent / key / "summary.json").write_bytes(body)
+        with self.assertRaisesRegex(DataError, "TRIAL_KEY"):
+            render(self.root, [key])
+        self.assertFalse((self.root / "views").exists())
 
     def test_original_series_and_observation(self):
         series = read_series(self.root, self.key)

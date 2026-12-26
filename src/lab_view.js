@@ -47,9 +47,15 @@ function init() {
     }
   }
   for (const title of new Set(items.map(x => x.verdict))) $("status").add(new Option(title, title));
-  initComparison(source.decision);
+  initSections(source);
   $("scope").textContent = "Серий — " + source.series.length + "   ·   Вариантов — " + items.length +
     "   ·   Дневные свечи UTC";
+  if (!items.length) {
+    $("title").textContent = "Утренняя сводка";
+    $("scope").textContent = "Диагностика задания · время Новосибирска";
+    document.querySelector("footer").hidden = true;
+    return;
+  }
   $("filters").onchange = filter;
   $("filters").onsubmit = e => e.preventDefault();
   $("filters").onreset = event => {

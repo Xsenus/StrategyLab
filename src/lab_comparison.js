@@ -150,19 +150,22 @@ function renderDecision(info) {
   }
 }
 
-function initComparison(decision) {
+function initSections({decision, morning}) {
   const series = new Map();
   for (const x of items) if (x.run.spec.mode === "validation") series.set(x.pack.digest, x.stage);
-  if (!series.size) return;
-  $("sections").hidden = false;
+  const ideas = items.filter(x => x.run.research);
+  const enabled = {overview: items.length, morning, ideas: ideas.length, comparison: series.size, decision};
   for (const button of $("sections").children) {
     const key = button.getAttribute("aria-controls");
+    button.hidden = !enabled[key];
     button.onclick = () => section(key);
-    if (key === "decision" && decision) {
-      button.hidden = false;
-      renderDecision(decision);
-    }
   }
+  $("sections").hidden = Object.values(enabled).filter(Boolean).length < 2;
+  if (morning) renderMorning(morning);
+  if (ideas.length) initIdeas(ideas);
+  if (decision) renderDecision(decision);
+  section(morning ? "morning" : "overview");
+  if (!series.size) return;
   for (const [id, name] of series) $("compareSeries").add(new Option(name, id));
   $("compareSeries").onchange = chooseComparison;
   chooseComparison();
