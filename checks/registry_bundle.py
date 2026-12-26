@@ -18,7 +18,7 @@ REGISTRY = "checkpoint.registry.local.json"
 INDEX = "registry-bundle.local.json"
 
 
-def inventory(root, data, stage=None):
+def inventory(root, data, stage=None, *, freeze_digest=None):
     files = {}
     regular(root, folder=True)
     demo = marked(root)
@@ -31,34 +31,41 @@ def inventory(root, data, stage=None):
         else:
             marker.record(LABEL)  # Preserve scope without copying arbitrary operator notes.
     info = backup.verify(members, data)
+    index = dict(schema="registry-bundle-v1", demoMarker=demo, registry=info, files=files)
+    if freeze_digest is not None:
+        from registry_freeze import verify_registration
+        index.update(schema="registry-bundle-v2", freeze=verify_registration(members, data, freeze_digest))
     backup.require(marked(root) == demo, "BUNDLE_CHANGED")
-    return dict(schema="registry-bundle-v1", demoMarker=demo, registry=info, files=files)
+    return index
 
 
-def verify(root, digest):
+def verify(root, digest, *, freeze_digest=None):
     regular(root, folder=True)
     index = backup.verified(regular(root / INDEX), digest)
     # No path in the supplied index is used for reading or enumerating files.
     data = regular(root / REGISTRY).read_bytes()
-    actual = inventory(root, data)
+    actual = inventory(root, data, freeze_digest=freeze_digest)
     backup.require(encode(actual) == index, "BUNDLE_INDEX")
     check_contents(root, actual["files"], INDEX)
     info = actual["registry"]
-    return dict(status="BUNDLE_VERIFIED", manifestSha256=digest, registrySha256=info["sha256"],
-                demoMarker=actual["demoMarker"], files=len(actual["files"]),
-                jobs=info["jobs"], results=info["results"], datasets=info["datasets"])
+    result = dict(status="BUNDLE_VERIFIED", manifestSha256=digest, registrySha256=info["sha256"],
+                  demoMarker=actual["demoMarker"], files=len(actual["files"]),
+                  jobs=info["jobs"], results=info["results"], datasets=info["datasets"])
+    if freeze_digest is not None:
+        result["freeze"] = actual["freeze"]
+    return result
 
 
-def create(root, file, digest, destination):
+def create(root, file, digest, destination, *, freeze_digest=None):
     backup.require(not os.path.lexists(destination)
                    and not destination.resolve().is_relative_to(root.resolve()), "BUNDLE_DESTINATION")
     data = backup.verified(regular(file), digest)
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".pending-bundle-") as tmp:
         stage = Path(tmp) / "bundle"
         stage.mkdir()
-        index = encode(inventory(root, data, stage))
+        index = encode(inventory(root, data, stage, freeze_digest=freeze_digest))
         (stage / INDEX).write_bytes(index)
-        result = verify(stage, sha(index))
+        result = verify(stage, sha(index), freeze_digest=freeze_digest)
         publish_new(stage, destination, "BUNDLE_DESTINATION")
     return dict(result, status="BUNDLE_CREATED")
 
@@ -70,21 +77,22 @@ def main():
         command = commands.add_parser(action)
         command.add_argument("--root", required=True, type=Path)
         command.add_argument("--sha256", required=True)
+        command.add_argument("--freeze-sha256", help="Independent pin of the registered validation decision")
         if action == "create":
             command.add_argument("--file", required=True, type=Path)
             command.add_argument("--destination", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.action == "create":
-            result = create(args.root, args.file, args.sha256, args.destination)
+            result = create(args.root, args.file, args.sha256, args.destination, freeze_digest=args.freeze_sha256)
         else:
-            result = verify(args.root, args.sha256)
+            result = verify(args.root, args.sha256, freeze_digest=args.freeze_sha256)
     except DataError as error:
         code = str(error).split()[0]
     except OSError as error:
         full = error.errno in (errno.ENOSPC, errno.EDQUOT) or getattr(error, "winerror", 0) in (39, 112)
         code = "DISK_LIMIT" if full else "BUNDLE_IO"
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, IndexError, RecursionError):
         code = "BUNDLE_INVALID"
     else:
         print(json.dumps(result))
