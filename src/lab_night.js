@@ -53,7 +53,7 @@ function renderMorning(info) {
     row.append(el("p", armLabel(result.arm) + " · " + result.fills + " сделок · " +
       fmt.format(Number(result.simulatedFees)) + " USDT комиссий · " + fmt.format(result.edgeBps) + " б.п./день к удержанию"));
     if (result.reasons.length) row.append(el("p", result.reasons.join(". ")));
-    $("nightRows").append(row);
+    $("nightRows").append(row);/* NIGHT_ROW */
   }
 }
 
@@ -76,7 +76,7 @@ function initIdeas(ideas) {
         showIdea(item, ideas);
         if (matchMedia("(max-width: 930px)").matches) $("ideaName").focus();
       };
-      return button;
+      /* IDEA_TARGET */return button;
     }));
     for (const [i, button] of Array.from($("ideaRows").children).entries())
       button.setAttribute("aria-pressed", String(i === 0));
