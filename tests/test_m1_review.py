@@ -1,9 +1,10 @@
 """Offline M1 rehearsal with invented ZIPs, real daily importer and saved LEAN journals."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import csv
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -34,6 +35,38 @@ def publish(folder, name, meta, files):
     return sha(raw)
 
 
+def revisions(repo):
+    """Create two local Git trees without a checkout or a remote, even on shallow CI."""
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    for who in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{who}_NAME"] = "Первый автор"
+        env[f"GIT_{who}_EMAIL"] = "private@example.invalid"
+        env[f"GIT_{who}_DATE"] = "2024-02-29T12:34:56+07:00"
+
+    def git(*args, data=None):
+        return subprocess.check_output(["git", "-C", repo, *args], env=env, input=data).strip().decode("ascii")
+
+    git("init", "--quiet", "--bare", "--object-format=sha1")
+    modules = {}
+    for name in audit.HISTORY_MODULES:
+        body = (dataset.ROOT / "src" / (name + ".py")).read_bytes()
+        modules[name] = git("hash-object", "-w", "--stdin", data=body)
+
+    def commit(*parents):
+        lines = [f"100644 blob {oid}\t{name}.py\n" for name, oid in modules.items()]
+        src = git("mktree", data="".join(lines).encode())
+        tree = git("mktree", data=f"040000 tree {src}\tsrc\n".encode())
+        return git("commit-tree", tree, *parents, "-m", "synthetic M1")
+
+    current = modules["history"]
+    modules["history"] = git("hash-object", "-w", "--stdin", data=b"older history\n")
+    previous = commit()
+    modules["history"] = current
+    env["GIT_AUTHOR_NAME"] = 'Тест & "M1_DATA" Git'
+    return previous, commit("-p", previous)
+
+
 class M1Review(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -56,20 +89,24 @@ class M1Review(unittest.TestCase):
         cls.enterClassContext(patch.object(vision, "Client", side_effect=AssertionError("transport")))
         cls.enterClassContext(patch.object(dataset, "download", side_effect=AssertionError("download")))
 
-    def cli(self, *, root=None, version=None, report=None, comparison=None, html=None, error=None, process=False):
+    def cli(self, *, root=None, version=None, report=None, comparison=None, html=None, error=None, process=False,
+            commit=None):
         flags = ["--root", str(root or self.root), "--dataset", version or self.version,
                  "--report", report or self.report]
         if comparison is not None:
             flags += ["--comparison", comparison]
         if html is not None:
             flags += ["--html", str(html)]
+        if commit is not None:
+            flags += ["--commit", commit]
         if process:
             p = subprocess.run([sys.executable, "-I", "-B", audit.__file__, *flags],
                                text=True, capture_output=True, timeout=90)
             code, out, err = p.returncode, p.stdout, p.stderr
         else:
-            with (redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr,
-                  patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")),
+            guard = (nullcontext() if commit is not None else
+                     patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")))
+            with (redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr, guard,
                   patch.object(dataset, "latest", side_effect=AssertionError("latest")),
                   patch.object(history, "publish", side_effect=AssertionError("report write")),
                   patch.object(compare_lean, "publish", side_effect=AssertionError("comparison write"))):
@@ -160,6 +197,9 @@ class M1Review(unittest.TestCase):
         self.assertNotIn(str(self.root).encode(), page)
         self.assertNotIn(vision.HOST.encode(), page)
         self.assertIn(b"default-src 'none'", page)
+        self.assertNotIn("producer", result)
+        self.assertNotIn("Исходники расчёта в Git".encode(), page)
+        self.assertIn((dataset.ROOT / "src/m1_view.js").read_text(encoding="utf-8").encode(), page)
         data = json.loads(page.split(b'id="data">')[1].split(b"</script>")[0])
         self.assertEqual(data["review"], result)
         self.assertEqual(len(data["runs"]), 32)
@@ -199,6 +239,63 @@ class M1Review(unittest.TestCase):
         self.assertEqual(page, path.read_bytes())
         self.cli(html=self.root / "bad.html", error="M1_HTML_PATH")
         self.assertFalse((self.root / "bad.html").exists())
+
+    def test_commit_and_shallow_copy_bind_the_report_without_claiming_source_authorship(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = base / "локальный Git"
+        previous, commit = revisions(repo)
+        hashes = json.loads((self.root / "reports" / self.report / "manifest.json").read_bytes())["code"]
+        for shallow in (False, True):
+            if shallow:
+                (repo / "shallow").write_bytes((commit + "\n").encode("ascii"))
+            target = base / f"report-{shallow}.html"
+            with self.subTest(shallow=shallow), patch.object(audit, "ROOT", repo):
+                result = self.cli(commit=commit, html=target)
+                page = target.read_bytes()
+                self.assertEqual(result.pop("view")["sha256"], sha(page))
+                payload = json.loads(page.split(b'id="data">')[1].split(b"</script>")[0])
+                self.assertEqual(payload["review"], result)
+                self.assertIn("Исходники расчёта в Git".encode(), page)
+                self.assertNotIn("Не указан в отчёте".encode(), page)
+                self.assertNotIn(b"private@example.invalid", page)
+                for source in payload["inputs"].values():
+                    self.assertEqual(source["author"], "StrategyLab · DEMO")
+                    self.assertIsNone(source["publicationUtc"])
+                producer = result["producer"]
+                self.assertEqual(producer["revision"], commit)
+                self.assertIs(producer["shallow"], shallow)
+                self.assertEqual(set(producer["files"]), {f"src/{name}.py" for name in hashes})
+                if shallow:
+                    self.assertNotIn("Тест &".encode(), page)
+                    self.assertIn("Авторы последних изменений неизвестны".encode(), page)
+                else:
+                    self.assertIn("Тест &amp; &quot;M1_DATA&quot; Git".encode(), page)
+                for name, digest in hashes.items():
+                    record = producer["files"][f"src/{name}.py"]
+                    self.assertEqual(record["sha256"], digest)
+                    self.assertIn(digest.encode(), page)
+                    if shallow:
+                        self.assertIsNone(record["lastChange"])
+                    else:
+                        self.assertEqual(record["lastChange"], dict(
+                            commit=commit if name == "history" else previous,
+                            author='Тест & "M1_DATA" Git' if name == "history" else "Первый автор",
+                            authoredAt="2024-02-29T12:34:56+07:00"))
+
+    def test_commit_must_exist_locally_and_match_all_seven_modules_before_html(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = base / "git"
+        previous, commit = revisions(repo)
+        path = base / "rejected.html"
+        with patch.object(audit, "ROOT", repo):
+            self.cli(commit=previous, html=path, error="M1_PRODUCER")
+            self.cli(commit="0" * 40, html=path, error="M1_COMMIT")
+            for invalid in (None, "HEAD", commit[:12], "--all", commit + ":src/history.py"):
+                with self.subTest(invalid=invalid), patch.object(subprocess, "check_output") as run:
+                    with self.assertRaisesRegex(vision.DataError, "^M1_COMMIT$"):
+                        audit.producer(invalid, {})
+                    run.assert_not_called()
+        self.assertFalse(path.exists())
 
     def test_unmarked_html_has_no_approval_or_lean_claim(self):
         path = self.root.parent / "local.html"
