@@ -354,15 +354,21 @@ def validate_overlap(events, day, batch):
 
 
 def observe(root):
+    return observe_checked(root)[0]
+
+
+def observe_checked(root, *, anchor=None, expected_source=None):
+    """Validate the binding and append (or return today's result) under the same lock."""
     with connection(root) as db:
         now = clock()
-        spec, events, balances, head = restore(db, now)
+        spec, events, balances, head = restore(db, now, anchor)
+        ensure(expected_source is None or spec["source"] == expected_source, "OBS_SOURCE_LOCKED")
         day = now.date()
         first = date.fromisoformat(spec["first_report"])
         ensure(day >= first and now.time() >= OPEN, "OBS_TOO_EARLY")
         today = [e for e in events if e["recorded"][:10] == str(day)]
         if today and (today[-1]["status"] == "READY" or len(today) >= 3):
-            return today[-1]
+            return today[-1], head, False
         try:
             batch = inputs(root, spec["source"], first, now, history=events)
             keys = validate_batch(spec["source"], now, batch)
@@ -383,7 +389,7 @@ def observe(root):
         digest = sha(head.encode() + raw)
         journal_write(db, "INSERT INTO event VALUES(?,?,?)", (len(events) + 1, raw, digest), "OBS_WRITE")
         journal_write(db, "UPDATE pilot SET head=? WHERE id=1 AND head=?", (digest, head), "OBS_WRITE")
-        return event
+        return event, digest, True
 
 
 def add_cost(a, b):
