@@ -193,7 +193,7 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
                     ))), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
-    controls = observation.report(pilot, first_30=True, include_checked=True)
+    controls = observation.report(pilot, first_30=True, include_checked=True, daily_shadow=True)
     # An anchor anywhere in the chain would allow a stale revision.
     morning.require(head == controls["head"], "PILOT_HEAD")
     spec = controls["spec"]
