@@ -150,8 +150,13 @@ def render(root, ids, demo=False):
     require(ids and len(ids) == len(set(ids)), "VIEW_SELECTION")
     plan = PLAN.read_bytes()
     require(sha(plan) == PLAN_SHA, "PROTOCOL_CHANGED")
-    data = dict(demo=demo, plan=plan.decode("utf-8"),
-                series=[read_series(root, key) for key in ids])
+    series = [read_series(root, key) for key in ids]
+    sources = [json.loads(item["summary"]).get("source", "") for item in series]
+    require(all(isinstance(s, str) for s in sources), "VIEW_SCOPE")
+    scopes = {s.startswith("DEMO") for s in sources}
+    require(len(scopes) == 1, "VIEW_SCOPE")
+    demo = demo or True in scopes or (root / "SYNTHETIC-DEMO.txt").exists()
+    data = dict(demo=demo, plan=plan.decode("utf-8"), series=series)
 
     def source(extension):
         return (SOURCE / ("lab_view." + extension)).read_text(encoding="utf-8")

@@ -51,7 +51,9 @@ def run(root, job):
     except FileNotFoundError:
         enabled = False
     plan = Plan(job["spec"], job["dataset"], job["previous"], enabled)
-    request = freeze(read_dataset(root, plan.version), plan.spec, plan.previous, plan.version)
+    series = read_dataset(root, plan.version)
+    plan.demo = getattr(series, "demo", False)
+    request = freeze(series, plan.spec, plan.previous, plan.version)
     primary = role(plan, request, False)
     verifier = role(plan, request, True)
     # Both owners have acknowledged cleanup. No output has reached the store yet.

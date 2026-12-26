@@ -282,7 +282,11 @@ def calculation_key(spec, version, previous=(), extra_sources=()):
     )
 
 
-def report_header(spec, version, spec_hash, begin, end, windows):
+def data_credit(demo):
+    return "DEMO · Синтетические свечи StrategyLab" if demo else "Binance Vision · CC BY-NC-SA 4.0"
+
+
+def report_header(spec, version, spec_hash, begin, end, windows, *, demo=False):
     return dict(
         spec=spec,
         dataset=version,
@@ -293,7 +297,7 @@ def report_header(spec, version, spec_hash, begin, end, windows):
         capital=INITIAL,
         days=(end - begin).days,
         windows=[[str(a), str(b), str(c - DAY)] for a, b, c in windows],
-        source="Binance Vision · CC BY-NC-SA 4.0",
+        source=data_credit(demo),
         rows=[],
     )
 
@@ -322,6 +326,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
         data = root / "validation" if validation else root
         series = read_dataset(data, version, validation=validation)
     begin, end = (STOP, VALIDATION_END) if validation else (SCORE, STOP)
+    demo = getattr(series, "demo", False)
     extra_sources = []
     if night:
         from research import (
@@ -333,7 +338,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
         request = freeze(series, spec, previous, version)
         history = {s: rows[:TRAIN_END] for s, rows in series.items()}
         choices, book, study = plan_night(
-            history, spec, previous, replay, progress, dataset=version, model_factory=model_factory
+            history, spec, previous, replay, progress, dataset=version, model_factory=model_factory, demo=demo
         )
         extra_sources = research_sources(study["model"], queued_model())
     first = (begin - START).days
@@ -342,7 +347,7 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
     spec_hash = None if research_task is not None else calculation_key(
         spec, version, previous if night else (), extra_sources
     )
-    output = report_header(spec, version, spec_hash, begin, end, windows)
+    output = report_header(spec, version, spec_hash, begin, end, windows, demo=demo)
 
     def calculate(*args):
         return checked_replay(replay, *args) if night else replay(*args)

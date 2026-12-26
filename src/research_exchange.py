@@ -8,7 +8,7 @@ from dataset import require_id
 from grid_exchange import check_detail, frame, frames
 from night_verifier import receipt
 from research import BUDGET, NIGHT, TEST, calibration_ideas, candidate_pool, select_candidates
-from search import PLAN_SHA, calculation_key, compact, research_sources
+from search import PLAN_SHA, calculation_key, compact, data_credit, research_sources
 from search_storage import publish_report
 from vision import DataError, STOP, sha
 
@@ -64,6 +64,8 @@ def metric_row(row, idea, critique=False):
 
 
 class Plan:
+    demo = False
+
     def __init__(self, spec, version, previous, enabled):
         require(type(spec) is dict and "day" in spec and compact(spec) == compact(dict(NIGHT, day=spec["day"])))
         day = date.fromisoformat(spec["day"])
@@ -177,6 +179,7 @@ class Receiver:
 
     def report(self, report, texts):
         plan = self.plan
+        require(report["source"] == data_credit(plan.demo))
         require("fingerprint" not in report and report["dataset"] == plan.version and report["protocol"] == PLAN_SHA)
         require(compact(report["spec"]) == compact(plan.spec))
         study = report["research"]

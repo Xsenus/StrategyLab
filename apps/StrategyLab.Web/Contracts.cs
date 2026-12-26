@@ -65,6 +65,14 @@ record Storage(string Root)
         var id = File.Exists(file) ? File.ReadAllText(file).Trim() : "";
         return IsDigest(id) ? id : null;
     }
+    static bool Demo(JsonElement manifest)
+    {
+        if (!manifest.TryGetProperty("demo", out var demo)) return false;
+        if (demo.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidDataException("Invalid demo flag");
+        return demo.GetBoolean();
+    }
+
     public object Profile(string mode)
     {
         var id = Latest(mode);
@@ -75,7 +83,7 @@ record Storage(string Root)
             using var manifest = JsonDocument.Parse(Checked(Path.Combine(dir, "manifest.json"), id));
             var m = manifest.RootElement;
             var quality = JsonSerializer.Deserialize<JsonElement>(Checked(Path.Combine(dir, "quality.json"), m.GetProperty("quality_sha256").GetString()!));
-            return new { mode, ready = true, id, quality, created = m.GetProperty("created_utc").GetString() };
+            return new { mode, ready = true, id, quality, demo = Demo(m), created = m.GetProperty("created_utc").GetString() };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
         { return new { mode, ready = false }; }
@@ -104,6 +112,7 @@ record Storage(string Root)
             var dir = Direct(Path.Combine(versions, version));
             var manifest = await files.Metadata(Path.Combine(dir, "manifest.json"), version);
             if (manifest.GetProperty("profile").GetString() != profile) return null;
+            _ = Demo(manifest);
             var quality = await files.Metadata(Path.Combine(dir, "quality.json"), manifest.GetProperty("quality_sha256").GetString()!);
             var series = manifest.GetProperty("series");
             if (series.EnumerateObject().Count() != 2) throw new InvalidDataException();

@@ -64,11 +64,34 @@ class DemoHistory(unittest.TestCase):
                 pages = manifest["series"][symbol]["pages"]
                 self.assertTrue(all(page["demo"] is True for page in pages))
                 proof = source(root, version, symbol, bars, verify_archives=True, validation=validation)
+                self.assertIs(proof["demo"], True)
                 self.assertEqual(proof["archiveVerification"], dict(status="MATCH", months=months, rows=days))
                 if validation:
                     self.assertEqual(previous[symbol], bars[:861])
                 else:
                     previous[symbol] = bars
+
+    def test_history_search_and_portable_view_preserve_demo_attribution(self):
+        import history
+        import lab_view
+        import search
+
+        version = self.result["development"]["dataset"]
+        result = history.backtest(self.root, version)
+        self.assertIs(result["demo"], True)
+        report = Path(result["report"])
+        text = report.read_text(encoding="utf-8")
+        self.assertIn("DEMO", text.splitlines()[0])
+        self.assertNotIn("Binance", text)
+        meta = json.loads(report.with_name("manifest.json").read_bytes())
+        self.assertIs(meta["demo"], True)
+        self.assertIsNone(meta["terms"])
+        self.assertNotIn("Binance", meta["data_credit"])
+        spec = dict(search.FIXED, mode="explore", symbol="BTC", family="sma", max=20)
+        digest = search.search(self.root, spec, version)
+        summary = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+        self.assertTrue(summary["source"].startswith("DEMO"))
+        self.assertTrue(lab_view.render(self.root, [digest])["demo"])
 
     def test_each_pair_trades_and_hits_nontradable_days(self):
         for validation, root, begin, expected in (

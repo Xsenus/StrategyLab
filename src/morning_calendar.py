@@ -92,7 +92,7 @@ def replay_days(root, calendar, pins):
             for day in dates:
                 # Receipts omit the fixed spec checked by morning.select.
                 job = dict(jobs[day], spec=dict(morning.NIGHT, day=day))
-                _, ideas = morning.read_results(root, job, series)
+                _, ideas, _ = morning.read_results(root, job, series)
                 variants += len(ideas)
         except DataError as error:
             raise DataError(f"{str(error).split()[0]}@{day}") from error

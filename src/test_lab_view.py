@@ -52,6 +52,15 @@ class LabView(unittest.TestCase):
         self.assertEqual(data["series"][0]["variants"]["BTC-sma-20"].encode(), self.detail)
         self.assertNotIn(str(self.root), page)
 
+    def test_scope_survives_report_only_copy_and_prevents_mixed_export(self):
+        self.assertFalse(render(self.root, [self.key])["demo"])
+        demo = self.modified(dict(self.report, source="DEMO · StrategyLab"))
+        self.assertTrue(render(self.root, [demo])["demo"])
+        with self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+            render(self.root, [self.key, demo], True)
+        (self.root / "SYNTHETIC-DEMO.txt").touch()
+        self.assertTrue(render(self.root, [self.key])["demo"])
+
     def test_require_exact_series_ids_and_nonempty_selection(self):
         for ids in ([], [self.key] * 2, ["../summary"], ["a" * 63], [self.key.upper()]):
             with self.subTest(ids=ids), self.assertRaises(DataError):

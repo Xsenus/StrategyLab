@@ -28,9 +28,9 @@ def csv_bytes(records, *, columns=None):
     return stream.getvalue().encode()
 
 
-def report(version, summary):
+def report(version, summary, *, demo=False):
     lines = [
-        "# StrategyLab · Историческая проверка",
+        "# StrategyLab · Историческая проверка" + (" · DEMO" if demo else ""),
         "",
         f"Окно разработки с {SCORE} по {STOP - DAY} UTC. Прогрев с {START}.",
         f"Запуск каждого варианта с {INITIAL:,.0f} USDT. Пары оцениваются отдельно.",
@@ -57,6 +57,7 @@ def report(version, summary):
             "",
             "[Метрики](results.csv) · [Сделки](trades.csv) · [По дням](trace.csv) · [Состав запуска](manifest.json)",
             "",
+            "DEMO · Синтетические свечи StrategyLab." if demo else
             f"Рассчитано по дневным свечам [Binance Vision]({TERMS}). "
             "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) "
             "и условия Binance Vision. Для личного исследования.",
@@ -68,6 +69,7 @@ def report(version, summary):
 
 def backtest(root, version):
     series = read_dataset(root, version)
+    demo = getattr(series, "demo", False)
     warmup = (SCORE - START).days
     summary, trace = evaluate(series, warmup)
     trades = [row for row in trace if row["action"] in ("BUY", "SELL")]
@@ -75,7 +77,7 @@ def backtest(root, version):
         "results.csv": csv_bytes(summary),
         "trace.csv": csv_bytes(trace),
         "trades.csv": csv_bytes(trades, columns=list(trace[0])),
-        "report.md": report(version, summary),
+        "report.md": report(version, summary, demo=demo),
     }
     sources = [
         "history",
@@ -110,11 +112,14 @@ def backtest(root, version):
         data_credit="Binance Vision, CC BY-NC-SA 4.0",
         terms=TERMS,
     )
+    if demo:
+        meta.update(demo=True, data_credit="DEMO · StrategyLab", terms=None)
     manifest = encode(meta)
     folder = root / "reports" / sha(manifest)
     publish(folder, {**outputs, "manifest.json": manifest})
     return dict(
         status=meta["status"],
+        **({"demo": True} if demo else {}),
         dataset=version,
         scenarios=len(summary),
         scored_rows=len(trace),

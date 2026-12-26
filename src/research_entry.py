@@ -9,6 +9,7 @@ def main():
     from model_windows import _verify_container
     _verify_container()
     sys.path.insert(0, str(Path.cwd() / "src"))
+    from dataset import Series
     from grid_exchange import frame
     from night_verifier import LIMIT, rebuild
     from research_exchange import MAX_CALL, Task, parse, require
@@ -30,7 +31,9 @@ def main():
         require(len(data) <= MAX_CALL)
         return parse(data)
 
-    task = Task(job["series"], Path("enabled").exists(), reply)
+    series = Series(job["series"])
+    series.demo = job.get("demo", False)
+    task = Task(series, Path("enabled").exists(), reply)
     if Path("verifier").exists():
         frame(b"V", rebuild(**job, model_factory=task.model))
     else:

@@ -184,8 +184,9 @@ function openCard() {
   $("hashes").parentElement.open = false;
   fields("hashes", [["Серия", pack.digest], ["Снимок", run.dataset], ["Параметры и код", run.fingerprint],
     ["Протокол", run.protocol], ["Расчёт", r.hash], ["Параметры серии", JSON.stringify(run.spec)]]);
-  $("variant").onclick = () => download(r.id + "-" + r.hash.slice(0, 8), pack.variants[r.id]);
-  $("summary").onclick = () => download("summary-" + pack.digest.slice(0, 8), pack.summary);
+  const prefix = $("demo").hidden ? "" : "DEMO-";
+  $("variant").onclick = () => download(prefix + r.id + "-" + r.hash.slice(0, 8), pack.variants[r.id]);
+  $("summary").onclick = () => download(prefix + "summary-" + pack.digest.slice(0, 8), pack.summary);
   $("card").showModal();
   $("card").scrollTop = 0;
 }
