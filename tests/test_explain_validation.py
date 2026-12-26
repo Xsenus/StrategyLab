@@ -15,6 +15,7 @@ from unittest.mock import patch
 from test_history import dataset, response, vision
 
 import explain_validation as trace
+import lab_view
 import search
 
 
@@ -36,6 +37,23 @@ class ExplainValidation(unittest.TestCase):
         (cls.data / "latest").write_text("wrong", encoding="ascii")
         with patch.object(vision.Client, "get", side_effect=AssertionError("network")):
             cls.checked = trace.verify(*cls.params)
+
+    def test_verified_validation_card_command_is_opt_in_and_requires_matching_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve() / "Отчёт.html"
+            for revision in ("HEAD", "0" * 40):
+                with self.assertRaisesRegex(vision.DataError, "TRACE_COMMIT"):
+                    lab_view.render(self.root, [self.digest], output=target, producer_commit=revision)
+                self.assertFalse(target.exists())
+            plain = lab_view.render(self.root, [self.digest])
+            self.assertNotIn("src/validation_view.py", Path(plain["html"]).read_text(encoding="utf-8"))
+            result = lab_view.render(self.root, [self.digest], output=target, producer_commit=self.commit)
+            body = target.read_text(encoding="utf-8")
+            self.assertEqual(vision.sha(target.read_bytes()), result["sha256"])
+            self.assertIn("src/validation_view.py", body)
+            self.assertIn('r.id, "' + self.commit + '");', body)
+            self.assertNotIn(str(self.root), body)
+            self.assertNotEqual(result["sha256"], plain["sha256"])
 
     def test_calendar_all_scenarios_and_reduction(self):
         for key in (self.rule, "ETH-momentum-60", "BTC-sma-100"):

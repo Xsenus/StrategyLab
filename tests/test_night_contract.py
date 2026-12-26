@@ -12,6 +12,15 @@ class NightContract(unittest.TestCase):
         check = r"""
 $ErrorActionPreference = 'Stop'
 . ./checks/night_contract.ps1
+# The next eligible boundary rolls forward just after the scheduled instant.
+$at = [DateTimeOffset]::new(2024,2,29,2,0,0,[TimeSpan]::FromHours(7))
+foreach ($now in $at.AddTicks(-1),$at) {
+    foreach ($start in '2024-02-29T02:00:00','2024-02-29T02:00:00.0000000+07:00','2024-02-28T19:00:00Z') {
+        if (!(Test-LabNightBoundary $start $now)) { throw 'Nearest trigger rejected' }
+    }
+    if (Test-LabNightBoundary '2024-03-01T02:00:00' $now) { throw 'Skipped a night' }
+}
+if (!(Test-LabNightBoundary '2024-02-29T19:00:00Z' $at.AddTicks(1))) { throw 'Next date rejected' }
 $exe = Join-Path $PWD 'powershell.exe'
 $action = @{Execute=$exe;WorkingDirectory=$PWD.Path;Arguments=(
     '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' +
@@ -27,7 +36,7 @@ function Check-Expected([bool]$Expected) {
     $ok = Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123'
     if ($ok -ne $Expected) {throw 'Unexpected registration verdict'}
 }
-foreach($start in '2026-12-22T19:00:00Z','2026-12-23T02:00:00+07:00','2026-12-23T02:00:00') {
+foreach($start in '2020-02-28T19:00:00Z','2020-02-29T02:00:00+07:00','2020-02-29T02:00:00') {
     $trigger.StartBoundary=$start
     Check-Expected $true
 }
@@ -53,6 +62,7 @@ Check-Expected $true
 foreach($case in @(
     @($owner,'UserId','LAB\other'), @($owner,'LogonType','Password'), @($owner,'RunLevel','Highest'),
     @($trigger,'Enabled',$false), @($trigger,'DaysInterval',2), @($trigger,'StartBoundary','bad'),
+    @($trigger,'StartBoundary','2999-01-01T02:00:00+07:00'), @($trigger,'StartBoundary','2998-12-31T19:00:00Z'),
     @($trigger,'StartBoundary','2026-12-23T02:00:00Z'), @($trigger,'StartBoundary','2026-12-23T02:00:01'),
     @($trigger,'RandomDelay','PT1M'), @($trigger,'EndBoundary','2026-12-31T02:00:00'),
     @($trigger,'Repetition',@{Interval='PT15M'}), @($trigger.CimClass,'CimClassName','Weekly'),
@@ -72,6 +82,9 @@ Check-Expected $true
 $task.State='Disabled'
 $settings.Enabled=$false
 if (!(Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -AllowDisabled)) {throw 'Reenable'}
+$trigger.StartBoundary='2999-01-01T02:00:00'
+if (Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -AllowDisabled) {throw 'Future task'}
+$trigger.StartBoundary='2020-02-29T02:00:00'
 $settings.RestartCount=1
 if (Test-LabNightTask $task $PWD $exe 'LAB\operator' 'S-1-5-21-123' -AllowDisabled) {throw 'Retry count'}
 Write-Output 'VERIFIED'

@@ -1,0 +1,127 @@
+:root {
+  font: 15px/1.5 "Segoe UI", Arial, sans-serif;
+  color: #17233d;
+  --blue: #224cc4;
+  --line: #dce3ed;
+  --muted: #53647d;
+  background: #f5f7fb;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, fieldset, dd, dl { margin: 0 }
+.shell { margin: auto; width: min(1120px, 94%) }
+header { background: white; border-bottom: 1px solid var(--line) }
+.row, .brand, .legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.row { justify-content: space-between }
+.brand { font-size: 20px; font-weight: 720; letter-spacing: -.6px; padding: 13px 0 }
+.brand svg { width: 32px; display: block }
+#scope, #verdict { font-size: 13px; border-radius: 8px; padding: 6px 11px }
+#scope { color: #834810; background: #fff1d4 }
+#verdict { color: #304769; background: #e6edf8 }
+.eyebrow { margin-top: 25px; color: var(--blue); font-weight: 620 }
+h1, h2, h3 { line-height: 1.25; letter-spacing: -.025em }
+h1 { font-size: clamp(27px, 4.5vw, 38px); margin: 5px 0 }
+h2 { font-size: 21px }
+h3 { font-size: 17px }
+p, footer, label, dt, #price, #plotDate { color: var(--muted) }
+p, footer, #price, #plotDate { font-size: 14px }
+p { margin-top: 7px }
+:focus-visible { outline: 3px solid #4779dd; outline-offset: 3px }
+input, button, select {
+  font: inherit; color: inherit; font-weight: 550; min-width: 0; max-width: 100%;
+  line-height: 1.4; border: 1px solid #bdcbe1; border-radius: 8px;
+  padding: 8px 11px; background: white; cursor: pointer; min-height: 40px;
+}
+input { accent-color: var(--blue) }
+button:not(:disabled):hover { color: var(--blue); border-color: var(--blue) }
+fieldset { min-width: 0; border: 0; padding: 0; margin: 20px 0 16px }
+legend { padding: 0; font-weight: 640 }
+#cases, .grid { display: grid; gap: 14px }
+#cases { grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 8px }
+#cases button { text-align: left; border-radius: 14px; padding: 15px 18px; border-color: var(--line) }
+#cases button:hover { border-color: var(--blue) }
+#cases strong { display: block; font-size: 28px; letter-spacing: -.6px; margin: 2px 0 }
+#cases small, #cases span { display: block; color: var(--muted); font-size: 13px; font-weight: 450 }
+#cases span { margin-top: 4px }
+#cases [aria-pressed=true] {
+  color: var(--blue); border-color: var(--blue); background: #eff4ff;
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.panel, details {
+  background: white; border: 1px solid var(--line);
+  border-radius: 15px; margin-top: 15px; padding: clamp(14px, 2.4vw, 24px);
+}
+.toggle { display: flex; padding: 3px; background: #edf2f8; border-radius: 10px }
+.toggle button { background: none; border: 0; min-height: 34px; padding: 6px 11px; font-size: 14px; color: var(--muted) }
+.toggle [aria-pressed=true] { background: white; color: var(--blue); box-shadow: 0 1px 3px #17264d1a }
+.legend { font-size: 14px; color: var(--blue); gap: 8px 20px }
+.row + .row { margin-top: 12px }
+.legend b::before { content: ""; display: inline-block; width: 19px; margin: 0 6px 4px 0; border-top: 3px solid }
+.legend b + b { color: #04725e }
+.legend b + b::before { border-top-style: dashed }
+canvas { display: block; width: 100%; height: 230px; margin-top: 8px; cursor: crosshair }
+#slider { display: block; width: 100%; margin: 0 0 10px; min-height: 26px; padding: 0 }
+.tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px }
+label { font-size: 13px; font-weight: 610 }
+.tools input, select { display: block; margin-top: 3px; font-size: 14px; color: #17233d; height: 40px }
+.tools button { font-size: 14px; color: var(--blue) }
+#download { margin-left: auto }
+#selected { border-top: 1px solid var(--line); padding-top: 18px; margin-top: 20px }
+.grid { grid-template-columns: repeat(2,minmax(0,1fr)); margin: 14px 0; gap: 24px }
+.formula { padding: 19px; background: #f5f8fd; border-radius: 13px; align-self: start }
+.formula strong { display: block; font-size: 26px; color: var(--blue); margin-top: 5px; letter-spacing: -.5px }
+p + h3, #references h3, #pins h3 { margin-top: 18px }
+#comparison { font: 14px/1.5 Consolas, monospace; color: #1d3e93 }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px }
+th, td { padding: 6px 7px; text-align: right; border-bottom: 1px solid #e6ecf5 }
+th:first-child { text-align: left; width: 39% }
+#windows th:first-child { width: 58% }
+tbody th { font-weight: 450; color: var(--muted) }
+thead { background: #f5f8fd }
+#accounts tr:nth-last-child(2) td { font-weight: 680 }
+details { padding: 14px 17px; border-radius: 10px }
+summary { color: var(--blue); font-weight: 620; cursor: pointer }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 7px 14px; margin-top: 12px; font-size: 14px }
+dl + dl { border-top: 1px solid var(--line); padding-top: 12px }
+dd, pre { font: 13px/1.5 Consolas, monospace }
+pre { white-space: pre-wrap; padding: 12px; background: #f4f7fc; border-radius: 8px }
+footer { padding: 18px 0 32px }
+@media(max-width: 930px) {
+  #cases { gap: 8px }
+  #cases button { padding: 11px 13px }
+  #cases strong { font-size: 22px }
+  .grid { gap: 16px }
+}
+@media(max-width: 760px) {
+  .grid { grid-template-columns: minmax(0,1fr) }
+  .eyebrow { margin-top: 17px }
+  #cases { grid-template-columns: minmax(0,1fr) }
+  #cases button { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 3px 5px }
+  #cases strong { margin: 0; font-size: 20px }
+  #cases span, #cases small { grid-column: 1/-1; margin: 0 }
+  dl { display: block }
+  dd + dt { margin-top: 8px }
+  details, .formula { padding: 12px }
+  canvas { height: 188px }
+}
+@media(max-width: 820px) {
+  .tools { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px }
+  .tools button, .tools input, select { width: 100% }
+}
+@media(max-width: 570px) {
+  .tools { grid-template-columns: minmax(0,1fr) }
+  .legend { font-size: 13px }
+  table { font-size: 13px }
+  th, td { padding: 6px 3px }
+  th:first-child { width: 34% }
+  h2 { font-size: 19px }
+}
+@media(max-width: 445px) {
+  .brand { padding-bottom: 0 }
+  header .row { padding-bottom: 12px }
+  #intro { margin-top: 12px }
+  #cases small, #cases span { font-size: 12px }
+  table { font-size: 12px }
+  th, td { padding: 6px 2px }
+}

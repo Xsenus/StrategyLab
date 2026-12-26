@@ -28,6 +28,7 @@ function element(id) {
     id, dataset: {}, innerHTML: "", clientWidth: 600, clientHeight: 300,
     style: {}, offsetWidth: 120,
     get innerText() { return this.innerHTML.replace(/<[^>]+>/g, " "); },
+    remove() { elements.delete(id); },
     addEventListener() {}, focus() { context.document.activeElement = this; },
     getAttribute(k) { return this[k]; }, setAttribute(k, value) { this[k] = value; },
     showModal() { this.open = true; }, close() { this.open = false; },
@@ -137,8 +138,16 @@ async function checkChartCursor() {
 }
 
 async function test() {
-  for (const file of ["study.js", "app.js"])
-    run(fs.readFileSync(path.join(__dirname, "../apps/StrategyLab.Web/wwwroot", file), "utf8"));
+  // Execute the deferred scripts in the same order as the actual panel.
+  const web = path.join(__dirname, "../apps/StrategyLab.Web/wwwroot");
+  const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
+  const scripts = Array.from(html.matchAll(/<script defer src="([a-z-]+\.js)"><\/script>/g), m => m[1]);
+  assert.deepEqual(scripts, ["study.js", "validation-command.js", "app.js"]);
+  for (const file of scripts) run(fs.readFileSync(path.join(web, file), "utf8"));
+  const command = context.validationCommand(newer.dataset, old.digest, "BTC-sma-20");
+  assert.ok(command.includes("--dataset " + newer.dataset + " --sha256 " + old.digest));
+  assert.ok(command.includes("--rule BTC-sma-20 --output $page"));
+  assert.equal(context.validationCommand(newer.dataset, old.digest, "BTC-sma-20 --extra"), null);
   await flush();
   assert.equal(run("run.id"), old.id);
   assert.equal(run("detail.id === selected.id"), true);
@@ -178,8 +187,11 @@ async function test() {
   assert.equal(run("detail.id === selected.id"), true);
   element("export").onclick();
   assert.equal(downloads.at(-1), "DEMO-StrategyLab-8aababba.csv");
+  // A research report must discard any replay controls left by validation.
+  element("validationReplay");
   element("details").onclick();
   assert.equal(element("modal").open, true);
+  assert.equal(elements.has("validationReplay"), false);
 
   // An unavailable auto-open after successful completion cannot retain a
   // previous report's trade dialog or its download links.

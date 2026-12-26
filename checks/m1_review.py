@@ -4,8 +4,10 @@ import argparse
 from datetime import UTC, date, datetime
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 
@@ -16,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import compare_lean  # noqa: E402
 from contracts import unique_object  # noqa: E402
 import dataset  # noqa: E402
-from dataset import require_id, verified  # noqa: E402
+from dataset import ROOT, require_id, verified  # noqa: E402
 from explain_methods import source  # noqa: E402
 import history  # noqa: E402
 import lean_replay  # noqa: E402
@@ -40,6 +42,39 @@ def metadata(path, digest):
 
 def code_hashes(modules):
     return {name: sha((dataset.ROOT / "src" / (name + ".py")).read_bytes()) for name in modules}
+
+
+def producer(commit, hashes):
+    """Bind the report's seven module digests to local Git objects without loading their code."""
+    require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit), "M1_COMMIT")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+
+    def git(*args):
+        try:
+            return subprocess.check_output(["git", "--no-replace-objects", "-C", ROOT, *args],
+                                           env=env, timeout=15, stderr=subprocess.PIPE)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DataError("M1_COMMIT") from exc
+
+    require(git("cat-file", "-t", commit).strip() == b"commit", "M1_COMMIT")
+    shallow = git("rev-parse", "--is-shallow-repository").strip() != b"false"
+    files = {}
+    for name in HISTORY_MODULES:
+        path = f"src/{name}.py"
+        digest = sha(git("cat-file", "blob", f"{commit}:{path}"))
+        require(digest == hashes[name], "M1_PRODUCER")
+        change = None
+        if not shallow:
+            raw = git("log", "-1", "--no-show-signature", "--no-notes", "--encoding=UTF-8",
+                      "--format=%H%x00%an%x00%aI", commit, "--", path)
+            try:
+                rev, author, when = raw.decode("utf-8").rstrip("\r\n").split("\0")
+            except ValueError as exc:
+                raise DataError("M1_COMMIT") from exc
+            change = dict(commit=rev, author=author, authoredAt=when)
+        files[path] = dict(sha256=digest, lastChange=change)
+    return dict(revision=commit, shallow=shallow, files=files)
 
 
 def utc(value):
@@ -165,10 +200,10 @@ def check_history(root, version, report, series, release):
     }
     for name, fresh in outputs.items():
         require(verified(folder / name, saved["files"][name]) == fresh, "M1_REPLAY")
-    return attribution, summary, trace, dict(status="REPRODUCED", report=report, first=str(SCORE), last=str(STOP - DAY),
-                             warmupDays=130, costsBps=[10, 20], scenarios=len(summary), scoredRows=len(trace),
-                             fills=len(trades),
-                             blocked=sum(row["action"] == "BLOCKED" for row in trace), files=saved["files"])
+    result = dict(status="REPRODUCED", report=report, first=str(SCORE), last=str(STOP - DAY),
+                  warmupDays=130, costsBps=[10, 20], scenarios=len(summary), scoredRows=len(trace),
+                  fills=len(trades), blocked=sum(row["action"] == "BLOCKED" for row in trace), files=saved["files"])
+    return attribution, summary, trace, result, saved["code"]
 
 
 def replay_lean(version, series, engine):
@@ -230,7 +265,7 @@ def check_lean(root, version, comparison, series, *, rerun=False):
                 engineRerun=rerun, binariesVerified=rerun)
 
 
-def review(root, version, report, comparison=None, *, html=None, rerun_lean=False):
+def review(root, version, report, comparison=None, *, html=None, rerun_lean=False, commit=None):
     require(type(rerun_lean) is bool and (not rerun_lean or comparison is not None), "M1_LEAN_OPTIONS")
     require_id(version)
     require_id(report)
@@ -242,11 +277,13 @@ def review(root, version, report, comparison=None, *, html=None, rerun_lean=Fals
     dataset._check_release(folder, {"manifest.json", "quality.json"})
     release = metadata(folder / "manifest.json", version)
     series, sources, coverage = check_source(root, version, release)
-    declarations, summary, trace, result = check_history(root, version, report, series, release)
+    declarations, summary, trace, result, hashes = check_history(root, version, report, series, release)
     lean = check_lean(root, version, comparison, series, rerun=rerun_lean)
     review_result = dict(schema="m1-review-v1", scope="demo" if series.demo else "origin_unverified",
                          dataset=version, coverage=coverage, history=result, lean=lean, rights=declarations,
                          accepted=False, disclosureAuthorized=False)
+    if commit is not None:
+        review_result["producer"] = producer(commit, hashes)
     if html is not None:
         from m1_view import export
         review_result["view"] = export(html, root, review_result, sources, series, summary, trace)
@@ -258,12 +295,14 @@ def main(argv=None):
     parser.add_argument("--root", required=True, type=Path, help="Existing local development history")
     parser.add_argument("--dataset", required=True, help="Pinned SHA-256 of the release manifest")
     parser.add_argument("--report", required=True, help="Pinned SHA-256 of the history report manifest")
+    parser.add_argument("--commit", help="Full local Git commit SHA to compare with the seven report modules")
     parser.add_argument("--comparison", help="Pinned development LEAN comparison SHA-256")
     parser.add_argument("--rerun-lean", action="store_true", help="Require the same three binaries and rerun both pairs")
     parser.add_argument("--html", type=Path, help="New offline HTML file outside the data folder")
     args = parser.parse_args(argv)
     try:
-        result = review(args.root, args.dataset, args.report, args.comparison, html=args.html, rerun_lean=args.rerun_lean)
+        result = review(args.root, args.dataset, args.report, args.comparison, html=args.html,
+                        rerun_lean=args.rerun_lean, commit=args.commit)
     except DataError as error:
         print(json.dumps(dict(error=str(error).split()[0])), file=sys.stderr)
         return 2

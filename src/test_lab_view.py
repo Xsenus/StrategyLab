@@ -52,6 +52,10 @@ class LabView(unittest.TestCase):
         self.assertEqual(data["series"][0]["variants"]["BTC-sma-20"].encode(), self.detail)
         self.assertNotIn(str(self.root), page)
 
+    def test_reproduction_link_requires_a_validation_series(self):
+        with self.assertRaisesRegex(DataError, "VIEW_VALIDATION"):
+            render(self.root, [self.key], producer_commit="0" * 40)
+
     def test_scope_survives_report_only_copy_and_prevents_mixed_export(self):
         self.assertFalse(render(self.root, [self.key])["demo"])
         demo = self.modified(dict(self.report, source="DEMO · StrategyLab"))

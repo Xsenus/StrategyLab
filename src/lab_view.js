@@ -179,7 +179,7 @@ function openCard() {
   if (r.windows.length) checks.push(["Полугодий с преимуществом", r.wins + " из " + r.windows.length]);
   if (run.research) checks.push(["Платных вызовов в серии", run.research.paidCalls],
     ["Группа", r.proposal.arm === "baseline" ? "Контроль" : "Исследователь"]);
-  fields("checks", checks);
+  fields("checks", checks);/* VALIDATION_REPLAY */
   $("tradeNote").textContent = data.trades.length > 10 ?
     "Последние 10 событий из " + data.trades.length + ". Весь журнал доступен в расчёте." :
     data.trades.length ? "Все события в обратном порядке." : "За этот период сделок не было.";
