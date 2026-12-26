@@ -1,0 +1,159 @@
+"""Real local replay on synthetic monthly members only."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from decimal import Decimal
+from io import StringIO
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_history import dataset, response, vision
+
+import explain_validation as trace
+import search
+
+
+class ExplainValidation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.data = cls.root / "validation"
+        with patch.object(vision.Client, "get", side_effect=response):
+            cls.version = dataset.sync(cls.data, validation=True)
+        cls.digest = search.search(cls.root, search.FIXED, cls.version)
+        cls.folder = cls.root / "search" / cls.digest
+        cls.commit = subprocess.check_output(["git", "-C", dataset.ROOT, "rev-parse", "HEAD"], text=True).strip()
+        cls.summary = json.loads((cls.folder / "summary.json").read_bytes())
+        cls.params = [cls.root, cls.version, cls.digest, cls.commit]
+        cls.rule = "BTC-sma-20"
+        (cls.data / "latest").write_text("wrong", encoding="ascii")
+        with patch.object(vision.Client, "get", side_effect=AssertionError("network")):
+            cls.checked = trace.verify(*cls.params)
+
+    def test_calendar_all_scenarios_and_reduction(self):
+        for key in (self.rule, "ETH-momentum-60", "BTC-sma-100"):
+            saved = next(r for r in self.summary["rows"] if r["id"] == key)
+            for metric, cost, lag in (("edge", 10, 1), ("stress", 20, 1), ("late", 10, 2)):
+                with self.subTest(key=key, metric=metric):
+                    report = trace.explain(self.checked, key, metric)
+                    self.assertEqual(len(report["rows"]), 1095)
+                    self.assertEqual((report["feeBps"], report["lagDays"]), (cost, lag))
+                    self.assertEqual(report["valueBps"], saved[metric])
+                    self.assertAlmostEqual(math.fsum(r["contributionBps"] for r in report["rows"]), saved[metric])
+                    self.assertEqual(report["rows"][-1]["day"], "2023-12-31")
+                    self.assertEqual(report["rows"][-1]["rule"]["action"], "MARK")
+                    self.assertEqual(report["source"]["archiveVerification"], dict(status="MATCH", months=65, rows=1956))
+                    self.assertIsNone(report["source"]["publicationUtc"])
+                    self.assertIsNone(report["source"]["author"])
+                    self.assertEqual(report["producer"]["revision"], self.commit)
+                    self.assertEqual(len(report["producer"]["files"]), 10)
+                    self.assertEqual(len(report["folds"]), 6)
+                    for length, values in report["adjusted"].items():
+                        self.assertEqual(values["p"], (1 + values["atLeast"]) / 2000)
+                        self.assertEqual(values["p"], saved["p"][length])
+                    if not report["producer"]["shallow"]:
+                        self.assertTrue(report["producer"]["files"]["src/search.py"]["lastChange"]["author"])
+                    for r in report["rows"]:
+                        cmp = r["rule"]["comparison"]
+                        self.assertEqual(int(Decimal(cmp["left"]) > Decimal(cmp["right"])), r["rule"]["signal"])
+                        for side, delay in (("rule", lag), ("hold", 1)):
+                            entry = r[side]
+                            self.assertEqual(entry["signalLine"], r["sourceLine"] - delay)
+                            self.assertAlmostEqual(entry["cost"], entry["notional"] * cost / 10000)
+                            self.assertEqual(entry["signalArchive"]["month"], entry["signalDay"][:7])
+                            self.assertEqual(entry["signalArchive"]["line"], int(entry["signalDay"][-2:]))
+
+    def test_filtered_cli_checks_both_instruments_and_preserves_input(self):
+        before = {p: p.stat().st_mtime_ns for p in self.root.rglob("*") if p.is_file()}
+        out, err = StringIO(), StringIO()
+        with patch.object(vision.Client, "get", side_effect=AssertionError), redirect_stdout(out), redirect_stderr(err):
+            code = trace.main(["--root", str(self.root), "--dataset", self.version, "--sha256", self.digest,
+                               "--commit", self.commit, "--rule", self.rule, "--metric", "late", "--day", "2021-01-01"])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["checked"], dict(archives=130, rows=3912, variants=36, files=38))
+        row, = result["rows"]
+        self.assertEqual(row["rule"]["signalDay"], "2020-12-30")
+        self.assertEqual(row["hold"]["signalDay"], "2020-12-31")
+        self.assertEqual(row["archive"], dict(month="2021-01", line=1))
+        self.assertEqual(row["rule"]["signalArchive"], dict(month="2020-12", line=30))
+        self.assertEqual(row["rule"]["equityBefore"], 10000)
+        self.assertEqual(row["rule"]["comparison"]["first"], "2020-12-11")
+        self.assertEqual(row["rule"]["assumedSignalAvailableUtc"], "2020-12-31T00:00:00Z")
+        self.assertEqual(row["assumedAvailableUtc"], "2021-01-02T00:00:00Z")
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.root.rglob("*") if p.is_file()})
+
+    def test_no_read_for_dates_outside_validation_or_unknown_rule(self):
+        for args in (["--day", "2020-12-31"], ["--day", "2024-01-01"], ["--rule", "../../missing"]):
+            out, err = StringIO(), StringIO()
+            with patch.object(trace, "verify", side_effect=AssertionError), redirect_stdout(out), redirect_stderr(err):
+                code = trace.main(["--root", str(self.root), "--dataset", self.version, "--sha256", self.digest,
+                                   "--commit", self.commit, "--rule", self.rule, "--metric", "edge", *args])
+            self.assertEqual((code, out.getvalue()), (2, ""))
+            self.assertNotIn(str(self.root), err.getvalue())
+
+    def test_warmup_and_other_pair_archive_are_mandatory(self):
+        pair = self.checked.sources["ETH/USDT"]
+        for month in ("2018-08", "2023-12"):
+            path = self.data / pair["archives"][month]["file"]
+            before = path.read_bytes()
+            try:
+                path.write_bytes(before + b"x")
+                with self.assertRaisesRegex(vision.DataError, "EXPLAIN_ARCHIVE_DIGEST"):
+                    trace.verify(*self.params)
+            finally:
+                path.write_bytes(before)
+
+    def test_mismatch_and_unrelated_variant_never_emit_a_value(self):
+        with self.assertRaisesRegex(vision.DataError, "TRACE_COMMIT"):
+            trace.verify(*self.params[:-1], "--help")
+        with self.assertRaisesRegex(vision.DataError, "TRACE_DATASET"):
+            trace.verify(self.root, "0" * 64, self.digest, self.commit)
+        path = self.folder / "ETH-momentum-60.json"
+        raw = path.read_bytes()
+        try:
+            path.write_bytes(raw + b" ")
+            with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+                trace.verify(*self.params)
+        finally:
+            path.write_bytes(raw)
+
+    def test_rehashed_report_with_wrong_revision_or_changed_neighbor(self):
+        for cause in ("TRACE_PRODUCER", "TRACE_REPLAY"):
+            with self.subTest(cause=cause), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                shutil.copytree(self.data, root / "validation")
+                data = json.loads((self.folder / "summary.json").read_bytes())
+                if cause == "TRACE_PRODUCER":
+                    data["fingerprint"] = "0" * 64
+                else:
+                    other = next(r for r in data["rows"] if not r["core"] and r["symbol"] == "ETH/USDT")
+                    other["late"] += 0.1
+                raw = search.compact(data)
+                digest = vision.sha(raw)
+                folder = root / "search" / digest
+                shutil.copytree(self.folder, folder)
+                (folder / "summary.json").write_bytes(raw)
+                out, err = StringIO(), StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = trace.main(["--root", str(root), "--dataset", self.version, "--sha256", digest,
+                                       "--commit", self.commit, "--rule", self.rule, "--metric", "edge",
+                                       "--day", "2021-01-01"])
+                self.assertEqual((code, out.getvalue(), err.getvalue().strip()), (2, "", cause))
+
+    def test_strict_signal_and_timestamps(self):
+        bars = [dict(day_utc="2020-12-30", close="1000000000000000.000000000001"),
+                dict(day_utc="2020-12-31", close="1000000000000000.000000000002")]
+        trace.operands(bars, 1, "sma", 2, 1)
+        trace.operands(bars, 1, "momentum", 1, 1)
+        with self.assertRaisesRegex(vision.DataError, "TRACE_SIGNAL"):
+            trace.operands(bars, 1, "momentum", 1, 0)
+        with self.assertRaisesRegex(vision.DataError, "TRACE_TIME"):
+            trace.utc("2021-01-01")
