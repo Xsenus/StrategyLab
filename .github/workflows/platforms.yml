@@ -45,7 +45,7 @@ jobs:
             suite: Windows operator rehearsal
             modules: test_demo_kit
             rehearsal: true
-          - os: macos-15
+          - os: macos-15-intel
             suite: macOS immutable snapshots
             modules: test_import test_snapshot_publication
     env:
