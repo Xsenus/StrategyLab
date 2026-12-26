@@ -91,9 +91,9 @@ def exercise(rehearsal, pin, destination, *, exercise_queue=False):
         recover_report.copy_release(data, backup, prefix, version)
         recover_report.copy_input(data, backup, folder / "summary.json", digest)
         recovered = recover_report.restore(backup, digest, rebuilt)
-        require(recovered["status"] == "RESTORED" and recovered["variants"] == 36
+        require(recovered["status"] == "RESTORED" and recovered.get("demo") is True and recovered["variants"] == 36
                 and recovered["dataset"] == version, "DRILL_REPLAY")
-        recover_report.verify_restored(rebuilt, digest)
+        require(recover_report.verify_restored(rebuilt, digest).get("demo") is True, "DRILL_SCOPE")
         files = demo_rehearsal.inventory(rebuilt)
         require(all(record["files"].get("data/" + key) == value for key, value in files.items()),
                 "DRILL_FILES")
