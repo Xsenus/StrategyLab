@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -212,3 +213,136 @@ class CalendarInputTests(unittest.TestCase):
         path.write_text(json.dumps(doc), encoding="ascii")
         with patch.object(obs, "verified", side_effect=AssertionError("prices")):
             self.assertEqual(obs.observe(self.root)["status"], "OBS_PROFILE")
+
+    def reject_path_before_prices(self):
+        with patch.object(obs, "verified", side_effect=AssertionError("prices")), \
+                patch.object(obs.subprocess, "run", side_effect=AssertionError("import")), \
+                self.assertRaisesRegex(obs.DataError, "^OBS_SNAPSHOT$"):
+            obs.inputs(self.root, "local", self.first.date(), self.first)
+
+    def test_links_to_ordinary_inbox_or_snapshot_files_are_rejected_before_prices(self):
+        items, inbox = self.prepare(self.first.date())
+        folder = self.root / "snapshots" / items["ETH"]["snapshot"]
+        alias = self.root / "alias"
+        for path in (inbox, *folder.iterdir()):
+            with self.subTest(path=path.name):
+                alias.hardlink_to(path)
+                self.reject_path_before_prices()
+                alias.unlink()
+        (folder / "extra").touch()
+        self.reject_path_before_prices()
+
+    def test_redirected_file_or_directory_cannot_supply_checked_snapshots(self):
+        items, inbox = self.prepare(self.first.date())
+        folder = self.root / "snapshots" / items["ETH"]["snapshot"]
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / "original"
+        for path in (inbox, inbox.parent, folder.parent, folder, *folder.iterdir()):
+            with self.subTest(path=path.name):
+                path.rename(outside)
+                try:
+                    path.symlink_to(outside, target_is_directory=outside.is_dir())
+                except (NotImplementedError, OSError):
+                    outside.rename(path)
+                    self.skipTest("Creating symbolic links requires a platform privilege")
+                try:
+                    self.reject_path_before_prices()
+                finally:
+                    path.unlink()
+                    outside.rename(path)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_junction_cannot_supply_inbox(self):
+        _, inbox = self.prepare(self.first.date())
+        actual = inbox.parent.rename(self.root / "original")
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(inbox.parent), str(actual)],
+                       check=True, capture_output=True, timeout=10)
+        self.reject_path_before_prices()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "Unix named pipe")
+    def test_named_pipe_is_never_opened(self):
+        inbox = self.root / "inbox" / (str(self.first.date() - DAY) + ".json")
+        os.mkfifo(inbox)
+        with patch("builtins.open", side_effect=AssertionError("pipe")), \
+                patch("io.open", side_effect=AssertionError("pipe")):
+            self.reject_path_before_prices()
+
+    def test_oversized_inbox_is_rejected_before_open(self):
+        inbox = self.root / "inbox" / (str(self.first.date() - DAY) + ".json")
+        with inbox.open("wb") as stream:
+            stream.truncate(8 * 1024 * 1024 + 1)
+        with patch("builtins.open", side_effect=AssertionError("oversized")):
+            self.reject_path_before_prices()
+
+    def test_temporary_directory_cannot_be_inside_the_inputs(self):
+        items, inbox = self.prepare(self.first.date())
+        folder = self.root / "snapshots"
+        for location in (inbox.parent, folder, folder / items["ETH"]["snapshot"]):
+            with self.subTest(location=location), patch.object(obs, "gettempdir", return_value=str(location)):
+                self.reject_path_before_prices()
+
+    def test_same_size_file_replaced_after_path_check_consumes_one_failed_attempt(self):
+        _, inbox = self.prepare(self.first.date())
+        second = self.root / "second"
+        second.write_bytes(inbox.read_bytes())
+        original_open = os.open
+
+        def replace_before_open(name, flags, *args, **kwargs):
+            if Path(name) == inbox:
+                second.replace(inbox)
+            return original_open(name, flags, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=replace_before_open):
+            rejected = obs.observe(self.root)
+        self.assertEqual((rejected["status"], rejected["attempt"]), ("OBS_SNAPSHOT", 1))
+        self.assertNotIn("rows", rejected)
+        ready = obs.observe(self.root)
+        self.assertEqual((ready["status"], ready["attempt"]), ("READY", 2))
+        self.assertEqual(obs.observe(self.root), ready)
+
+    def test_second_snapshot_digests_block_first_import_and_manifest_bytes_still_matter(self):
+        items, _ = self.prepare(self.first.date())
+        folder = self.root / "snapshots" / items["ETH"]["snapshot"]
+        with patch.object(obs.subprocess, "run", side_effect=AssertionError("import")):
+            for name in ("source.csv", "bars.csv"):
+                path = folder / name
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.assertEqual(obs.observe(self.root)["status"], "DIGEST_MISMATCH")
+                path.write_bytes(original)
+        path = folder / "manifest.json"
+        changed = path.read_bytes() + b" "
+        path.write_bytes(changed)
+        self.assertEqual(obs.observe(self.root)["status"], "OBS_IMPORT")
+        self.assertEqual(path.read_bytes(), changed)
+        self.assertEqual(obs.report(self.root)["controls_to_date"], {})
+
+    def test_import_replays_captured_bytes_without_publishing_to_input_tree(self):
+        items, _ = self.prepare(self.first.date())
+        folder = self.root / "snapshots"
+        source = folder / items["BTC"]["snapshot"] / "source.csv"
+        second = folder / items["ETH"]["snapshot"] / "bars.csv"
+        # A later edition of the source is valid but would publish a different ID.
+        changed = source.read_bytes()[:-1] + b"2"
+        run = subprocess.run
+        copies = []
+
+        def publish_new_input(command, **kwargs):
+            if not copies:
+                source.write_bytes(changed)
+                second.write_bytes(b"damaged")
+            copies.append((Path(command[3]), Path(command[5])))
+            return run(command, **kwargs)
+
+        with patch.object(obs.subprocess, "run", side_effect=publish_new_input):
+            ready = obs.observe(self.root)
+        self.assertEqual(ready["status"], "READY")
+        for pair in obs.PAIRS:
+            self.assertEqual(ready["batch"][pair + "/USDT"]["snapshot"], items[pair]["snapshot"])
+        self.assertEqual(len(copies), 2)
+        for path, output in copies:
+            self.assertFalse(path.is_relative_to(self.root.resolve()))
+            self.assertFalse(output.exists())
+        self.assertEqual({p.name for p in folder.iterdir()}, {v["snapshot"] for v in items.values()})
+        self.assertEqual(source.read_bytes(), changed)
+        self.assertEqual(second.read_bytes(), b"damaged")
+        self.assertEqual(obs.observe(self.root), ready)
