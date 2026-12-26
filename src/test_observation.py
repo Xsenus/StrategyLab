@@ -68,6 +68,56 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(info["calendar"][0]["attempts"], 1)
         self.assertEqual(info["timely_first_30"], 1)
 
+    def test_unexpected_triggers_never_report_a_phantom_observation(self):
+        self.move()
+        obs.observe(self.root)
+        self.move(1)
+        before = obs.report(self.root)
+        with closing(sqlite3.connect(self.root / "calendar.sqlite3")) as peer:
+            for event in ("INSERT ON event", "UPDATE ON pilot"):
+                peer.execute(f"CREATE TRIGGER skip BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+                with self.assertRaisesRegex(DataError, "OBS_SCHEMA"):
+                    obs.start(self.root, "synthetic")
+                with patch.object(obs, "inputs", side_effect=AssertionError("read before schema check")), \
+                        self.assertRaisesRegex(DataError, "OBS_SCHEMA"):
+                    obs.observe(self.root)
+                self.assertEqual(obs.report(self.root), before)
+                peer.execute("DROP TRIGGER skip")
+        event = obs.observe(self.root)
+        self.assertEqual((event["attempt"], event["rows"]["SIM-A:hold"]["action"]), (1, "BUY"))
+        self.assertEqual(obs.observe(self.root), event)
+        self.assertEqual(obs.report(self.root)["controls_to_date"]["SIM-A:hold"]["fills"], 1)
+
+    def test_ignored_head_update_rolls_back_attempt_and_all_six_accounts(self):
+        self.move()
+        obs.observe(self.root)
+        self.move(1)
+        before = obs.report(self.root)
+        guard = obs.check_journal_writes
+
+        def interrupt(db, tables, code):
+            guard(db, tables, code)
+            # Simulate a suppressed write after the schema check, on this connection.
+            db.execute("""CREATE TEMP TRIGGER skip BEFORE UPDATE ON main.pilot
+                          BEGIN SELECT RAISE(IGNORE); END""")
+
+        with patch.object(obs, "check_journal_writes", interrupt), self.assertRaisesRegex(DataError, "OBS_WRITE"):
+            obs.observe(self.root)
+        self.assertEqual(obs.report(self.root), before)
+        self.assertEqual(obs.observe(self.root)["attempt"], 1)
+        self.assertEqual(obs.report(self.root)["timely_first_30"], 2)
+
+    def test_start_refuses_to_register_over_orphan_events(self):
+        self.move()
+        obs.observe(self.root)
+        with obs.connection(self.root) as db:
+            db.execute("DELETE FROM pilot")
+        with self.assertRaisesRegex(DataError, "OBS_CHAIN"):
+            obs.start(self.root, "synthetic")
+        with obs.connection(self.root, read_only=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pilot").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM event").fetchone(), (1,))
+
     def test_cannot_retroactively_count_gap_or_execute_stale_target(self):
         self.move()
         obs.observe(self.root)

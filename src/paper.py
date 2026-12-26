@@ -126,6 +126,28 @@ def read_record(raw, code):
     return record
 
 
+def check_journal_writes(db, tables, code):
+    """Under the writer lock, exclude triggers and objects shadowing journal tables."""
+    # A TEMP trigger can target a persistent table. A BEFORE trigger can
+    # silently skip an insert and an AFTER trigger can undo or alter it.
+    unexpected = db.execute("""
+        SELECT 1 FROM (
+            SELECT tbl_name FROM main.sqlite_master WHERE type IN ('trigger', 'view')
+            UNION ALL
+            SELECT tbl_name FROM temp.sqlite_master WHERE type IN ('trigger', 'table', 'view')
+        ) WHERE tbl_name COLLATE NOCASE IN (?, ?) LIMIT 1""", tables).fetchone()
+    if unexpected:
+        raise DataError(code)
+
+
+def journal_write(db, sql, parameters, code):
+    """Each new event, registration or head update must change exactly one row."""
+    before = db.total_changes
+    result = db.execute(sql, parameters)
+    if result.rowcount != 1 or db.total_changes != before + 1:
+        raise DataError(code)
+
+
 class Journal:
     """One append-only stream per immutable experiment, plus explicit pause events."""
 
@@ -138,13 +160,19 @@ class Journal:
         self.family, self.window = RULES[spec["rule"]]
         self.first = FIRST
         with db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            check_journal_writes(db, ("paper_stream", "paper_event"), "PAPER_SCHEMA")
             db.execute("""CREATE TABLE IF NOT EXISTS paper_stream (
                 stream TEXT PRIMARY KEY, spec TEXT NOT NULL, head TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS paper_event (
                 stream TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
                 digest TEXT NOT NULL, PRIMARY KEY(stream, seq))""")
-            db.execute("INSERT OR IGNORE INTO paper_stream VALUES (?,?,?)",
-                       (self.stream, json.dumps(spec), self.stream))
+            if db.execute("SELECT 1 FROM paper_stream WHERE stream=?", (self.stream,)).fetchone() is None:
+                if db.execute("SELECT 1 FROM paper_event WHERE stream=? LIMIT 1", (self.stream,)).fetchone():
+                    raise DataError("PAPER_CHAIN")
+                journal_write(db, "INSERT INTO paper_stream VALUES (?,?,?)",
+                              (self.stream, json.dumps(spec), self.stream), "PAPER_WRITE")
         self.restore()
 
     def _revision(self):
@@ -158,10 +186,11 @@ class Journal:
         self._checked = None
         revision = self._revision()
         self.seq, self.head, self.paused, self.rows = 0, self.stream, False, []
-        # A single SELECT also pins a consistent head when another process appends.
+        # Pin a consistent head. Rollback also calls restore, including after
+        # rejection of a TEMP object shadowing one of these tables.
         records = self.db.execute("""
             SELECT s.head,s.spec,e.seq,e.payload,e.digest
-            FROM paper_stream s LEFT JOIN paper_event e USING(stream)
+            FROM main.paper_stream s LEFT JOIN main.paper_event e USING(stream)
             WHERE s.stream=? ORDER BY e.seq""", (self.stream,))
         expected = None
         for expected, params, seq, payload, digest in records:
@@ -196,8 +225,8 @@ class Journal:
 
     def append(self, event):
         digest = sha(self.head.encode() + encode(event))
-        self.db.execute("INSERT INTO paper_event VALUES (?,?,?,?)",
-                        (self.stream, self.seq + 1, json.dumps(event), digest))
+        journal_write(self.db, "INSERT INTO paper_event VALUES (?,?,?,?)",
+                      (self.stream, self.seq + 1, json.dumps(event), digest), "PAPER_WRITE")
         self.head, self.seq = digest, self.seq + 1
 
     def apply(self, action, through=None):
@@ -213,6 +242,7 @@ class Journal:
             try:
                 with self.db:
                     self.db.execute("BEGIN IMMEDIATE")
+                    check_journal_writes(self.db, ("paper_stream", "paper_event"), "PAPER_SCHEMA")
                     head = self.db.execute("SELECT head FROM paper_stream WHERE stream=?",
                                            (self.stream,)).fetchone()
                     if head != (self.head,) or self._checked != self._revision():
@@ -231,8 +261,8 @@ class Journal:
                             self.append(event)
                             self.rows.append(event)
                     if head != (self.head,):
-                        self.db.execute("UPDATE paper_stream SET head=? WHERE stream=?",
-                                        (self.head, self.stream))
+                        journal_write(self.db, "UPDATE paper_stream SET head=? WHERE stream=? AND head=?",
+                                      (self.head, self.stream, head[0]), "PAPER_WRITE")
                         self._checked = self._revision()
                     if action != "replay" or self.cursor == limit:
                         return

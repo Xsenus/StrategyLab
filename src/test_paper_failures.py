@@ -57,6 +57,72 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(self.ledger.seq, 4)
         self.assertFalse(self.ledger.paused)
 
+    def test_trigger_installed_by_a_peer_cannot_fake_a_pause_or_resume(self):
+        self.ledger.apply("replay", SCORE)
+        with closing(sqlite3.connect(self.path)) as peer:
+            for action, event in (("pause", "INSERT ON paper_event"), ("resume", "UPDATE ON paper_stream")):
+                before = self.ledger.status()
+                peer.execute(f"CREATE TRIGGER skip BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+                with self.assertRaisesRegex(DataError, "PAPER_SCHEMA"):
+                    self.ledger.apply(action)
+                self.assertEqual(self.ledger.status(), before)
+                with self.assertRaisesRegex(DataError, "PAPER_SCHEMA"):
+                    Journal(peer, self.spec, self.bars)
+                peer.execute("DROP TRIGGER skip")
+                self.assertEqual(Journal(peer, self.spec, self.bars).status(), before)
+                self.ledger.apply(action)
+                self.assertEqual(Journal(peer, self.spec, self.bars).paused, action == "pause")
+        self.assertEqual(self.ledger.seq, 3)
+
+    def test_only_triggers_on_the_journal_tables_block_writes(self):
+        self.db.execute("CREATE TABLE notes (value TEXT)")
+        self.db.execute("CREATE TRIGGER note BEFORE INSERT ON notes BEGIN SELECT RAISE(IGNORE); END")
+        self.ledger.apply("replay", SCORE)
+        self.db.execute("""CREATE TEMP TRIGGER damage AFTER INSERT ON main.paper_event
+                           BEGIN DELETE FROM paper_event; END""")
+        with self.assertRaisesRegex(DataError, "PAPER_SCHEMA"):
+            self.ledger.apply("replay", SCORE + DAY)
+        self.db.execute("DROP TRIGGER damage")
+        self.assertEqual(self.ledger.seq, 1)
+        self.ledger.apply("replay", SCORE + DAY)
+        self.assertEqual(self.ledger.seq, 2)
+
+    def test_unexpected_head_change_rolls_back_the_whole_batch(self):
+        self.ledger.apply("replay", SCORE)
+        before = self.ledger.status()
+        append = self.ledger.append
+
+        def disturb(event):
+            append(event)
+            self.db.execute("UPDATE paper_stream SET head='unexpected'")
+
+        with patch.object(self.ledger, "append", disturb), self.assertRaisesRegex(DataError, "PAPER_WRITE"):
+            self.ledger.apply("replay", SCORE + 7 * DAY)
+        self.assertEqual(self.ledger.status(), before)
+        self.assertEqual(Journal(self.db, self.spec, self.bars).status(), before)
+        self.ledger.apply("replay", SCORE + 7 * DAY)
+        self.assertEqual(self.ledger.seq, 8)
+
+    def test_shadow_table_cannot_change_the_restored_balance(self):
+        self.ledger.apply("replay", SCORE + DAY)
+        before = self.ledger.status()
+        self.db.execute("CREATE TEMP TABLE PAPER_EVENT (value TEXT)")
+        with self.assertRaisesRegex(DataError, "PAPER_SCHEMA"):
+            self.ledger.apply("pause")
+        self.assertEqual(self.ledger.status(), before)
+        self.db.execute("DROP TABLE temp.PAPER_EVENT")
+        self.ledger.apply("pause")
+        self.assertTrue(Journal(self.db, self.spec, self.bars).paused)
+
+    def test_orphan_events_cannot_recreate_the_registration(self):
+        self.ledger.apply("replay", SCORE)
+        with self.db:
+            self.db.execute("DELETE FROM paper_stream")
+        with self.assertRaisesRegex(DataError, "PAPER_CHAIN"):
+            Journal(self.db, self.spec, self.bars)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paper_stream").fetchone(), (0,))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paper_event").fetchone(), (1,))
+
     def test_external_change_with_same_head_blocks_resume_before_append(self):
         self.ledger.apply("replay", SCORE)
         self.ledger.apply("pause")
