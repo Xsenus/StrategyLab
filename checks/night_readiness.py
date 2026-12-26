@@ -11,7 +11,8 @@ import stat
 import subprocess
 import sys
 
-from night_audit import parse
+from night_audit import AuditError, parse
+from night_series import manifest_source
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -127,15 +128,20 @@ def snapshot(root, expected):
         check = queue_inputs(root, data, expected)
         if check != "OK":
             return check
-        read_dataset(data, expected)
+        series = read_dataset(data, expected)
+        source = "DEMO" if series.demo else manifest_source(data, expected)
         if latest(data) != expected:
             return "WRONG_VERSION"
+        if source == "UNCONFIRMED":
+            return "UNAVAILABLE"
+        if source == "DEMO":
+            return "DEMO"
         try:
             (data / "SYNTHETIC-DEMO.txt").lstat()
         except FileNotFoundError:
             return "VERIFIED"
         return "DEMO"
-    except (OSError, ImportError, ValueError, ArithmeticError, KeyError, TypeError,
+    except (AuditError, OSError, ImportError, ValueError, ArithmeticError, KeyError, TypeError,
             RecursionError, AttributeError, csv.Error, DataError):
         return "UNAVAILABLE"
 

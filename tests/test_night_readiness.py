@@ -149,6 +149,25 @@ class ReadinessTests(unittest.TestCase):
         self.addCleanup(csv.field_size_limit, csv.field_size_limit(4))
         self.assertEqual(self.invoke()["snapshot"], "UNAVAILABLE")
 
+    def test_manifest_and_archive_demo_flags_survive_removal_of_folder_marker(self):
+        release = self.data / "versions" / self.version
+        for flag in ("manifest", "archive"):
+            manifest = json.loads((release / "manifest.json").read_bytes())
+            if flag == "manifest":
+                manifest["demo"] = True
+            else:
+                manifest["series"]["BTC/USDT"]["pages"][-1]["demo"] = True
+            body = vision.encode(manifest)
+            version = vision.sha(body)
+            copy = release.parent / version
+            copy.mkdir()
+            (copy / "manifest.json").write_bytes(body)
+            shutil.copyfile(release / "quality.json", copy / "quality.json")
+            (self.data / "latest").write_text(version, encoding="ascii")
+            self.assertFalse((self.data / "SYNTHETIC-DEMO.txt").exists())
+            with self.subTest(flag=flag):
+                self.assertEqual(self.invoke(version=version)["snapshot"], "DEMO")
+
     def test_release_requires_all_four_files_and_a_working_probe(self):
         for name in ready.BUNDLE:
             path = self.root / ready.RELEASE / name

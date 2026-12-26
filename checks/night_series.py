@@ -13,8 +13,8 @@ import night_audit as night
 from night_audit import AuditError, parse, require, timestamp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dataset import publish, require_id, verified  # noqa: E402
-from vision import DataError, encode, sha  # noqa: E402
+from dataset import DEMO_MARKER, PROFILE, publish, require_id, verified  # noqa: E402
+from vision import DataError, SYMBOLS, encode, sha  # noqa: E402
 
 CASES = {"normal", "offline", "restart"}
 SCOPES = ("demo", "observation")
@@ -22,18 +22,61 @@ SCOPES = ("demo", "observation")
 
 def check_scope(root, scope):
     require(scope in SCOPES, "INVALID_SCOPE")
-    require(scope == "demo" or not (root / "SYNTHETIC-DEMO.txt").exists(), "SCOPE_MISMATCH")
+    if scope == "observation":
+        try:
+            (root / DEMO_MARKER).lstat()
+        except FileNotFoundError:
+            return
+        raise AuditError("SCOPE_MISMATCH")
 
 
 def directory(root, digest):
     return root / "reports" / "night-evidence" / require_id(digest)
 
 
-def local_file(root, path):
+def local_file(root, path, *, optional=False):
     # A relocated snapshot may have a different root. Do not follow links out.
     require(path.resolve().is_relative_to(root.resolve()), "OUTSIDE_ROOT")
+    if optional:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
     require(path.is_file(), "FILE_MISSING")
     return path
+
+
+def manifest_source(root, version):
+    """Old replay bundles may have only reports. Never substitute the current release."""
+    path = root / "versions" / require_id(version) / "manifest.json"
+    if local_file(root, path, optional=True) is None:
+        return "UNCONFIRMED"
+    release = parse(verified(path, version))
+    require(isinstance(release, dict) and release.get("profile") == PROFILE
+            and isinstance(release.get("series"), dict) and set(release["series"]) == set(SYMBOLS),
+            "INVALID_MANIFEST")
+    parts = [release]
+    for entry in release["series"].values():
+        require(isinstance(entry, dict) and isinstance(entry.get("pages"), list), "INVALID_MANIFEST")
+        parts.append(entry)
+        parts.extend(entry["pages"])
+    usage = release.get("usage", "")
+    require(isinstance(usage, str) and all(isinstance(p, dict) and type(p.get("demo", False)) is bool
+                                          for p in parts), "INVALID_MANIFEST")
+    if any(p.get("demo") for p in parts) or "(DEMO)" in usage.upper() or usage.lstrip().upper().startswith("DEMO"):
+        return "DEMO"
+    return "MANIFEST_CHECKED"
+
+
+def observation_source(root, summary):
+    # These labels travel with the report even if its version tree was omitted.
+    for item in [summary, *(row["proposal"] for row in summary["rows"])]:
+        label = item.get("source", "")
+        require(isinstance(label, str) and not label.lstrip().upper().startswith("DEMO")
+                and item.get("demo", False) is False, "SCOPE_MISMATCH")
+    source = manifest_source(root, summary["dataset"])
+    require(source != "DEMO", "SCOPE_MISMATCH")
+    return source
 
 
 def review_one(root, record):
@@ -64,7 +107,8 @@ def review_one(root, record):
             and len(previous) == len(set(previous)), "INVALID_HISTORY")
     selected = {row["id"] for row in data["rows"]}
     require(selected.isdisjoint(previous), "REPEATED_IDEA")
-    return report, set(previous), selected
+    source = observation_source(root, data) if record["scope"] == "observation" else "DEMO_SCOPE"
+    return report, set(previous), selected, source
 
 
 def capture(root, scope, task, read=night.get, load=night.receipt):
@@ -91,13 +135,15 @@ def capture(root, scope, task, read=night.get, load=night.receipt):
     record["job"] = {k: job[k] for k in ("id", "spec", "dataset", "state", "attempts", "variants",
                                          "created", "updated", "digest")}
     # Bind the archive to the same files as the GET result before publishing.
-    require(review_one(root, record)[0] == report, "LOCAL_MISMATCH")
+    local, _, _, source = review_one(root, record)
+    require(local == report, "LOCAL_MISMATCH")
+    require(source != "UNCONFIRMED", "MANIFEST_MISSING")
     raw = encode(record)
     digest = sha(raw)
     target = directory(root, digest)
     require(target.resolve().is_relative_to(root.resolve()), "OUTSIDE_ROOT")
     publish(target, {"night.json": raw})
-    return dict(status="CAPTURED", scope=scope, day=job["spec"]["day"],
+    return dict(status="CAPTURED", scope=scope, sourceCheck=source, day=job["spec"]["day"],
                 instance=report["instance"], job=report["job"], evidence=digest)
 
 
@@ -185,18 +231,20 @@ def review(root, journal, digest, *, registry=None, registry_digest=None,
         file = local_file(root, directory(root, key) / "night.json")
         record = parse(verified(file, key))
         require(record["scope"] == book["scope"], "SCOPE_MISMATCH")
-        report, previous, selected = review_one(root, record)
+        report, previous, selected, source = review_one(root, record)
         verify_case(item, report)
         require(report["instance"] not in seen, "REUSED_INSTANCE")
         seen.add(report["instance"])
         require(known is None or previous == known, "HISTORY_GAP")
         known = previous | selected
         observed.append(record)
-        summaries.append(dict(day=item["day"], case=item["case"], job=report["job"],
+        summaries.append(dict(day=item["day"], case=item["case"], job=report["job"], sourceCheck=source,
                               attempts=report["attempts"], variants=report["variants"],
                               digest=report["digest"]))
     # Operator statements about connectivity / interruption are not telemetry.
+    unchecked = any(s["sourceCheck"] == "UNCONFIRMED" for s in summaries)
     result = dict(status="DEMO_CONSISTENT" if book["scope"] == "demo" else "REVIEW_REQUIRED",
+                  sourceCheck="UNCONFIRMED" if unchecked else summaries[0]["sourceCheck"],
                   journal=digest, nights=summaries, conditions="operator_declared", accepted=False)
     if registry is not None:
         result.update(check_registry(root, observed, registry, registry_digest, previous_registry, previous_digest))

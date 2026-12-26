@@ -41,7 +41,7 @@ def scheduled_job(index):
     return fixture
 
 
-def example(root, index, *, history=None):
+def example(root, index, *, history=None, change=None):
     fixture = scheduled_job(index)
     day = fixture.job["spec"]["day"]
 
@@ -59,6 +59,16 @@ def example(root, index, *, history=None):
     summary = night.parse(fixture.files[fixture.path])
     summary["research"]["previous"] = ([rule(n) for n in range(index * 6)]
                                        if history is None else history)
+    release = dict(profile=series.PROFILE, created_utc=day + "T00:00:00Z",
+                   series={symbol: dict(pages=[{}]) for symbol in series.SYMBOLS})
+    if change is not None:
+        change(release, summary)
+    manifest = encode(release)
+    version = sha(manifest)
+    folder = root / "versions" / version
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.json").write_bytes(manifest)
+    summary["dataset"] = fixture.job["dataset"] = fixture.receipt["dataset"] = version
     fixture.files[fixture.path] = encode(summary)
     fixture.job["digest"] = sha(fixture.files[fixture.path])
     fixture.files["state"] = encode(dict(fixture.state, note="private"))
@@ -101,6 +111,13 @@ class NightSeriesTests(unittest.TestCase):
         self.journal.write_bytes(raw)
         return series.review(self.root, self.journal, sha(raw))
 
+    def observe(self):
+        self.book["scope"] = "observation"
+        for item, fixture in zip(self.items, self.examples):
+            saved = save(self.root, fixture, "observation")
+            self.assertEqual(saved["sourceCheck"], "MANIFEST_CHECKED")
+            item["evidence"] = saved["evidence"]
+
     def test_calendar_replay_offline_idempotent_and_no_prices(self):
         saved = save(self.root, self.examples[0])
         self.assertEqual(saved["evidence"], self.items[0]["evidence"])
@@ -109,6 +126,7 @@ class NightSeriesTests(unittest.TestCase):
                 patch.object(night, "HTTPConnection", side_effect=AssertionError):
             result = self.review()
             self.assertEqual(result["status"], "DEMO_CONSISTENT")
+            self.assertEqual(result["sourceCheck"], "DEMO_SCOPE")
             self.assertIs(result["accepted"], False)
             self.assertEqual([r["attempts"] for r in result["nights"]], [1, 1, 2])
             self.assertNotIn("private", json.dumps(result))
@@ -126,10 +144,60 @@ class NightSeriesTests(unittest.TestCase):
         self.book["scope"] = "observation"
         with self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
             self.review()
-        for item, fixture in zip(self.items, self.examples):
-            item["evidence"] = save(self.root, fixture, "observation")["evidence"]
+        self.observe()
         result = self.review()
         self.assertEqual((result["status"], result["accepted"]), ("REVIEW_REQUIRED", False))
+        self.assertEqual(result["sourceCheck"], "MANIFEST_CHECKED")
+
+    def test_observation_needs_pinned_manifest_but_reports_only_replay_stays_unconfirmed(self):
+        self.observe()
+        fixture = self.examples[1]
+        path = self.root / "versions" / fixture.job["dataset"] / "manifest.json"
+        path.unlink()
+        (self.root / "latest").write_text(self.examples[0].job["dataset"], encoding="ascii")
+        with self.assertRaisesRegex(night.AuditError, "MANIFEST_MISSING"):
+            save(self.root, fixture, "observation")
+        result = self.review()
+        self.assertEqual((result["status"], result["accepted"]), ("REVIEW_REQUIRED", False))
+        self.assertEqual(result["sourceCheck"], "UNCONFIRMED")
+        self.assertEqual([item["sourceCheck"] for item in result["nights"]],
+                         ["MANIFEST_CHECKED", "UNCONFIRMED", "MANIFEST_CHECKED"])
+        path.write_bytes(b"{}")
+        for action in (self.review, lambda: save(self.root, fixture, "observation")):
+            with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                action()
+
+    def test_manifest_and_report_labels_block_relabelled_observations_without_marker(self):
+        self.observe()
+        for label, change in (
+                ("manifest", lambda m, s: m.update(demo=True)),
+                ("archive", lambda m, s: m["series"]["ETH/USDT"]["pages"][0].update(demo=True)),
+                ("usage", lambda m, s: m.update(usage="StrategyLab synthetic data (DEMO)")),
+                ("report", lambda m, s: s.update(source="DEMO · synthetic")),
+                ("proposal", lambda m, s: s["rows"][-1]["proposal"].update(source="DEMO · indicators.py"))):
+            with self.subTest(label=label):
+                fixture = example(self.root, 1, change=change)
+                if label in ("report", "proposal"):
+                    (self.root / "versions" / fixture.job["dataset"] / "manifest.json").unlink()
+                before = set((self.root / "reports/night-evidence").iterdir())
+                with self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+                    save(self.root, fixture, "observation")
+                self.assertEqual(set((self.root / "reports/night-evidence").iterdir()), before)
+                # Simulate an old record obtained before the stricter checks.
+                saved = save(self.root, fixture)
+                source = series.directory(self.root, saved["evidence"]) / "night.json"
+                raw = encode(dict(night.parse(source.read_bytes()), scope="observation"))
+                with patch.dict(self.items[1], evidence=sha(raw)):
+                    self.path(1).parent.mkdir()
+                    self.path(1).write_bytes(raw)
+                    with self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
+                        self.review()
+
+    def test_wrong_profile_or_ambiguous_demo_flag_cannot_certify_observation(self):
+        for change in (dict(profile="validation"), dict(demo=0), dict(series={})):
+            fixture = example(self.root, 1, change=lambda release, _: release.update(change))
+            with self.subTest(change=change), self.assertRaisesRegex(night.AuditError, "INVALID_MANIFEST"):
+                save(self.root, fixture, "observation")
 
     def test_missing_duplicate_reordered_and_relabelled(self):
         a, b, c = self.items
@@ -153,9 +221,7 @@ class NightSeriesTests(unittest.TestCase):
             self.review()
 
     def test_marked_synthetic_root_cannot_be_used_as_an_observation(self):
-        self.book["scope"] = "observation"
-        for item, fixture in zip(self.items, self.examples):
-            item["evidence"] = save(self.root, fixture, "observation")["evidence"]
+        self.observe()
         (self.root / "SYNTHETIC-DEMO.txt").write_text("demo", encoding="ascii")
         with self.subTest(action="review"), self.assertRaisesRegex(night.AuditError, "SCOPE_MISMATCH"):
             self.review()
