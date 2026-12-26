@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from atomic_directory import publish_new
-from dataset import require_id
+from dataset import _check_release, require_id
 import observation as obs
 from observation import ensure
 from vision import DataError, encode, sha
@@ -40,8 +40,10 @@ def read_journal(root, head):
 
 def read_archive(root):
     path = root / FILE
-    ensure(path.is_file() and not path.is_symlink() and path.resolve() == path
-           and list(root.iterdir()) == [path], "OBS_ARCHIVE_FILES")
+    try:
+        _check_release(root, {FILE})
+    except (OSError, DataError) as exc:
+        raise DataError("OBS_ARCHIVE_FILES") from exc
     return path.read_bytes()
 
 
@@ -73,12 +75,14 @@ def verify(body, head):
 def execute(action, root, head, target=None):
     head = require_id(head)
     ensure(action in ("backup", "verify-backup", "restore"), "OBS_ARCHIVE_ACTION")
+    obs.calendar_folder(root)
     root = root.resolve(strict=True)
     if action == "verify-backup":
         ensure(target is None, "OBS_ARCHIVE_DESTINATION")
         return dict(verify(read_archive(root), head), status="BACKUP_VERIFIED")
 
     ensure(target is not None and not os.path.lexists(target), "OBS_ARCHIVE_DESTINATION")
+    obs.calendar_folder(target.parent)
     target = target.parent.resolve(strict=True) / target.name
     ensure(not target.is_relative_to(root), "OBS_ARCHIVE_DESTINATION")
     with TemporaryDirectory(dir=target.parent, prefix=".pending-") as tmp:

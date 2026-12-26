@@ -15,6 +15,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 
+import dataset
 from dataset import DLL, require_id, verified
 from lab import series
 from paper import INITIAL, RULES, account, check_journal_writes, journal_write
@@ -44,13 +45,19 @@ def ensure(ok, code):
         raise DataError(code)
 
 
-def parse_object(raw, code):
+def parse_object(raw, code, *, canonical=False):
     def unique(pairs):
         fields = dict(pairs)
         ensure(len(fields) == len(pairs), code)
         return fields
 
-    data = json.loads(raw, object_pairs_hook=unique)
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+        if canonical:
+            # The archive rebuilds the chain from these exact bytes.
+            ensure(raw == encode(data), code)
+    except (RecursionError, ValueError, TypeError) as exc:
+        raise DataError(code) from exc
     ensure(isinstance(data, dict), code)
     return data
 
@@ -250,15 +257,40 @@ def positions(previous, day, batch):
     return result
 
 
+def calendar_folder(root, *, create=False):
+    """Use physical, private directories for both live journals and offline copies."""
+    ensure(".." not in root.parts, "OBS_PATH")
+    try:
+        dataset._release_parents(root, create=create)
+        if create:
+            root.mkdir(mode=0o700, exist_ok=True)
+        dataset._release_entry(root, folder=True)
+    except FileNotFoundError as exc:
+        raise DataError("OBS_NOT_STARTED") from exc
+    except DataError as exc:
+        raise DataError("OBS_PATH") from exc
+
+
+def journal_path(root, *, create=False):
+    calendar_folder(root, create=create)
+    path = root / "calendar.sqlite3"
+    # SQLite opens these sibling files automatically during transactions and recovery.
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        try:
+            dataset._release_entry(root / (path.name + suffix))
+        except FileNotFoundError:
+            ensure(suffix or create, "OBS_NOT_STARTED")
+        except DataError as exc:
+            raise DataError("OBS_PATH") from exc
+    return path
+
+
 @contextmanager
 def connection(root, create=False, *, read_only=False):
-    path = root / "calendar.sqlite3"
-    if create:
-        root.mkdir(parents=True, exist_ok=True)
-    else:
-        ensure(path.is_file(), "OBS_NOT_STARTED")
-    target = path.resolve().as_uri() + "?mode=ro" if read_only else path
-    with closing(sqlite3.connect(target, timeout=150, uri=read_only)) as db, db:
+    path = journal_path(root, create=create)
+    mode = "ro" if read_only else ("rwc" if create else "rw")
+    target = path.absolute().as_uri() + "?mode=" + mode
+    with closing(sqlite3.connect(target, timeout=150, uri=True)) as db, db:
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         if not read_only:
             check_journal_writes(db, ("pilot", "event"), "OBS_SCHEMA")
@@ -298,7 +330,7 @@ def restore(db, now, anchor=None):
     records = db.execute("SELECT id,spec,head FROM pilot").fetchmany(2)
     ensure(len(records) == 1 and records[0][0] == 1, "OBS_SPEC")
     _, raw, head = records[0]
-    spec = parse_object(raw, "OBS_SPEC")
+    spec = parse_object(raw, "OBS_SPEC", canonical=True)
     ensure(set(spec) == SPEC_FIELDS and spec["source"] in ("local", "synthetic") and spec["mode"] == "DEMO"
            and spec["rules"] == sorted(RULES) and type(spec["bps"]) is int and spec["bps"] == 10
            and spec["deadline_utc"] == "03:00" and spec["initial"] == INITIAL
@@ -311,9 +343,10 @@ def restore(db, now, anchor=None):
     anchor_seen = anchor is None or require_id(anchor) == digest
     completed, attempts = set(), {}
     for seq, payload, expected in db.execute("SELECT seq,payload,digest FROM event ORDER BY seq"):
+        ensure(isinstance(payload, bytes), "OBS_EVENT")
         digest = sha(digest.encode() + payload)
         ensure(seq == len(events) + 1 and digest == expected, "OBS_CHAIN")
-        event = parse_object(payload, "OBS_EVENT")
+        event = parse_object(payload, "OBS_EVENT", canonical=True)
         status = event.get("status")
         ensure(isinstance(status, str) and (status == "READY" or status in INPUT_ERRORS), "OBS_EVENT")
         fields = EVENT_FIELDS | {"batch", "rows"} if status == "READY" else EVENT_FIELDS
@@ -354,15 +387,21 @@ def validate_overlap(events, day, batch):
 
 
 def observe(root):
+    return observe_checked(root)[0]
+
+
+def observe_checked(root, *, anchor=None, expected_source=None):
+    """Validate the binding and append (or return today's result) under the same lock."""
     with connection(root) as db:
         now = clock()
-        spec, events, balances, head = restore(db, now)
+        spec, events, balances, head = restore(db, now, anchor)
+        ensure(expected_source is None or spec["source"] == expected_source, "OBS_SOURCE_LOCKED")
         day = now.date()
         first = date.fromisoformat(spec["first_report"])
         ensure(day >= first and now.time() >= OPEN, "OBS_TOO_EARLY")
         today = [e for e in events if e["recorded"][:10] == str(day)]
         if today and (today[-1]["status"] == "READY" or len(today) >= 3):
-            return today[-1]
+            return today[-1], head, False
         try:
             batch = inputs(root, spec["source"], first, now, history=events)
             keys = validate_batch(spec["source"], now, batch)
@@ -383,7 +422,7 @@ def observe(root):
         digest = sha(head.encode() + raw)
         journal_write(db, "INSERT INTO event VALUES(?,?,?)", (len(events) + 1, raw, digest), "OBS_WRITE")
         journal_write(db, "UPDATE pilot SET head=? WHERE id=1 AND head=?", (digest, head), "OBS_WRITE")
-        return event
+        return event, digest, True
 
 
 def add_cost(a, b):
