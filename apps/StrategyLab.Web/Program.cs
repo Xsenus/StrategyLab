@@ -10,6 +10,12 @@ if (args.Contains("--model-owner"))
     return;
 }
 
+if (args.Contains("--recover-research"))
+{
+    Environment.ExitCode = await ReportReplay.Run(args);
+    return;
+}
+
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);

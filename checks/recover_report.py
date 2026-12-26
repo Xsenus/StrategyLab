@@ -15,6 +15,11 @@ from dataset import read_dataset, require_id, verified  # noqa: E402
 from search import PLAN_SHA, protocol, search  # noqa: E402
 from vision import DataError  # noqa: E402
 
+if __package__:
+    from . import recover_windows
+else:
+    import recover_windows
+
 
 def copy_input(source, target, relative, digest):
     path = (source / relative).resolve(strict=True)
@@ -116,7 +121,10 @@ def restore(backup, digest, destination):
             for name in ("source", "bars"):
                 copy_input(backup, stage, pair / (name + ".csv"), meta[name + "_sha256"])
 
-        actual = search(stage, spec, version, previous=previous)
+        if mode == "research" and recover_windows.queued(summary):
+            actual = recover_windows.replay(stage, summary)
+        else:
+            actual = search(stage, spec, version, previous=previous)
         if actual != digest:
             rebuilt = json.loads(verified(stage / "search" / actual / "summary.json", actual))
             if rebuilt["fingerprint"] != summary["fingerprint"]:
