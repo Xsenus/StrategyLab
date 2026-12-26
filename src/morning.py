@@ -17,6 +17,7 @@ import uuid
 import numpy as np
 
 from dataset import publish, read_dataset, require_id, verified
+from idea_evidence import report_demo
 from indicators import COMBOS
 from legacy_account import legacy_balances
 from portfolio import INITIAL
@@ -250,11 +251,10 @@ def read_results(root, job, series=None):
             ), "MORNING_MEAN")
         else:
             require(totals["meanEdge"] is None, "MORNING_MEAN")
-    source = summary.get("source", "")
-    require(isinstance(source, str), "MORNING_SOURCE")
+    synthetic = report_demo(summary, "MORNING_SOURCE")
     if series is not None:
-        require(source.startswith("DEMO") == getattr(series, "demo", False), "MORNING_SOURCE")
-    return study["model"], ideas, source.startswith("DEMO")
+        require(synthetic == getattr(series, "demo", False), "MORNING_SOURCE")
+    return study["model"], ideas, synthetic
 
 
 def safe_text(value):

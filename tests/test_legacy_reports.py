@@ -22,7 +22,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 from lab_view import read_series, render  # noqa: E402
-from morning import verify_observation  # noqa: E402
+from morning import prepare, verify_observation  # noqa: E402
 from search import compact  # noqa: E402
 from vision import DataError, sha  # noqa: E402
 
@@ -48,6 +48,14 @@ class LegacyReports(unittest.TestCase):
     def verify(self):
         return verify_observation(self.root, self.state, sha(self.state.read_bytes()),
                                   date(2026, 12, 22), False, self.proof.name)
+
+    def reissue(self, report):
+        body = compact(report)
+        key = sha(body)
+        folder = self.folder.parent / key
+        shutil.copytree(self.folder, folder)
+        (folder / "summary.json").write_bytes(body)
+        return key
 
     def export(self, day, *series):
         pins = (day, self.state, sha(self.state.read_bytes()))
@@ -96,14 +104,40 @@ class LegacyReports(unittest.TestCase):
         pins = ("2026-12-22", self.state, sha(self.state.read_bytes()))
         self.assertTrue(render(self.root, [], True, morning=pins)["demo"])
         report = json.loads((self.folder / "summary.json").read_bytes())
-        body = compact(dict(report, source="DEMO · StrategyLab"))
-        demo = sha(body)
-        folder = self.folder.parent / demo
-        shutil.copytree(self.folder, folder)
-        (folder / "summary.json").write_bytes(body)
+        for row in report["rows"]:
+            row["proposal"]["source"] = "DEMO · indicators.py · 2019"
+        demo = self.reissue(dict(report, source="DEMO · StrategyLab"))
+        self.assertTrue(render(self.root, [demo])["demo"])
         for flag in (False, True):
             with self.subTest(flag=flag), self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
                 render(self.root, [demo], flag, morning=pins)
+
+    def test_morning_and_view_reject_conflicting_source_labels_even_with_fresh_pins(self):
+        state = json.loads(self.state.read_bytes())
+        state["test"] = False
+        for field, change in (
+            ("proposal", dict(source="DEMO · indicators.py · 2019")),
+            ("proposal", dict(source="  demo · indicators.py")),
+            ("proposal", dict(demo=True)),
+            ("proposal", dict(demo=0)),
+            ("summary", dict(source="DEMO · StrategyLab")),
+            ("summary", dict(demo=True)),
+        ):
+            report = json.loads((self.folder / "summary.json").read_bytes())
+            target = report if field == "summary" else report["rows"][-1]["proposal"]
+            target.update(change)
+            key = self.reissue(report)
+            state["jobs"][0]["digest"] = key
+            raw = compact(state)
+            self.state.write_bytes(raw)
+            with self.subTest(field=field, change=change):
+                with self.assertRaisesRegex(DataError, "MORNING_SOURCE"):
+                    prepare(self.root, self.state, sha(raw), date(2026, 12, 22), False)
+                with self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+                    render(self.root, [key])
+                with self.assertRaisesRegex(DataError, "MORNING_SOURCE"):
+                    render(self.root, [], True, morning=("2026-12-22", self.state, sha(raw)))
+        self.assertFalse((self.root / "views").exists())
 
     def test_refuse_wrong_pin_or_mismatched_idea_identity(self):
         with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
