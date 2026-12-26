@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 import compare_methods as methods
-from dataset import require_id, verified
+from contracts import unique_object
+from dataset import _marked, require_id, verified
 from research import calibration_ideas, candidate_pool
 from search import compact
 from vision import DataError, SYMBOLS
@@ -21,6 +22,33 @@ def artifact(directory, name, digest):
     path = directory / name
     require(path.resolve() == path, "METHODS_PATH")
     return verified(path, require_id(digest))
+
+
+def pinned_manifest(root, version, *, validation=False, code="METHODS_SOURCE"):
+    """A transferred release may lack markers, but its origin must agree across both pairs."""
+    raw = verified(root / "versions" / require_id(version) / "manifest.json", version)
+    try:
+        manifest = json.loads(raw, object_pairs_hook=unique_object)
+    except ValueError as error:
+        raise DataError(code) from error
+    require(isinstance(manifest, dict) and isinstance(manifest.get("series"), dict)
+            and set(manifest["series"]) == set(SYMBOLS), code)
+    demo = manifest.get("demo", False)
+    usage = manifest.get("usage")
+    require(type(demo) is bool and (usage is None or isinstance(usage, str)), code)
+    label = (usage or "").strip().upper()
+    if (label.startswith("DEMO") or "(DEMO)" in label
+            or manifest.get("available_utc") == "Artificial daily candles for offline exercises only"):
+        require(demo, code)
+    for folder in ((root, root.parent) if validation else (root,)):
+        require(not _marked(folder) or demo, code)
+    for item in manifest["series"].values():
+        require(isinstance(item, dict) and item.get("demo", demo) is demo, code)
+        pages = item.get("pages", [])
+        require(isinstance(pages, list) and all(
+            isinstance(page, dict) and page.get("demo", False) is demo for page in pages
+        ), code)
+    return manifest
 
 
 def check_timings(timings):
@@ -121,6 +149,8 @@ def verify(root, version, reports, digest):
     require(isinstance(saved, dict) and saved["environment"] == methods.environment(),
             "METHODS_ENVIRONMENT")
     budget = check_budget(saved)
+    # The original comparison pins the release but has no scope flag of its own.
+    manifest = pinned_manifest(root, version)
 
     # Read the pinned dataset again, select from training data and replay
     # all diagnostics. The report never supplies the replay's proposals.
@@ -134,8 +164,6 @@ def verify(root, version, reports, digest):
                    evidenceSha256=result["primarySha256"], arms=result["arms"], overlap=result["overlap"],
                    signalOverlap=len(set.intersection(*signals)), budget=budget,
                    costs=costs(summary["timings"], len(saved["planned"])))
-    # The original format pins the release but has no scope flag of its own.
-    manifest = json.loads(verified(root / "versions" / version / "manifest.json", version))
     if manifest.get("demo") is True:
         receipt["demo"] = True
     return receipt
