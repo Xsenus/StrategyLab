@@ -17,7 +17,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - run: python -m pip install -r requirements.txt
+      - name: Prepare and check the pinned Linux wheels
+        run: |
+          wheels="$RUNNER_TEMP/control-wheels"
+          python -I -m pip --isolated --disable-pip-version-check download --only-binary=:all: --require-hashes --dest "$wheels" -r checks/requirements-control-linux311.txt
+          python -I -B checks/offline_control.py --wheels "$wheels"
+          python -I -m pip --isolated --disable-pip-version-check install --no-index --only-binary=:all: --require-hashes --find-links "$wheels" -r checks/requirements-control-linux311.txt
       - run: python -B -m unittest discover -s src -v
       - run: python -B src/lab.py --validate-only
       - run: python -B src/lab.py
