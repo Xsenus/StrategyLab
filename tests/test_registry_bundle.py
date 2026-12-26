@@ -16,6 +16,7 @@ import uuid
 from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import recover_report  # noqa: E402
 import registry_bundle as bundle  # noqa: E402
 from search import FIXED, search  # noqa: E402
 
@@ -329,7 +330,98 @@ class RegistryBundle(unittest.TestCase):
             self.skipTest("symlinks unavailable")
         with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
             self.create()
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+            bundle.backup.execute("verify", self.root, self.file, self.pin)
         self.assertFalse(self.target.exists())
+
+    def test_external_hardlink_invalidates_transfer_and_recovery_with_unchanged_pins(self):
+        pin = self.create()
+        external = self.root.parent / "other-copy"
+        out = self.root.parent / "restored"
+        for member in (self.target / self.summary, next(self.target.glob("snapshots/*/source.csv"))):
+            external.hardlink_to(member)
+            try:
+                with self.subTest(file=member.name):
+                    with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+                        bundle.verify(self.target, pin)
+                    with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+                        bundle.backup.execute("verify", self.target, self.target / bundle.REGISTRY, self.pin)
+                    with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH"):
+                        recover_report.restore(self.target, self.digest, out)
+                    self.assertFalse(out.exists())
+            finally:
+                external.unlink()
+        self.assertEqual(bundle.verify(self.target, pin)["status"], "BUNDLE_VERIFIED")
+
+    def repin_source(self, edit, *, keep_id=False):
+        # Reissue every outer digest and generate a real result using the intact bars.
+        old = self.root / "versions" / self.job["dataset"]
+        release = json.loads((old / "manifest.json").read_bytes())
+        entry = release["series"]["ETH/USDT"]
+        folder = self.root / "snapshots" / entry["id"]
+        meta = json.loads((folder / "manifest.json").read_bytes())
+        raw = edit((folder / "source.csv").read_bytes())
+        meta["source_sha256"] = vision.sha(raw)
+        if not keep_id:
+            new = vision.sha(f"StrategyLab/daily-v1/{vision.STOP}/{meta['source_sha256']}".encode())
+            entry["id"] = meta["id"] = new
+            folder = folder.rename(folder.with_name(new))
+        (folder / "source.csv").write_bytes(raw)
+        (folder / "manifest.json").write_bytes(vision.encode(meta))
+        entry["manifest_sha256"] = vision.sha(vision.encode(meta))
+        version = vision.sha(vision.encode(release))
+        (old.rename(old.with_name(version)) / "manifest.json").write_bytes(vision.encode(release))
+        digest = search(self.root, self.job["spec"], version)
+        summary = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
+        key = summary["fingerprint"]
+        self.save([dict(self.job, dataset=version, fingerprint=key)],
+                  [dict(self.result, digest=digest, fingerprint=key)])
+        return digest, (folder / "source.csv").relative_to(self.root).as_posix()
+
+    def check_bad_source(self, edit, code, **options):
+        digest, member = self.repin_source(edit, **options)
+        with self.assertRaisesRegex(vision.DataError, code) as error:
+            bundle.backup.execute("verify", self.root, self.file, self.pin, locate=True)
+        self.assertEqual(error.exception.registry_location["file"], member)
+        with patch.object(bundle.backup, "database", side_effect=AssertionError), \
+                self.assertRaisesRegex(vision.DataError, code):
+            bundle.backup.execute("drill", self.root, self.file, self.pin)
+        with self.assertRaisesRegex(vision.DataError, code):
+            self.create()
+        self.assertFalse(self.target.exists())
+        with patch.object(recover_report, "search", side_effect=AssertionError), \
+                self.assertRaisesRegex(vision.DataError, code) as error:
+            recover_report.restore(self.root, digest, self.target)
+        self.assertEqual(error.exception.member, member)
+        self.assertFalse(self.target.exists())
+        # Read an already copied report, where verification cannot rely on a replay.
+        for folder in (Path("snapshots"), Path("versions"), Path("search") / digest):
+            shutil.copytree(self.root / folder, self.target / folder)
+        with self.assertRaisesRegex(vision.DataError, code) as error:
+            recover_report.verify_restored(self.target, digest)
+        self.assertEqual(error.exception.member, member)
+
+    def test_snapshot_id_covers_original_bytes_including_line_endings(self):
+        self.check_bad_source(lambda raw: raw.replace(b"\n", b"\r\n"), "SNAPSHOT_ID", keep_id=True)
+
+    def test_reissued_snapshot_id_cannot_hide_missing_candles(self):
+        self.check_bad_source(lambda raw: raw.splitlines(keepends=True)[0], "SNAPSHOT_SOURCE")
+
+    def test_reissued_snapshot_id_cannot_hide_one_changed_volume(self):
+        self.check_bad_source(lambda raw: raw.replace(b",9\n", b",8\n", 1), "SNAPSHOT_SOURCE")
+
+    def test_original_bom_crlf_and_equivalent_duplicate_day_are_accepted(self):
+        def source(raw):
+            first = raw.splitlines()[1]
+            duplicate = first.rsplit(b",", 1)[0] + b",09.0"
+            return b"\xef\xbb\xbf" + raw.replace(b"\n", b"\r\n") + duplicate
+
+        digest, _ = self.repin_source(source)
+        pin = self.create()
+        self.assertEqual(bundle.verify(self.target, pin)["status"], "BUNDLE_VERIFIED")
+        restored = self.root.parent / "restored"
+        self.assertEqual(recover_report.restore(self.target, digest, restored)["status"], "RESTORED")
+        self.assertEqual(recover_report.verify_restored(restored, digest)["status"], "VERIFIED")
 
 
 if __name__ == "__main__":

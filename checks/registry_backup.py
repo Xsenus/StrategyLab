@@ -3,7 +3,6 @@
 import argparse
 from contextlib import contextmanager
 import csv
-from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
 import json
@@ -15,13 +14,16 @@ import subprocess
 import sys
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
+from bundle_files import Members, regular  # noqa: E402
+from dataset import ROOT, require_id, verified  # noqa: E402
 from idea_evidence import check_passport, recorded_catalog, semantic_rule  # noqa: E402
 from indicators import COMBOS, FAMILIES  # noqa: E402
 from morning import night_id  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
+from snapshot_copy import check_copy  # noqa: E402
 from vision import DAY, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
 
 DLL = ROOT / "apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll"
@@ -55,26 +57,6 @@ class NightIdentityError(DataError):
         super().__init__("TRIAL_NIGHT_ID")
         self.day = day
         self.job_id = job_id
-
-
-@dataclass(frozen=True)
-class DatasetPath:
-    """Track the reader's actual file without reopening it or changing its code fingerprint."""
-    root: Path
-    relative: Path
-    location: dict
-
-    def __truediv__(self, part):
-        return DatasetPath(self.root, self.relative / part, self.location)
-
-    @property
-    def name(self):
-        return self.relative.name
-
-    def read_bytes(self):
-        # read_dataset constructs member names from literals and require_id().
-        self.location["file"] = self.relative.as_posix()
-        return (self.root / self.relative).read_bytes()
 
 
 def timestamp(value):
@@ -353,22 +335,17 @@ def unique_fields(pairs):
 
 
 def check_dataset(root, version, validation, locate):
-    prefix = Path("validation") if validation else Path()
-    if not locate:
-        read_dataset(root / prefix, version, validation=validation)
-        return
-    with at() as member:
-        try:
-            read_dataset(DatasetPath(root, prefix, member), version, validation=validation)
-        except (KeyError, TypeError, AttributeError, DataError) as error:
-            # Missing/invalid references may occur between reads, e.g. the
-            # second snapshot id after the first CSV. Don't blame that CSV.
-            if not isinstance(error, DataError) or str(error) == "INVALID_ID":
-                member.clear()
-            raise
+    if locate:
+        with at() as member:
+            check_copy(root, version, validation, member)
+    else:
+        check_copy(root, version, validation, {})
 
 
 def verified_snapshot(root, data, *, locate=False):
+    # Use the same regular-file and directory checks as the portable bundle.
+    if isinstance(root, Path):
+        root = Members(root, None, {})
     archive = json.loads(data, object_pairs_hook=unique_fields)
     require(isinstance(archive, dict) and set(archive) == {"schema", "jobs", "results"}
             and type(archive["schema"]) is int and archive["schema"] == 1
@@ -458,7 +435,7 @@ def verified_snapshot(root, data, *, locate=False):
 
 def read_previous(previous, previous_digest):
     require((previous is None) == (previous_digest is None), "TRIAL_PREVIOUS_HASH")
-    return verified(previous, require_id(previous_digest)) if previous is not None else None
+    return verified(regular(previous), require_id(previous_digest)) if previous is not None else None
 
 
 def check_previous(archive, earlier):
@@ -517,7 +494,7 @@ def execute(action, root, file, digest=None, *, previous=None, previous_digest=N
     else:
         require(action in ("verify", "drill"), "REGISTRY_ACTION")
         with at(archive="current"):
-            data = verified(file, require_id(digest))
+            data = verified(regular(file), require_id(digest))
     _, info = verify_registry(root, data, previous=earlier, locate=locate)
     if previous is not None:
         info["checkedPreviousRegistry"] = previous_digest
