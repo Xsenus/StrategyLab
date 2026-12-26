@@ -394,6 +394,7 @@ def verified_snapshot(root, data, *, locate=False, allow_unpublished=False):
             require(job["error"] is None or re.fullmatch(r"[A-Z_]{1,48}", job["error"]),
                     "REGISTRY_ERROR")
             require(type(job["attempts"]) is int and 0 <= job["attempts"] <= 3
+                    and (job["state"] != "failed" or job["attempts"] > 0)
                     and type(job["progress"]) is int and 0 <= job["progress"] <= 100,
                     "REGISTRY_JOB")
             spec = checked_spec(job["spec"])
