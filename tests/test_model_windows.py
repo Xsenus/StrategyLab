@@ -219,7 +219,8 @@ def propose(options, training, seed, budget):
         from concurrent.futures import ThreadPoolExecutor
         import uuid
 
-        root = self.home / "sl-model-offer"
+        # Match the owner, which expands short TMP aliases in the offer.
+        root = self.home.resolve(strict=True) / "sl-model-offer"
         root.mkdir()
         profile = "StrategyLab." + uuid.uuid4().hex
         line = json.dumps([profile, str(root)]).encode() + b"\n"
