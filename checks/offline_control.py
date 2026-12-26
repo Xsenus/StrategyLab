@@ -12,13 +12,13 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 # Preserve the original experiment and tables from 9d74310. The only approved
 # input change is the addition of the LEAN adapter attribution in 7e30017.
 SAMPLE = "d7a759f4f15910e4a04c8af0d4e16b330256f4fe15e8d0acbdac754017106a22"
 SOURCES_L33 = "158dff873bf6f9330104a57621ac982e2d4c6fb2149fdf56749d919b375aa42c"
-WHEEL_LOCK = "ff1d6ee40e6b2a83d0d441ca9b674eec45db5ea48ca7cdc6321a27efa343f757"
 LICENSES = {
     "licenses/LEAN.txt": "f715cd98ee505c21b8dfeea567bb35609b9ffc32b1c40887010a923a88a518d6",
     "licenses/BODILA.txt": "513ed1bf55fefa582e687633589ceea9d5fd15601bd76425f65c39e6e4ee489e",
@@ -41,6 +41,35 @@ class Rejected(ValueError):
         self.details = dict(error=code, **details)
         if member:
             self.details["member"] = member
+
+
+class WheelLayout(NamedTuple):
+    lock: str
+    digest: str
+    interpreter: str
+    site: str
+
+
+WINDOWS = WheelLayout("checks/requirements-control-win311.txt",
+                      "ff1d6ee40e6b2a83d0d441ca9b674eec45db5ea48ca7cdc6321a27efa343f757",
+                      "Scripts/python.exe", "Lib/site-packages")
+LINUX = WheelLayout("checks/requirements-control-linux311.txt",
+                    "c8dca969be4c043c08d21303808a5aea660938bd0eb8d899d8edc99468c570cc",
+                    "bin/python", "lib/python3.11/site-packages")
+
+
+def wheel_layout():
+    if sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11):
+        target = sysconfig.get_platform()
+        if target == "win-amd64":
+            return WINDOWS
+        if target == "linux-x86_64":
+            library, version = platform.libc_ver()
+            fields = version.split(".")[:2]
+            if (library == "glibc" and len(fields) == 2 and all(v.isdecimal() for v in fields)
+                    and tuple(map(int, fields)) >= (2, 27)):
+                return LINUX
+    raise Rejected("CONTROL_PLATFORM", expected="CPython 3.11 Windows x64 or Linux x86-64 glibc >= 2.27")
 
 
 def read(root, name, expected=None):
@@ -74,9 +103,8 @@ def environment(venv=None):
             except metadata.PackageNotFoundError:
                 found = None
         else:
-            # This Windows venv was created by the running interpreter.
             # Do not let a package on the host mask a missing local wheel.
-            site = str(venv / "Lib/site-packages")
+            site = str(venv / wheel_layout().site)
             installed = list(metadata.Distribution.discover(name=package, path=[site]))
             found = installed[0].version if len(installed) == 1 else None
         if found != version:
@@ -90,8 +118,8 @@ def calculate(stage, venv=None):
     env["OPENBLAS_NUM_THREADS"] = "1"
     python = sys.executable
     if venv is not None:
-        python = venv / "Scripts/python.exe"
-        env.update(TEMP=str(venv.parent), TMP=str(venv.parent))
+        python = venv / wheel_layout().interpreter
+        env.update(TEMP=str(venv.parent), TMP=str(venv.parent), TMPDIR=str(venv.parent))
     try:
         job = subprocess.run([python, "-I", "-B", "-X", "utf8", "-c", CONTROL],
                              cwd=stage, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -159,18 +187,12 @@ def verify(root, destination=None, *, venv=None):
                 reference_python=reference["Python"], sources_revision="7e30017", saved=destination is not None)
 
 
-def supports_wheels():
-    return (sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 11)
-            and sysconfig.get_platform() == "win-amd64")
-
-
-def windows_control(wheels, destination):
-    """Build a throwaway environment from a local Windows x64 wheel directory."""
-    if not supports_wheels():
-        raise Rejected("CONTROL_PLATFORM", expected="CPython 3.11 Windows x64")
+def wheel_control(wheels, destination):
+    """Build a throwaway environment from a local directory for this platform."""
+    layout = wheel_layout()
     if not wheels.is_dir():
         raise Rejected("CONTROL_WHEELS")
-    lock = read(ROOT, "checks/requirements-control-win311.txt", WHEEL_LOCK)
+    lock = read(ROOT, layout.lock, layout.digest)
     parent = destination.parent if destination is not None else None
     with tempfile.TemporaryDirectory(prefix=".control-env-", dir=parent) as tmp:
         work = Path(tmp).resolve()
@@ -178,10 +200,10 @@ def windows_control(wheels, destination):
         # CPython 3.11.0's automatic venv bootstrap uses -I and drops the
         # bytecode preference. Run ensurepip explicitly with a clean environment.
         # Its nested pip process also needs safe paths and no user site.
-        env.update(TEMP=str(work), TMP=str(work), PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1",
+        env.update(TEMP=str(work), TMP=str(work), TMPDIR=str(work), PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1",
                    PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1")
         (work / "lock.txt").write_bytes(lock)
-        python = work / "venv/Scripts/python.exe"
+        python = work / "venv" / layout.interpreter
         pip = [python, "-I", "-B", "-m", "pip", "--isolated", "--disable-pip-version-check"]
         for code, command in (
             ("CONTROL_VENV", [sys.executable, "-I", "-B", "-m", "venv", "--without-pip", "venv"]),
@@ -205,12 +227,12 @@ def windows_control(wheels, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--destination", type=Path, help="Publish five verified files to a new directory")
-    parser.add_argument("--wheels", type=Path, help="Install only local pinned wheels in a fresh Windows x64 venv")
+    parser.add_argument("--wheels", type=Path, help="Install local pinned wheels in a fresh x64 Windows or Linux venv")
     args = parser.parse_args()
     try:
         if args.wheels is not None:
             target = destination_path(args.destination)
-            result = windows_control(args.wheels, target)
+            result = wheel_control(args.wheels, target)
         else:
             result = verify(ROOT, args.destination)
     except Rejected as exc:

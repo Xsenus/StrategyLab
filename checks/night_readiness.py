@@ -162,7 +162,8 @@ def queue(root):
         return "NEW"
     except OSError:
         return "UNKNOWN"
-    if not stat.S_ISREG(info.st_mode):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return "UNKNOWN"
     return "STOPPED" if info.st_size else "OPEN"
 

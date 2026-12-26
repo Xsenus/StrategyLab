@@ -23,11 +23,12 @@ class PortableKit(unittest.TestCase):
             target = self.root / data / name
             target.parent.mkdir(parents=True)
             target.write_bytes(body)
-        self.pages = {kit.M1: b"M1", kit.LAB: b"results", kit.LEDGERS: b"accounts",
-                      "summary.json": b"{}"}
+        self.pages = {kit.M1: b"M1", kit.LAB: b"results", kit.LEDGERS: b"accounts"}
+
         def reports(root, pin, folder):
             self.assertEqual(pin, self.pin)
-            return self.pages.copy(), self.members, {"controlsSha256": pin}
+            result = dict(controlsSha256=pin, pages={k: sha(v) for k, v in self.pages.items()})
+            return {**self.pages, "summary.json": kit.encode(result)}, self.members, result
         self.enterContext(patch.object(kit, "reports", side_effect=reports))
 
     def test_rebuilds_published_pages_and_leaves_private_reports_behind(self):
@@ -55,6 +56,37 @@ class PortableKit(unittest.TestCase):
         (target / "another.html").touch()
         with self.assertRaisesRegex(DataError, "KIT_CONTENTS"):
             kit.execute(target, self.pin)
+
+    def test_v1_accepts_only_exact_pages_with_their_own_summary_and_checksums(self):
+        old = b"before\nafter"
+        new = b"before" + kit.lab_view.comparison_link().encode("utf-8") + b"\nafter"
+        copies = {}
+        for name, body in (("old", old), ("new", new)):
+            self.pages[kit.LAB] = body
+            output = self.output.with_name(name + ".zip")
+            copies[name] = output.with_suffix("")
+            kit.execute(self.root, self.pin, output=output)
+            with ZipFile(output) as archive:
+                self.assertEqual(archive.read(kit.LAB), body)
+                archive.extractall(copies[name])
+
+        # The current renderer always emits the new version, even on old inputs.
+        for name, body in (("old", old), ("new", new)):
+            target = copies[name]
+            result = kit.execute(target, self.pin)
+            self.assertEqual(result["pages"][kit.LAB], sha(body))
+            self.assertEqual(result["status"], "DEMO_KIT_VERIFIED")
+            (target / kit.LAB).write_bytes(b"!" + body[1:])
+            with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                kit.execute(target, self.pin)
+            (target / kit.LAB).write_bytes(body)
+        for file in (kit.LAB, "summary.json", kit.CHECKSUMS):
+            path = copies["old"] / file
+            original = path.read_bytes()
+            path.write_bytes((copies["new"] / file).read_bytes())
+            with self.subTest(file=file), self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                kit.execute(copies["old"], self.pin)
+            path.write_bytes(original)
 
     def test_names_portable_and_unambiguous(self):
         for name in ("", "x/../x", "/absolute", "x//x", "a/b.", "a/b:c", "C:/a", "x\\y", "x/CON.log", "x\ny"):

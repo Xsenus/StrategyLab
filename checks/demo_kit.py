@@ -140,10 +140,20 @@ def execute(root, pin, *, output=None):
     dataset.require_id(pin)
     with TemporaryDirectory() as private:
         pages, inventories, result = reports(root, pin, Path(private).resolve())
+    if output is None:
+        require({p.name for p in root.iterdir()} == {DATA, CONTROLS, CHECKSUMS, *pages}, "KIT_CONTENTS")
+        # Early v1 kits predate the direct comparison button. Length only picks
+        # the template. Derive the previous page from the fresh, trusted render,
+        # never from the supplied HTML. Verify every byte and both inventories.
+        link = lab_view.comparison_link().encode("utf-8")
+        if (pages[LAB].count(link) == 1 and
+                (root / LAB).lstat().st_size == len(pages[LAB]) - len(link)):
+            pages[LAB] = pages[LAB].replace(link, b"", 1)
+            result["pages"][LAB] = sha(pages[LAB])
+            pages["summary.json"] = encode(result)
     pages[CHECKSUMS] = checksums(pages, inventories)
     if output is not None:
         return dict(result, **publish_zip(root, output, pages, inventories))
-    require({p.name for p in root.iterdir()} == {DATA, CONTROLS, *pages}, "KIT_CONTENTS")
     for name, body in pages.items():
         require(load(root / name, sha(body)) == body, "KIT_CONTENTS")
     return dict(result, status="DEMO_KIT_VERIFIED", files=len(pages) + sum(map(len, inventories.values())))

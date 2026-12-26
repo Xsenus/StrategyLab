@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,8 @@ class AttemptLedgerTests(unittest.TestCase):
         cls.root = Path(tmp.name)
         with patch.object(vision.Client, "get", side_effect=response):
             cls.version = dataset.sync(cls.root)
+            cls.validation = dataset.sync(cls.root / "validation", validation=True)
+        cls.fixed = cls.root / "search" / search(cls.root, FIXED, cls.validation)
         cls.jobs, cls.results = [], []
         for i, spec in enumerate([
             dict(FIXED, mode="explore", family="sma", symbol="BTC", max=20),
@@ -80,6 +83,96 @@ class AttemptLedgerTests(unittest.TestCase):
         self.assertEqual(requests[self.jobs[3]["id"]]["reason"], "DISK_BUSY")
         self.assertEqual(sum(c["decisions"].values()), 7)
         self.assertEqual(len(record["pauses"]), 2)
+
+    def test_before_first_publication_reconcile_cancellations_failures_and_manual_events(self):
+        cancelled = dict(self.jobs[0], state="cancelled", progress=0, attempts=0, fingerprint=None)
+        failed = dict(self.jobs[-1], attempts=3)
+        initial = vision.encode(dict(schema=1, jobs=[cancelled], results=[]))
+        later = vision.encode(dict(schema=1, jobs=[failed, cancelled], results=[]))
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.registry.local.json"
+            second = Path(tmp) / "second.registry.local.json"
+            with patch.object(backup, "database", return_value=initial) as call:
+                receipt = backup.execute("export-attempts", self.root, first)
+                call.assert_called_once_with("export", b"")
+            self.assertEqual(receipt, dict(status="ATTEMPTS_EXPORTED", jobs=1, results=0,
+                                           datasets=1, sha256=vision.sha(initial)))
+            options = dict(previous=first, previous_digest=receipt["sha256"])
+            with patch.object(backup, "database", return_value=later) as call:
+                receipt = backup.execute("export-attempts", self.root, second, **options)
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_DESTINATION"):
+                    backup.execute("export-attempts", self.root, second)
+                call.assert_called_once_with("export", b"")
+            events = Path(tmp) / "events.local.json"
+            events.write_bytes(vision.encode([self.events[0], *self.events[2:]]))
+            publication = ledger.export(self.root, second, receipt["sha256"],
+                                        events, vision.sha(events.read_bytes()), **options)
+            record = json.loads(Path(publication["ledger"]).read_bytes())
+            self.assertEqual(publication["checkedPreviousRegistry"], vision.sha(initial))
+            self.assertEqual((record["results"], record["counts"]["decisions"]), ({}, {}))
+            counts = record["counts"]
+            self.assertEqual((counts["jobs"], counts["unpublishedJobs"], counts["rows"]), (2, 2, 0))
+            self.assertEqual((counts["manualRejected"], counts["pauses"], counts["restarts"]), (1, 1, 2))
+            self.assertEqual([r["executions"] for r in record["requests"]], [0, 3])
+            self.assertTrue(all(r["published"] is None and r["sameResultAs"] is None for r in record["requests"]))
+            self.assertEqual(first.read_bytes(), initial)
+            self.assertEqual(second.read_bytes(), later)
+
+    def test_first_full_report_must_preserve_unpublished_jobs(self):
+        failed = self.jobs[-1]
+        previous = vision.encode(dict(schema=1, jobs=[failed], results=[]))
+        self.assertEqual(ledger.build(self.root, self.archive, previous=previous),
+                         ledger.build(self.root, self.archive))
+        for jobs in (self.jobs[:-1], [*self.jobs[:-1], dict(failed, error="TIMEOUT")]):
+            changed = vision.encode(dict(schema=1, jobs=jobs, results=self.results))
+            with self.assertRaisesRegex(vision.DataError, "TRIAL_REGISTRY_CHANGED"):
+                ledger.build(self.root, changed, previous=previous)
+
+    def test_early_ledger_still_requires_complete_terminal_jobs_and_valid_links(self):
+        failed = self.jobs[-1]
+        for jobs, code in (([], "REGISTRY_SCHEMA"), ([dict(failed, state="queued")], "REGISTRY_ACTIVE"),
+                           ([self.jobs[0]], "REGISTRY_LINK"), ([dict(failed, lease="active")], "REGISTRY_ACTIVE"),
+                           ([dict(failed, fingerprint=self.jobs[0]["fingerprint"])], "REGISTRY_LINK"),
+                           ([failed, failed], "REGISTRY_DUPLICATE")):
+            raw = vision.encode(dict(schema=1, jobs=jobs, results=[]))
+            path = self.root / "invalid-early.registry.local.json"
+            with self.subTest(code=code), patch.object(backup, "database", return_value=raw):
+                with self.assertRaisesRegex(vision.DataError, code):
+                    backup.execute("export-attempts", self.root, path)
+                self.assertFalse(path.exists())
+                with self.assertRaisesRegex(vision.DataError, code):
+                    ledger.build(self.root, raw)
+
+    def test_failed_job_requires_an_execution_in_early_and_full_exports(self):
+        failed = dict(self.jobs[-1], attempts=0)
+        for progress in (0, 100):
+            for jobs, results in (([], []), (self.jobs[:-1], self.results)):
+                raw = vision.encode(dict(schema=1, jobs=[*jobs, dict(failed, progress=progress)], results=results))
+                with self.subTest(rows=len(jobs), progress=progress), self.assertRaisesRegex(
+                        vision.DataError, "REGISTRY_JOB"):
+                    ledger.build(self.root, raw)
+                if results:
+                    self.check_location(raw, "REGISTRY_JOB", job=len(jobs) + 1)
+        # Cancellation before any worker took the job is a real terminal state.
+        cancelled = dict(failed, state="cancelled", progress=0, error=None)
+        raw = vision.encode(dict(schema=1, jobs=[cancelled], results=[]))
+        self.assertEqual(ledger.build(self.root, raw)["counts"]["executions"], 0)
+
+    def test_early_ledger_is_not_a_backup_or_a_restore_drill(self):
+        raw = vision.encode(dict(schema=1, jobs=[self.jobs[-1]], results=[]))
+        path = self.root / "early.registry.local.json"
+        with patch.object(backup, "database", return_value=raw) as db:
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                backup.execute("export", self.root, path)
+            db.assert_called_once_with("export", b"")
+        self.assertFalse(path.exists())
+        path.write_bytes(raw)
+        with patch.object(backup, "database", side_effect=AssertionError("must not connect")):
+            for action in ("verify", "drill"):
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                    backup.execute(action, self.root, path, vision.sha(raw))
+            with self.assertRaisesRegex(vision.DataError, "REGISTRY_SCHEMA"):
+                backup.verify(self.root, raw)
 
     def check_republished(self, report, code):
         body = vision.encode(report)
@@ -312,10 +405,43 @@ class AttemptLedgerTests(unittest.TestCase):
                     backup.verify_registry(self.root, self.archive, previous=data, locate=True)
                 self.assertEqual(problem.exception.registry_location, dict(archive="previous", job=2))
 
+    def test_rehashed_validation_must_support_every_decision_without_a_freeze(self):
+        original = json.loads((self.fixed / "summary.json").read_bytes())
+        key = original["fingerprint"]
+        job = dict(self.jobs[0], spec=FIXED, dataset=self.validation, fingerprint=key)
+        for change, code in (("status", "REVIEW_CLASSIFICATION"), ("reasons", "REVIEW_CLASSIFICATION"),
+                             ("neighbour", "REVIEW_CLASSIFICATION"), ("p", "REVIEW_BOOTSTRAP"),
+                             ("windows", "REVIEW_WINDOWS")):
+            with self.subTest(change=change):
+                report = deepcopy(original)
+                core = next(r for r in report["rows"] if r["core"] and r["status"] == "REJECTED")
+                neighbour = next(r for r in report["rows"] if not r["core"])
+                if change == "status":
+                    core.update(status="REVIEW", reasons=[])
+                elif change == "reasons":
+                    core["reasons"].pop()
+                elif change == "neighbour":
+                    neighbour["reasons"] = []
+                elif change == "p":
+                    # Still on the 1/2000 grid, but inconsistent with saved samples.
+                    neighbour["p"]["28"] = .5 if neighbour["p"]["28"] != .5 else .75
+                else:
+                    core["windows"][0] *= 2
+                body = vision.encode(report)
+                digest = vision.sha(body)
+                folder = self.fixed.with_name(digest)
+                shutil.copytree(self.fixed, folder)
+                (folder / "summary.json").write_bytes(body)
+                result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)
+                raw = vision.encode(dict(schema=1, jobs=[job], results=[result]))
+                self.reject_archive(raw, code)
+                with self.assertRaisesRegex(vision.DataError, code) as problem:
+                    ledger.build(self.root, self.archive, previous=raw)
+                self.assertEqual(problem.exception.registry_location, dict(
+                    archive="previous", job=1, result=1, file=f"search/{digest}/summary.json"))
+
     def test_full_registry_includes_preregistered_long_neighbors(self):
-        with patch.object(vision.Client, "get", side_effect=response):
-            version = dataset.sync(self.root / "validation", validation=True)
-        digest = search(self.root, FIXED, version)
+        version, digest = self.validation, self.fixed.name
         report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
         key = report["fingerprint"]
         result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)

@@ -155,11 +155,11 @@ class Control(unittest.TestCase):
                     self.assertIn(flag, command)
             return subprocess.CompletedProcess(command, 1 if command[-1] == "check" else 0)
 
-        with patch.object(control, "supports_wheels", return_value=True), \
+        with patch.object(control, "wheel_layout", return_value=control.WINDOWS), \
                 patch.dict(control.os.environ, PIP_EXTRA_INDEX_URL="unused", PYTHONPATH="unused", PYTHONHOME="unused"), \
                 patch.object(subprocess, "run", side_effect=observe):
             with self.assertRaisesRegex(control.Rejected, "CONTROL_PACKAGES"):
-                control.windows_control(wheels, self.dest)
+                control.wheel_control(wheels, self.dest)
         self.assertEqual(len(calls), 4)
         self.assertIn("--without-pip", calls[0])
         self.assertEqual(calls[1][0].parts[-3:], ("venv", "Scripts", "python.exe"))
@@ -185,7 +185,7 @@ class Control(unittest.TestCase):
                     return subprocess.CompletedProcess(command, failure)
                 return subprocess.CompletedProcess(command, 0)
 
-            with self.subTest(failure=failure), patch.object(control, "supports_wheels", return_value=True), \
+            with self.subTest(failure=failure), patch.object(control, "wheel_layout", return_value=control.WINDOWS), \
                     patch.object(subprocess, "run", side_effect=run) as child:
                 self.assertEqual(self.invoke("--wheels", self.home, "--destination", self.dest), (2, "", expected))
                 self.assertEqual(child.call_count, 2)
@@ -226,7 +226,7 @@ class Control(unittest.TestCase):
             ("timeout", dict(error="CONTROL_TIMEOUT")),
             ("missing", dict(error="CONTROL_VERSION", member="pandas", expected="2.2.2", actual=None)),
         ):
-            with self.subTest(case=case), patch.object(control, "supports_wheels", return_value=True), \
+            with self.subTest(case=case), patch.object(control, "wheel_layout", return_value=control.WINDOWS), \
                     patch.object(subprocess, "run", side_effect=run) as child:
                 self.assertEqual(self.invoke("--wheels", wheels, "--destination", self.dest), (2, "", expected))
                 self.assertEqual(child.call_count, 4 if case == "missing" else 5)
@@ -238,12 +238,74 @@ class Control(unittest.TestCase):
                 self.assertFalse(self.dest.exists())
                 self.assertFalse(list(self.home.glob(".control-*")))
 
-    def test_windows_lock_matches_direct_requirements(self):
-        lock = control.read(control.ROOT, "checks/requirements-control-win311.txt", control.WHEEL_LOCK)
-        lines = lock.decode("ascii").splitlines()
-        entries = [line for line in lines if line and not line.startswith("#")]
-        for line in entries:
-            self.assertRegex(line, r"^[a-z-]+==[0-9.]+ --hash=sha256:[a-f0-9]{64}$")
-        pinned = [line.split()[0] for line in entries]
-        self.assertEqual(len(pinned), len({pin.split("==")[0] for pin in pinned}))
-        self.assertTrue(set((control.ROOT / "requirements.txt").read_text().splitlines()).issubset(pinned))
+    def test_both_pinned_locks_match_the_direct_requirements(self):
+        pins = []
+        for layout in (control.WINDOWS, control.LINUX):
+            lock = control.read(control.ROOT, layout.lock, layout.digest)
+            lines = lock.decode("ascii").splitlines()
+            entries = [line for line in lines if line and not line.startswith("#")]
+            for line in entries:
+                self.assertRegex(line, r"^[a-z-]+==[0-9.]+ --hash=sha256:[a-f0-9]{64}$")
+            pinned = [line.split()[0] for line in entries]
+            self.assertEqual(len(pinned), len({pin.split("==")[0] for pin in pinned}))
+            self.assertTrue(set((control.ROOT / "requirements.txt").read_text().splitlines()).issubset(pinned))
+            pins.append(sorted(pinned))
+        self.assertEqual(pins[0], pins[1])
+        self.assertNotEqual(control.WINDOWS.digest, control.LINUX.digest)
+
+    def test_wheel_platform_selection_fails_closed(self):
+        for target, library, version, expected in (
+            ("win-amd64", "", "", control.WINDOWS),
+            ("linux-x86_64", "glibc", "2.27", control.LINUX),
+            ("linux-x86_64", "glibc", "2.26", None),
+            ("linux-x86_64", "musl", "1.2.5", None),
+            ("linux-x86_64", "", "", None),
+            ("linux-aarch64", "glibc", "2.41", None),
+            ("win32", "", "", None),
+        ):
+            with (self.subTest(target=target, version=version),
+                  patch.object(control.sysconfig, "get_platform", return_value=target),
+                  patch.object(control.platform, "libc_ver", return_value=(library, version)),
+                  patch.object(subprocess, "run", side_effect=AssertionError("unexpected setup"))):
+                if expected:
+                    self.assertEqual(control.wheel_layout(), expected)
+                else:
+                    with self.assertRaisesRegex(control.Rejected, "CONTROL_PLATFORM"):
+                        control.wheel_control(self.home, self.dest)
+        with patch.object(control.sys, "version_info", (3, 12)), self.assertRaisesRegex(
+                control.Rejected, "CONTROL_PLATFORM"):
+            control.wheel_layout()
+
+    def test_linux_install_verifies_the_lock_before_starting_a_local_interpreter(self):
+        lock = self.copy / control.LINUX.lock
+        lock.write_bytes((control.ROOT / control.WINDOWS.lock).read_bytes())
+        with (patch.object(control, "ROOT", self.copy),
+              patch.object(control, "wheel_layout", return_value=control.LINUX),
+              patch.object(subprocess, "run", side_effect=AssertionError("unexpected setup")),
+              self.assertRaisesRegex(control.Rejected, "CONTROL_DIGEST")):
+            control.wheel_control(self.home, self.dest)
+        self.assertFalse(self.dest.exists())
+
+    def test_linux_uses_its_own_interpreter_lock_and_site(self):
+        def run(command, *, cwd, env, **kwargs):
+            if "-c" in command:
+                self.assertEqual(command[0].parts[-3:], ("venv", "bin", "python"))
+                return subprocess.CompletedProcess(command, 19)
+            self.assertEqual((cwd / "lock.txt").read_bytes(), (control.ROOT / control.LINUX.lock).read_bytes())
+            self.assertEqual(Path(env["TMPDIR"]), cwd)
+            if "venv" in command:
+                for name, version in (("numpy", "2.4.4"), ("pandas", "2.2.2")):
+                    path = cwd / "venv/lib/python3.11/site-packages" / f"{name}-{version}.dist-info"
+                    path.mkdir(parents=True)
+                    (path / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="ascii")
+            else:
+                self.assertEqual(command[0], cwd / "venv/bin/python")
+            return subprocess.CompletedProcess(command, 0)
+
+        with (patch.object(control, "wheel_layout", return_value=control.LINUX),
+              patch.object(subprocess, "run", side_effect=run) as child):
+            self.assertEqual(self.invoke("--wheels", self.home, "--destination", self.dest),
+                             (2, "", dict(error="CONTROL_RUN", exit_code=19)))
+            self.assertEqual(child.call_count, 5)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.home.glob(".control-*")))

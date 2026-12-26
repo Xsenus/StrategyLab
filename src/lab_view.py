@@ -234,6 +234,11 @@ def pinned_legacy_test(pins, key, report):
                 and compact(job["spec"]) == compact(report["spec"]))
 
 
+def comparison_link():
+    """The sole addition to the original demo-kit-v1 lab page."""
+    return "\n" + (SOURCE / "lab_rule_link.js").read_text(encoding="utf-8")
+
+
 def render(root, ids, demo=False, *, decision=None, output=None, morning=None, producer_commit=None):
     require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
     ids = list(ids)
@@ -276,12 +281,12 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None, p
         return (SOURCE / ("lab_view." + extension)).read_text(encoding="utf-8")
 
     mark = (ROOT / "apps/StrategyLab.Web/wwwroot/mark.svg").read_text(encoding="utf-8")
-    # Old portable kits reproduce the original page byte for byte. Add the
-    # replay command only when an operator supplies a verified source revision.
+    # Only a verified source revision enables the replay command.
     script, hook = source("js"), ""
+    validation = [r for r in reports.values() if r["spec"]["mode"] == "validation"]
+    script = script.replace("/* COMPARISON_LINK */", comparison_link() if validation else "")
     if producer_commit is not None:
         from explain_validation import producer
-        validation = [r for r in reports.values() if r["spec"]["mode"] == "validation"]
         require(validation, "VIEW_VALIDATION")
         for report in validation:
             producer(producer_commit, report)
