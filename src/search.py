@@ -10,11 +10,13 @@ import numpy as np
 
 from contracts import unique_object
 from dataset import ROOT, latest, read_dataset, require_id, sync
-from search_checkpoint import Checkpoints, compact, verify_account
+from search_checkpoint import (
+    Checkpoints, compact, replay, validation_targets, verify_account, verify_scenarios,
+)
 from search_storage import publish_report
 from history import default_root
 from indicators import COMBOS, FAMILIES, SINGLE, strategy
-from portfolio import INITIAL, signals, simulate
+from portfolio import INITIAL, signals
 from vision import (
     DAY,
     SCORE,
@@ -142,19 +144,7 @@ def folds():
 def decisions(prices, family, period, validation):
     if not validation:
         return signals(prices, family, period)
-    # Each pass sees two preceding years and the new half-year. No learned
-    # state or parameter choice is carried from a later fold into an earlier one.
-    result = [0] * len(prices)
-    for train, begin, end in folds():
-        a, b, c = [(t - START).days for t in (train, begin, end)]
-        if len(prices) < c:
-            raise DataError("INSUFFICIENT")
-        part = signals(prices[a:c], family, period)
-        if part[: b - a] != signals(prices[a:b], family, period):
-            raise DataError("LOOKAHEAD")
-        start = b - 2 if begin == STOP else b
-        result[start:c] = part[start - a :]
-    return result
+    return validation_targets(prices, family, period, folds())
 
 
 def maxima(delta, length, samples, seed):
@@ -244,13 +234,6 @@ def classify(row):
     return (
         "INSUFFICIENT" if insufficient else "REJECTED" if reasons else "REVIEW"
     ), reasons
-
-
-def replay(prices, weights, tradable, first, fee):
-    metrics, ledger = simulate(prices, weights, tradable, first, fee)
-    equity = np.array([r["equity"] for r in ledger])
-    returns = equity / np.r_[INITIAL, equity[:-1]] - 1
-    return metrics, ledger, equity, returns
 
 
 def calculation_key(spec, version, previous=(), extra_sources=()):
@@ -362,11 +345,17 @@ def search(root, spec, version, progress=lambda n: None, previous=(), *,
     else:
         cache = Checkpoints(root / "search", spec_hash, choices, output["days"]) if resume and not night else None
     saved = cache.load() if cache else {}
+    checked_benchmarks = {}
     for index, (symbol, family, n, core) in enumerate(choices):
         if index in saved:
             row, body, delta = saved.pop(index)
-            verify_account(row, json.loads(body), begin, output["days"], bars=series[symbol],
-                           delta=delta, windows=windows)
+            detail = json.loads(body)
+            verify_account(row, detail, begin, output["days"], bars=series[symbol], delta=delta, windows=windows)
+            # The Windows host verifies the blocks before sending them into
+            # isolation. A direct CLI resume has no external receiver.
+            if sink is None:
+                verify_scenarios(choices[index], row, detail, series[symbol], output["days"],
+                                 windows, checked_benchmarks)
             details[row["id"] + ".json"] = body.encode()
             deltas.append(np.asarray(delta, dtype=float))
             output["rows"].append(row)
