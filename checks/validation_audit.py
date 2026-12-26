@@ -167,6 +167,7 @@ def check_rule(row, detail, bars, targets, benchmarks, capital):
         excess = returns - baseline
         if metric == "edge":
             primary = excess
+            base_returns = returns
             score.update(cycles=stats["cycles"], turnover=stats["turnover"],
                          dd=stats["max_dd_pct"], holdDD=hold["max_dd_pct"])
             check_trades(detail["trades"], events)
@@ -185,7 +186,7 @@ def check_rule(row, detail, bars, targets, benchmarks, capital):
         require(detail[name].keys() == stats.keys(), code)
         for key, value in stats.items():
             check(detail[name][key], value, code)
-    return primary, score
+    return primary, score, base_returns
 
 
 def direct_maxima(delta, block, samples, seed):
@@ -273,6 +274,11 @@ def inputs(root, version):
 
 
 def audit(root, digest):
+    return audit_with_returns(root, digest)[0]
+
+
+def audit_with_returns(root, digest):
+    """Only release full-precision base returns after all checks including selection."""
     plan = document(dataset.ROOT / "protocol/search-v1.json", PROTOCOL)
     windows = calendar(plan)
     folder = root / "search" / dataset.require_id(digest)
@@ -290,7 +296,7 @@ def audit(root, digest):
     require(summary.get("demo", labelled) is labelled and (not series.demo or labelled), "AUDIT_SCOPE")
     demo = any((labelled, dataset._marked(root), dataset._marked(root / "validation")))
     capital = plan["capital"]
-    excess, scores, benchmarks = [], [], {}
+    excess, scores, benchmarks, daily = [], [], {}, {}
     with localcontext(Context(prec=50)):
         for key, (symbol, family, period, core) in choices.items():
             row = rows[key]
@@ -304,7 +310,7 @@ def audit(root, digest):
                                       for fee in plan["cost_bps"]}
             targets = signals([bar["close"] for bar in bars], family, period)
             detail = document(folder / (key + ".json"), row["hash"])
-            delta, score = check_rule(row, detail, bars, targets, benchmarks[symbol], capital)
+            delta, score, daily[key] = check_rule(row, detail, bars, targets, benchmarks[symbol], capital)
             excess.append(delta)
             require(type(row["windows"]) is list and len(row["windows"]) == len(windows), "AUDIT_WINDOWS")
             score["wins"] = 0
@@ -325,13 +331,14 @@ def audit(root, digest):
         if status == "REVIEW":
             passing.append(score)
     passing.sort(key=lambda r: (-r["edge"], r["turnover"], r["id"]))
-    return dict(status="VALIDATION_AUDITED", scope="demo" if demo else "validation",
-                digest=digest, dataset=summary["dataset"], protocol=PROTOCOL, days=DAYS,
-                variants=len(rows), eligible=plan["eligible"], neighbours=len(rows) - plan["eligible"],
-                windows=len(windows), scenarios=len(SCENARIOS) * len(rows),
-                samples={k: len(v) for k, v in samples.items()}, adjusted=len(samples) * len(rows),
-                maxAbsoluteError=error, selected=passing[0]["id"] if passing else None,
-                decision="PENDING_REVIEW" if passing else "NO_CANDIDATE", disclosureAuthorized=False)
+    result = dict(status="VALIDATION_AUDITED", scope="demo" if demo else "validation",
+                  digest=digest, dataset=summary["dataset"], protocol=PROTOCOL, days=DAYS,
+                  variants=len(rows), eligible=plan["eligible"], neighbours=len(rows) - plan["eligible"],
+                  windows=len(windows), scenarios=len(SCENARIOS) * len(rows),
+                  samples={k: len(v) for k, v in samples.items()}, adjusted=len(samples) * len(rows),
+                  maxAbsoluteError=error, selected=passing[0]["id"] if passing else None,
+                  decision="PENDING_REVIEW" if passing else "NO_CANDIDATE", disclosureAuthorized=False)
+    return result, daily
 
 
 def main(argv=None):

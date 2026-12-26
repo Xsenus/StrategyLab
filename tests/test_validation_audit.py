@@ -17,6 +17,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import validation_audit as audit  # noqa: E402
+import sharpe_diagnostic as sharpe  # noqa: E402
 import demo_history  # noqa: E402
 import dataset  # noqa: E402
 import portfolio  # noqa: E402
@@ -70,6 +71,36 @@ class ValidationAudit(unittest.TestCase):
         self.assertEqual((result["decision"], result["selected"]), ("NO_CANDIDATE", None))
         self.assertIs(result["disclosureAuthorized"], False)
         self.assertEqual(state(), before)
+
+    def test_secondary_sharpe_uses_verified_returns_and_keeps_the_original_decision(self):
+        def snapshot():
+            return {p: vision.sha(p.read_bytes()) for p in self.root.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        page = self.root.parent / "diagnostic.html"
+        args = ["--root", str(self.root), "--sha256", self.digest, "--html", str(page)]
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(search, "search", side_effect=AssertionError("reran search")):
+            self.assertEqual(sharpe.main(args), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["audit"], audit.audit(self.root, self.digest))
+        self.assertEqual(data["status"], "DIAGNOSTIC_ONLY")
+        for key in ("accepted", "disclosureAuthorized", "holdoutRead", "primaryMetricChanged"):
+            self.assertIs(data[key], False)
+        self.assertEqual(data["scope"], "demo")
+        self.assertEqual(data["htmlSha256"], vision.sha(page.read_bytes()))
+        self.assertIn("DEMO", page.read_text(encoding="utf-8"))
+        rows = {row["id"]: row for row in data["rows"]}
+        self.assertEqual(len(rows), 36)
+        for row in self.summary["rows"]:
+            self.assertAlmostEqual(rows[row["id"]]["moments"]["annualSharpe"], row["sharpe"])
+        extreme = rows["BTC-momentum-90"]["cases"]["36"]
+        self.assertAlmostEqual(extreme["log10SmallTail"], math.log10(2.916170799166676) - 858, places=8)
+        self.assertIn("2,92e-858", page.read_text(encoding="utf-8"))
+        args[-1] = str(self.root / "disallowed.html")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(sharpe.main(args), 2)
+        self.assertEqual(snapshot(), before)
 
     def test_all_periods_use_only_a_trailing_prefix_inside_each_fold(self):
         data = audit.inputs(self.root, self.version)
@@ -205,6 +236,9 @@ class ValidationAudit(unittest.TestCase):
         digest = self.changed(summary, {"bootstrap.json": body})
         with self.assertRaisesRegex(vision.DataError, "^AUDIT_BOOTSTRAP$"):
             audit.audit(self.root, digest)
+        with patch.object(sharpe, "sensitivity", side_effect=AssertionError("unverified input")), \
+                self.assertRaisesRegex(vision.DataError, "^AUDIT_BOOTSTRAP$"):
+            sharpe.diagnostic(self.root, digest)
 
     def test_rehashed_window_adjusted_tail_or_neighbor_decision_is_rejected(self):
         for error in ("WINDOWS", "P", "DECISION"):
