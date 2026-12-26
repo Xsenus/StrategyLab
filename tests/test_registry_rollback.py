@@ -91,6 +91,7 @@ class RegistryRollback(unittest.TestCase):
   </ItemGroup>
 </Project>""", encoding="ascii")
         shutil.copyfile(ROOT / "protocol/search-v1.json", cls.work / "search-v1.json")
+        shutil.copyfile(WEB.parent / "StrategyLab.Data/SnapshotFiles.cs", cls.work / "SnapshotFiles.cs")
         for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
                      "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence",
                      "DisclosureDenials"):
@@ -446,6 +447,18 @@ class RegistryRollback(unittest.TestCase):
             f"{phase} {timing} released" for phase in ("pulse", "fail")
             for timing in ("pending", "race", "dispatched")
         ])
+
+    def test_shared_queue_blocks_enqueue_and_claim_before_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "synthetic.queue.local.lock"
+            lock.touch()
+            (Path(tmp) / "other.queue.local.lock").hardlink_to(lock)
+            run = subprocess.run(["dotnet", self.work / "bin/Release/net10.0/Probe.dll", sys.executable,
+                                  "shared-queue", "none", self.dev, "explore"],
+                                 cwd=tmp, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.strip(), "opens=0 commands=0")
+            self.assertEqual(lock.read_bytes(), b"")
 
     def test_service_shutdown_while_waiting_for_gate_never_opens_connection(self):
         run = subprocess.run(["dotnet", "bin/Release/net10.0/Probe.dll", sys.executable,

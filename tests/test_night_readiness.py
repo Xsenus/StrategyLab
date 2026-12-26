@@ -125,6 +125,14 @@ class ReadinessTests(unittest.TestCase):
         self.credentials.unlink()
         self.assertFalse(self.invoke()["launch"]["credentialFile"])
 
+    def test_empty_shared_queue_is_unavailable(self):
+        other = self.root / "strategylab_test.queue.local.lock"
+        other.touch()
+        self.lock.hardlink_to(other)
+        self.assertEqual(self.invoke()["queue"], "UNKNOWN")
+        other.unlink()
+        self.assertEqual(self.invoke("CHECKS_PASSED")["queue"], "OPEN")
+
     def test_snapshot_is_pinned_before_loading_and_resolved_from_checkout(self):
         config = self.root / "history.local.json"
         config.write_bytes(b'{"root":"runs/history"}')
