@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import csv
 import json
 from pathlib import Path
 import re
@@ -55,11 +56,13 @@ class M1Review(unittest.TestCase):
         cls.enterClassContext(patch.object(vision, "Client", side_effect=AssertionError("transport")))
         cls.enterClassContext(patch.object(dataset, "download", side_effect=AssertionError("download")))
 
-    def cli(self, *, root=None, version=None, report=None, comparison=None, error=None, process=False):
+    def cli(self, *, root=None, version=None, report=None, comparison=None, html=None, error=None, process=False):
         flags = ["--root", str(root or self.root), "--dataset", version or self.version,
                  "--report", report or self.report]
         if comparison is not None:
             flags += ["--comparison", comparison]
+        if html is not None:
+            flags += ["--html", str(html)]
         if process:
             p = subprocess.run([sys.executable, "-I", "-B", audit.__file__, *flags],
                                text=True, capture_output=True, timeout=90)
@@ -107,6 +110,65 @@ class M1Review(unittest.TestCase):
                           report["blocked"]), ("REPRODUCED", 32, 23392, 414, 34))
         self.assertEqual((lean["status"], lean["bars"], lean["replay"]), ("MATCH", 23392, self.replay))
         self.assertFalse(lean["engineRerun"] or lean["binariesVerified"])
+
+    def test_portable_html_pins_all_csv_rows_and_has_no_provider_urls_for_demo(self):
+        path = self.root.parent / "m1.html"
+        result = self.cli(html=path, comparison=self.comparison)
+        page = path.read_bytes()
+        self.assertEqual(result.pop("view"), dict(html=str(path), sha256=sha(page)))
+        self.assertNotIn(str(self.root).encode(), page)
+        self.assertNotIn(vision.HOST.encode(), page)
+        self.assertIn(b"default-src 'none'", page)
+        data = json.loads(page.split(b'id="data">')[1].split(b"</script>")[0])
+        self.assertEqual(data["review"], result)
+        self.assertEqual(len(data["runs"]), 32)
+        folder = self.root / "reports" / self.report
+
+        def table(name):
+            return list(csv.DictReader((folder / (name + ".csv")).read_text().splitlines()))
+
+        trace, trades, results = map(table, ("trace", "trades", "results"))
+        trade = 1
+        for pos, run in enumerate(data["runs"]):
+            self.assertEqual(run["resultLine"], pos + 2)
+            self.assertEqual(run["traceLine"], pos * 731 + 2)
+            self.assertEqual(len(run["rows"]), 731)
+            m = run["metrics"]
+            self.assertEqual(m["net_pct"], float(results[pos]["net_pct"]))
+            series = data["inputs"][m["symbol"]]
+            self.assertIsNone(series["publicationUtc"])
+            self.assertEqual(len(series["archives"]), 29)
+            for i, record in enumerate(run["rows"]):
+                values = dict(zip(data["columns"], record, strict=True))
+                raw = trace[run["traceLine"] + i - 2]
+                self.assertEqual([raw[k] for k in ("symbol", "rule", "lookback", "cost_bps")],
+                                 [str(m[k]) for k in ("symbol", "rule", "lookback", "cost_bps")])
+                self.assertEqual(raw["signal_day"], series["candles"][i + 129][0])
+                self.assertEqual(raw["day_utc"], series["candles"][i + 130][0])
+                self.assertEqual(float(raw["close"]), float(series["candles"][i + 130][1]))
+                self.assertEqual(values["equity"], float(raw["equity"]))
+                if values["action"] in ("BUY", "SELL"):
+                    trade += 1
+                    self.assertEqual(values["tradeLine"], trade)
+                    self.assertEqual(raw, trades[trade - 2])
+                else:
+                    self.assertIsNone(values["tradeLine"])
+        self.assertEqual(trade - 1, len(trades))
+        self.cli(html=path, error="M1_HTML_EXISTS")
+        self.assertEqual(page, path.read_bytes())
+        self.cli(html=self.root / "bad.html", error="M1_HTML_PATH")
+        self.assertFalse((self.root / "bad.html").exists())
+
+    def test_unmarked_html_has_no_approval_or_lean_claim(self):
+        path = self.root.parent / "local.html"
+        self.cli(root=self.unmarked, version=self.legacy, report=self.legacy_report, html=path)
+        data = json.loads(path.read_bytes().split(b'id="data">')[1].split(b"</script>")[0])
+        self.assertEqual(data["review"]["lean"]["status"], "NOT_CHECKED")
+        self.assertEqual(data["review"]["scope"], "origin_unverified")
+        self.assertFalse(data["review"]["accepted"])
+        for pair in data["inputs"].values():
+            self.assertIsNone(pair["author"])
+            self.assertTrue(all(vision.HOST in item["url"] for item in pair["archives"].values()))
 
     def test_declarations_or_absence_never_authorize(self):
         result = self.cli(root=self.unmarked, version=self.legacy, report=self.legacy_report, process=True)
@@ -174,7 +236,9 @@ class M1Review(unittest.TestCase):
                 files[name] += b"extra\n"
                 meta["files"][name] = sha(files[name])
                 changed = publish(folder.parent, "manifest.json", meta, files)
-                self.cli(report=changed, error="M1_REPLAY")
+                output = self.root.parent / "invalid.html"
+                self.cli(report=changed, html=output, error="M1_REPLAY")
+                self.assertFalse(output.exists())
 
     def test_claimed_match_with_rehashed_lean_rows_is_reconciled_again(self):
         folder = self.root / "reports" / "lean" / self.replay
