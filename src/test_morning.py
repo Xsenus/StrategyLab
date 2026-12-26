@@ -3,6 +3,7 @@
 from datetime import date
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -11,8 +12,54 @@ from unittest.mock import patch
 
 import morning as m
 from test_night import candles
-from search import compact, search
+from search import compact, replay, search
 from vision import DataError, sha
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_all_short_execution_calendars_match_unrounded_returns(self):
+        # Four decision days followed by a mark-only close. Include a late
+        # first fill, an entirely blocked account and blocked exits.
+        prices = [91.0, 100.125, 113.0, 70.0, 106.3, 83.0]
+        for flags in product((False, True), repeat=4):
+            tradable = [True, *flags, True]
+            metrics, _, hold, base = replay(prices, [1] * 6, tradable, 1, 10)
+            references = {}
+            for targets in product((0, 1), repeat=4):
+                with self.subTest(flags=flags, targets=targets):
+                    _, ledger, _, returns = replay(prices, [*targets, 0, 0], tradable, 1, 10)
+                    row = dict(symbol="BTC/USDT", hold=metrics["net_pct"], holdDD=metrics["max_dd_pct"],
+                               edge=float((returns - base).mean() * 10_000))
+                    trades = [dict(t, day=str(m.TEST + i * m.DAY)) for i, t in enumerate(ledger)
+                              if t["action"] in ("BUY", "SELL", "BLOCKED")]
+                    detail = dict(prices=prices[1:], trades=trades, hold=hold.round(4).tolist())
+                    m.verify_benchmark(row, detail, references)
+                    with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                        m.verify_benchmark(dict(row, edge=row["edge"] + 0.001), detail, references)
+
+    def test_variants_of_one_symbol_share_prices_and_first_possible_fill(self):
+        row = dict(symbol="BTC/USDT", hold=0, holdDD=0, edge=0)
+        detail = dict(prices=[100, 100, 100], trades=[], hold=[m.INITIAL] * 3)
+        references = {}
+        m.verify_benchmark(row, detail, references)
+        other = dict(detail, prices=[100, 101, 100])
+        m.verify_benchmark(dict(row, symbol="ETH/USDT"), other, references)
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(row, other, references)
+        metrics, _, hold, returns = replay([100.0] * 4, [1] * 4, [True] * 4, 1, 10)
+        entered = dict(row, hold=metrics["net_pct"], holdDD=metrics["max_dd_pct"],
+                       edge=float((-returns).mean() * 10_000))
+        active = dict(detail, hold=hold.round(4).tolist())
+        m.verify_benchmark(entered, active, {})
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(entered, active, references)
+        blocked = dict(day=str(m.TEST), action="BLOCKED", cash=m.INITIAL, quantity=0)
+        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+            m.verify_benchmark(entered, dict(active, trades=[blocked]), {})
+        for action in ("BUY", "SELL"):
+            trade = dict(day=str(m.TEST), action=action, cash=0, quantity=1)
+            with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                m.verify_benchmark(row, dict(detail, trades=[trade]), {})
 
 
 class MorningTests(unittest.TestCase):
@@ -209,6 +256,114 @@ class MorningTests(unittest.TestCase):
             finally:
                 path.write_bytes(data)
 
+    def test_snapshot_replay_preserves_receipt_and_does_not_consult_model(self):
+        digest, run, proof = self.recorded([self.job], delta=1)
+        version = self.job["dataset"]
+        self.assertNotIn("verifiedSnapshot", run)
+        out = StringIO()
+        with patch("morning.read_dataset", return_value=candles()) as read, \
+                patch("research._model", side_effect=AssertionError), \
+                patch("morning.publish", side_effect=AssertionError), \
+                patch("morning.utc_clock", side_effect=AssertionError), redirect_stdout(out):
+            code = m.main(["--day", str(self.day), "--root", str(self.root),
+                           "--state", str(self.state), "--sha256", digest,
+                           "--verify-observation", proof["sha256"], "--snapshot-sha256", version])
+        self.assertEqual(code, 1)
+        read.assert_called_once_with(self.root.resolve(), version)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["receipt"], run["receipt"])
+        self.assertEqual(result["verifiedSnapshot"], version)
+        self.assertEqual(result["observation"]["sha256"], proof["sha256"])
+        self.assertIs(result["observation"]["observedByDeadline"], False)
+        self.assertNotIn("prices", out.getvalue())
+
+    def test_snapshot_requires_completed_job_and_pinned_local_release(self):
+        version = self.job["dataset"]
+        for jobs, pin, error in (([], version, "MORNING_SNAPSHOT_JOB"),
+                                 ([self.job], "a" * 64, "MORNING_SNAPSHOT_ID"),
+                                 ([self.job], version, "MORNING_SNAPSHOT_INPUT")):
+            raw = compact(dict(test=True, jobs=jobs))
+            self.state.write_bytes(raw)
+            out, errors = StringIO(), StringIO()
+            with self.subTest(error=error), patch("morning.publish", side_effect=AssertionError), \
+                    patch("morning.utc_clock", side_effect=AssertionError), \
+                    redirect_stdout(out), redirect_stderr(errors):
+                code = m.main(["--day", str(self.day), "--root", str(self.root), "--record-time",
+                               "--state", str(self.state), "--sha256", sha(raw), "--snapshot-sha256", pin])
+                self.assertEqual((code, out.getvalue(), errors.getvalue().strip()), (2, "", error))
+
+    def test_snapshot_checks_first_tradable_bar_and_mark_only_price(self):
+        digest, _, proof = self.recorded([self.job])
+        args = self.root, self.state, digest, self.day, False
+        for field in ("tradable", "close"):
+            series = candles()
+            for bars in series.values():
+                if field == "tradable":
+                    bars[-(m.STOP - m.TEST).days]["tradable"] = "false"
+                else:
+                    # Keep the new close strictly inside the candle's high/low.
+                    bars[-1]["close"] = str(float(bars[-1]["close"]) + 0.25)
+            with self.subTest(field=field), patch("morning.read_dataset", return_value=series), \
+                    patch("morning.publish", side_effect=AssertionError):
+                with self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+                    m.generate(*args, snapshot=self.job["dataset"])
+                with self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+                    m.verify_observation(*args, proof["sha256"], snapshot=self.job["dataset"])
+
+    def test_snapshot_replay_failure_never_falls_back_to_portable_check(self):
+        digest, _, _ = self.recorded([self.job])
+        for failure, code in ((ValueError("OHLC_RANGE"), "MORNING_SNAPSHOT_REPLAY"),
+                              (DataError("AUDIT_SIGNAL_LEAK"), "AUDIT_SIGNAL_LEAK")):
+            with self.subTest(code=code), patch("morning.read_dataset", return_value=candles()), \
+                    patch("night_verifier.reconstruct", side_effect=failure), \
+                    patch("morning.publish", side_effect=AssertionError), self.assertRaisesRegex(DataError, code):
+                m.generate(self.root, self.state, digest, self.day, False, snapshot=self.job["dataset"])
+
+    def test_snapshot_rejects_reissued_stress_result_after_portable_check(self):
+        files = {path.name: path.read_bytes() for path in self.folder.glob("*.json")}
+        report = json.loads(files["summary.json"])
+        report["rows"][0]["stress"] += 1
+        files["summary.json"] = compact(report)
+        digest = sha(files["summary.json"])
+        m.publish(self.folder.parent / digest, files)
+        key, _, proof = self.recorded([dict(self.job, digest=digest)])
+        with patch("morning.read_dataset", return_value=candles()), \
+                self.assertRaisesRegex(DataError, "MORNING_SNAPSHOT_MISMATCH"):
+            m.verify_observation(self.root, self.state, key, self.day, False, proof["sha256"],
+                                 snapshot=self.job["dataset"])
+
+    def test_calendar_replays_the_same_published_trades_and_rejects_reissued_stress(self):
+        import morning_calendar
+
+        files = {path.name: path.read_bytes() for path in self.folder.glob("*.json")}
+        for changed in (False, True):
+            job = self.job.copy()
+            if changed:
+                summary = json.loads(files["summary.json"])
+                summary["rows"][0]["stress"] += 1
+                files["summary.json"] = compact(summary)
+                job["digest"] = sha(files["summary.json"])
+                m.publish(self.folder.parent / job["digest"], files)
+            digest, _, proof = self.recorded([job], delta=1)
+            item = dict(day=str(self.day), state=self.state.name, stateSha256=digest, observation=proof["sha256"])
+            raw = compact(dict(schema="morning-calendar-v2", scope="demo", firstDay=str(self.day),
+                               observations=[item], snapshots={str(self.day): job["dataset"]}))
+            path = self.root / "calendar.json"
+            path.write_bytes(raw)
+            with (patch("morning.read_dataset", return_value=candles()),
+                  patch("research._model", side_effect=AssertionError),
+                  patch("morning.publish", side_effect=AssertionError),
+                  patch("morning.utc_clock", return_value=m.timestamp("2027-01-25T03:01:00Z"))):
+                args = self.root, path, sha(raw), self.day
+                if changed:
+                    with self.assertRaisesRegex(DataError, f"MORNING_SNAPSHOT_MISMATCH@{self.day}"):
+                        morning_calendar.review(*args)
+                else:
+                    report = morning_calendar.review(*args)
+                    self.assertEqual(report["replay"], dict(days=1, variants=6, versions=1))
+                    self.assertEqual(report["calendar"][0]["status"], "LATE")
+                    self.assertEqual(report["calendar"][0]["checks"][0]["observation"], proof["sha256"])
+
     def test_exact_fees_links_and_stable_repeat(self):
         note, body = self.note([self.job])
         self.assertEqual((note, body), self.note([self.job]))
@@ -223,6 +378,95 @@ class MorningTests(unittest.TestCase):
             fees = sum(m.Decimal(str(t["fee"])) for t in json.loads(raw)["trades"])
             self.assertEqual(m.Decimal(idea["simulatedFees"]), fees)
         self.assertEqual(note["paidCalls"], 0)
+
+    def test_completed_summary_reconciles_accounts_even_after_rehash(self):
+        # Force real fills in both arms. The periodic fixture can be all cash.
+        series = candles()
+        for bars in series.values():
+            for i, bar in enumerate(bars):
+                price = 1000 + (i % 200) ** 2
+                bar.update(close=str(price), high=str(price + 1), low=str(price - 1))
+        with patch("search.read_dataset", return_value=series):
+            key = search(self.root, self.job["spec"], sha(b"synthetic fills"))
+        folder = self.folder.parent / key
+        original = json.loads((folder / "summary.json").read_bytes())
+        job = dict(self.job, dataset=original["dataset"], digest=key)
+        digest, _, proof = self.recorded([job])
+        verified = m.verify_observation(self.root, self.state, digest, self.day, False, proof["sha256"])
+        self.assertEqual(verified["status"], "COMPLETE")
+
+        for arm in m.ARMS:
+            row = next(r for r in original["rows"] if r["proposal"]["arm"] == arm and r["cycles"])
+            name = row["id"] + ".json"
+            for field in ("fee", "sell_fee", "quantity", "cash", "equity", "close", "curve"):
+                with self.subTest(arm=arm, field=field):
+                    detail = json.loads((folder / name).read_bytes())
+                    action = "SELL" if field == "sell_fee" else "BUY"
+                    trade = next(t for t in detail["trades"] if t["action"] == action)
+                    if field == "curve":
+                        detail["curve"][12] += 5
+                    elif field == "sell_fee":
+                        trade["fee"] *= 2
+                    else:
+                        trade[field] = 100 if field == "cash" else 0
+                    data = compact(detail)
+                    with patch.dict(row, hash=sha(data)):
+                        summary = compact(original)
+                    bad = sha(summary)
+                    files = {path.name: path.read_bytes() for path in folder.glob("*.json")}
+                    files.update({name: data, "summary.json": summary})
+                    m.publish(folder.parent / bad, files)
+                    raw = compact(dict(test=True, jobs=[dict(job, digest=bad)]))
+                    self.state.write_bytes(raw)
+                    inputs = self.root, self.state, sha(raw), self.day, False
+                    with patch("morning.publish", side_effect=AssertionError("unexpected publication")):
+                        with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
+                            m.generate(*inputs)
+                        with self.assertRaisesRegex(DataError, "MORNING_ACCOUNT"):
+                            m.verify_observation(*inputs, proof["sha256"])
+
+    def test_benchmark_and_edge_are_replayed_even_with_matching_arm_totals(self):
+        digest, _, proof = self.recorded([self.job])
+        self.assertEqual(m.verify_observation(self.root, self.state, digest, self.day, False,
+                                             proof["sha256"])["status"], "COMPLETE")
+        source = {p.name: p.read_bytes() for p in self.folder.glob("*.json")}
+        for arm in m.ARMS:
+            for field in ("hold", "holdDD", "points", "missing", "edge"):
+                with self.subTest(arm=arm, field=field):
+                    summary = json.loads(source["summary.json"])
+                    group = [r for r in summary["rows"] if r["proposal"]["arm"] == arm]
+                    row = group[0]
+                    name = row["id"] + ".json"
+                    detail = json.loads(source[name])
+                    if field == "points":
+                        detail["hold"][17] += 0.5
+                    elif field == "missing":
+                        del detail["hold"]
+                    elif field == "edge":
+                        row["edge"] += 2000
+                        values = [r["edge"] for r in group]
+                        summary["research"]["arms"][arm].update(
+                            positive=sum(x > 0 for x in values), meanEdge=sum(values) / len(values))
+                    else:
+                        row[field] += 1
+                    data = compact(detail)
+                    row["hash"] = sha(data)
+                    body = compact(summary)
+                    bad = sha(body)
+                    m.publish(self.folder.parent / bad, {**source, name: data, "summary.json": body})
+                    raw = compact(dict(test=True, jobs=[dict(self.job, digest=bad)]))
+                    self.state.write_bytes(raw)
+                    inputs = self.root, self.state, sha(raw), self.day, False
+                    with patch("morning.publish", side_effect=AssertionError("unexpected publication")):
+                        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                            m.generate(*inputs)
+                        with self.assertRaisesRegex(DataError, "MORNING_BENCHMARK"):
+                            m.verify_observation(*inputs, proof["sha256"])
+
+    def test_inconsistent_starting_capital_blocks_summary(self):
+        summary = json.loads((self.folder / "summary.json").read_bytes())
+        summary["capital"] += 1
+        self.assert_rehashed_rejected(summary, "MORNING_ACCOUNT")
 
     def test_incomplete_costs_are_unknown(self):
         for status in ("failed", "cancelled", "queued", "running", "absent"):

@@ -114,6 +114,8 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 return;
             }
             var start = WorkerProcess.Create(storage.Root);
+            await using var profiles = ModelProfiles.Prepare(start, grid: spec.Mode != "research");
+            await using var research = spec.Mode == "research" ? ModelProfiles.PrepareResearch(start) : null;
             using var budget = WorkerBudget.Prepare(start);
             var request = JsonSerializer.Serialize(new
             {
@@ -126,7 +128,7 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
             using var worker = Process.Start(start) ?? throw new IOException();
             try
             {
-                var errors = worker.StandardError.ReadToEndAsync(token);
+                var errors = WorkerError.ReadTail(worker.StandardError, token);
                 int progress = 1;
                 async Task<bool> Pulse(CancellationToken cancellation)
                 {
@@ -138,17 +140,16 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 token.ThrowIfCancellationRequested();
                 var input = WorkerPipe.Send(worker, request);
                 if (!await WorkerPipe.Wait(input, Pulse, token)) return;
-                string? digest = null;
+                var output = new WorkerOutput(worker.StandardOutput.BaseStream);
                 while (true)
                 {
-                    var line = worker.StandardOutput.ReadLineAsync(token).AsTask();
+                    var line = output.ReadAsync(token);
                     if (!await WorkerPipe.Wait(line, Pulse, token)) return;
-                    var message = await line;
-                    if (message == null) break;
-                    if (Storage.IsDigest(message)) digest = message;
-                    else if (int.TryParse(message, out var n)) progress = Math.Clamp(n, 1, 99);
+                    if (!await line) break;
+                    progress = output.Progress;
                     if (!await WorkerPipe.CheckLease(Pulse, token)) return;
                 }
+                var digest = output.Digest;
                 var finished = Task.WhenAll(worker.WaitForExitAsync(token), errors);
                 if (!await WorkerPipe.Wait(finished, Pulse, token)) return;
                 var stderr = await errors;
@@ -157,9 +158,16 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                     await db.Fail(job, limit, stop);
                     return;
                 }
-                if (worker.ExitCode != 0 || digest == null || !await input)
+                if (worker.ExitCode != 0 || !await input)
                 {
                     await db.Fail(job, WorkerError.Classify(worker.ExitCode, stderr), stop);
+                    return;
+                }
+                if (digest == null) throw new WorkerOutput.InvalidReply();
+                var calculations = spec.Mode == "research" ? research : profiles;
+                if (calculations != null && !await calculations.ConfirmAsync(true, token))
+                {
+                    await db.Fail(job, "AUDIT_FAILED", stop);
                     return;
                 }
                 using var doc = JsonDocument.Parse(storage.Summary(digest));
@@ -173,6 +181,11 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
                 {
                     var study = m.GetProperty("research");
                     var enabled = study.GetProperty("model").GetBoolean();
+                    if (profiles != null && !await profiles.ConfirmAsync(enabled, token))
+                    {
+                        await db.Fail(job, "AUDIT_FAILED", stop);
+                        return;
+                    }
                     var picks = rows.EnumerateArray().ToArray();
                     if (picks.Length != (enabled ? 6 : 3) ||
                         picks.Count(r => r.GetProperty("proposal").GetProperty("arm").GetString() == "baseline") != 3 ||
@@ -203,7 +216,9 @@ sealed class Runner(Registry db, Storage storage, ILogger<Runner> log) : Backgro
         {
             log.LogWarning("Search stopped ({Kind})", e.GetType().Name);
             // The attempt deadline has expired on TIME_LIMIT. Only host shutdown cancels this write.
-            await db.Fail(job, token.IsCancellationRequested ? "TIME_LIMIT" : "ARTIFACT", stop);
+            var code = token.IsCancellationRequested ? "TIME_LIMIT" :
+                e is WorkerOutput.InvalidReply ? "AUDIT_FAILED" : "ARTIFACT";
+            await db.Fail(job, code, stop);
         }
     }
 }

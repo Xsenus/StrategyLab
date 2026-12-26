@@ -1,5 +1,7 @@
 """Small hand calculations for the historical backtest."""
 
+from decimal import Inexact, localcontext
+from fractions import Fraction
 import unittest
 
 from portfolio import INITIAL, simulate
@@ -52,6 +54,28 @@ class PortfolioTests(unittest.TestCase):
         a = trace([10, 10, 20, 5, 25], [1, 0, 1, 1, 0])
         b = trace([10, 10, 20, 90, 100], [1, 0, 0, 0, 0])
         self.assertEqual(a[:2], b[:2])
+
+    def test_fill_balances_do_not_compound_binary_rounding(self):
+        # Even with integer prices, reusing the float from each fill used
+        # to cost over a cent by the 29th round trip on this synthetic path.
+        prices = [100.0] + [100.0, 200.0] * 30 + [100.0]
+        targets = [1, 0] * 30 + [1, 1]
+        with localcontext() as ctx:
+            ctx.prec = 6
+            ctx.traps[Inexact] = True
+            metrics, rows = simulate(prices, targets, [True] * len(prices), 1, 10)
+        self.assertEqual(metrics["cycles"], 30)
+        cash = Fraction(10_000)
+        for i in range(30):
+            buy, sell = rows[2 * i:2 * i + 2]
+            amount = cash * 1000 / 1001
+            cash = amount * 2 * 999 / 1000
+            self.assertEqual(buy["quantity"], float(amount / 100))
+            self.assertEqual(buy["cost"], float(amount / 1000))
+            self.assertEqual(sell["cost"], float(amount * 2 / 1000))
+            self.assertEqual(sell["cash"], float(cash))
+            self.assertLessEqual(abs(Fraction(str(sell["equity"])) - cash), Fraction(1, 100))
+        self.assertEqual(rows[-1]["equity"], float(cash))
 
     def test_drawdown_at_first_fill(self):
         metrics, rows = simulate([1, 1, 1], [1, 1, 1], [True] * 3, 1, 10)
