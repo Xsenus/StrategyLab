@@ -191,15 +191,23 @@ def valid_decision(row, plan):
         return False
     if not (0 <= row["dd"] <= 100 and 0 <= row["holdDD"] <= 100):
         return False
-    if (type(row.get("cycles")) is not int or row["cycles"] < 0
+    # Positions alternate BUY/SELL. The last close is mark-only.
+    execution_days = (VALIDATION_END - STOP).days - 1
+    if (type(row.get("cycles")) is not int or not 0 <= row["cycles"] <= execution_days // 2
             or type(row.get("wins")) is not int or not 0 <= row["wins"] <= plan["folds"]):
+        return False
+    if "fills" in row and (type(row["fills"]) is not int or not 0 <= row["fills"] <= execution_days
+                           or row["fills"] // 2 != row["cycles"]):
         return False
     p = row.get("p")
     bootstrap = plan["bootstrap"]
     allowed = {str(n) for n in bootstrap["block_days"]}
     if not isinstance(p, dict) or "14" not in p or not set(p) <= allowed:
         return False
-    if not all(finite(x) and 1 / (bootstrap["resamples"] + 1) <= x <= 1 for x in p.values()):
+    # Recreate the published ratio, avoiding an exact-integer check on x*n:
+    # even a valid ratio can have a non-integral product in binary arithmetic.
+    n = bootstrap["resamples"] + 1
+    if not all(finite(x) and 1 / n <= x <= 1 and round(x * n) / n == x for x in p.values()):
         return False
     if "windows" in row:
         windows = row["windows"]

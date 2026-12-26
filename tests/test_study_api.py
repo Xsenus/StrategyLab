@@ -67,7 +67,7 @@ def fixture(root, change=None, empty=False):
                     status = "REVIEW" if passing else "REJECTED" if core else "NEIGHBOR"
                     edge = 1 if key == "BTC-sma-20" else 2
                     rows.append(dict(id=key, hash=sha256(details[key]).hexdigest(), symbol=symbol,
-                                     family=family, period=period, core=core, cycles=30,
+                                     family=family, period=period, core=core, cycles=30, fills=61,
                                      turnover=8 if key == "BTC-momentum-20" else 4,
                                      edge=edge, stress=1 if passing else -1, dd=12, holdDD=12,
                                      windows=[1, 2, 1, 1, -1, -1], wins=4, status=status,
@@ -151,7 +151,10 @@ class StudyApi(unittest.TestCase):
             "grid": lambda p, s, *_: s["rows"][0].update(core=True),
             "folds": lambda p, s, *_: s["rows"][0]["windows"].pop(),
             "window date": lambda p, s, *_: s["windows"][-1].__setitem__(2, "2024-01-01"),
-            "pass": lambda p, s, *_: s["rows"][1].update(cycles=29),
+            "pass": lambda p, s, *_: s["rows"][1].update(cycles=29, fills=58),
+            "mark-only": lambda p, s, *_: s["rows"][0].update(cycles=547, fills=1095),
+            "mismatched fills": lambda p, s, *_: s["rows"][0].update(fills=62),
+            "fractional fills": lambda p, s, *_: s["rows"][0].update(fills=61.0),
             "bootstrap": lambda p, s, c, b: b["28"].__setitem__(0, 0.),
             "case": lambda p, s, c, b: c["cases"].__setitem__(0, c["cases"][1]),
             "extra parameter": lambda p, s, c, b: c["cases"][4]["rule"].update(lag=2),

@@ -10,33 +10,18 @@ from compare_lean import compare
 from dataset import publish, require_id, verified
 from history import default_root
 from lean_replay import replay
-from search import FIXED, PLAN_SHA, classify, grid, protocol, search
+from search import FIXED, PLAN_SHA, classify, grid, protocol, search, valid_decision
 from vision import DataError, encode, sha
 
 
 def check_metrics(row, plan):
-    # Check the numeric contract even for neighbours, which do not participate
-    # in ranking. In particular Python considers True == 1 and False == 0.
-    def number(x):
-        return type(x) in (float, int) and abs(x) <= sys.float_info.max
-
-    if (type(row.get("cycles")) is not int or row["cycles"] < 0
-            or type(row.get("wins")) is not int or not 0 <= row["wins"] <= plan["folds"]
-            or not all(number(row.get(k)) for k in ("edge", "stress", "dd", "holdDD", "turnover"))
-            or row["turnover"] < 0 or not 0 <= row["dd"] <= 100 or not 0 <= row["holdDD"] <= 100):
+    # A frozen packet needs the complete evidence, even for neighbours.
+    turnover = row.get("turnover")
+    if (not valid_decision(row, plan)
+            or "fills" not in row or len(row.get("windows", [])) != plan["folds"]
+            or set(row["p"]) != {str(k) for k in plan["bootstrap"]["block_days"]}
+            or type(turnover) not in (float, int) or not 0 <= turnover <= sys.float_info.max):
         raise DataError("REVIEW_METRICS")
-    bootstrap = plan["bootstrap"]
-    probabilities = row.get("p")
-    if (not isinstance(probabilities, dict) or "14" not in probabilities
-            or not probabilities.keys() <= {str(k) for k in bootstrap["block_days"]}
-            or not all(number(p) and 1 / (1 + bootstrap["resamples"]) <= p <= 1
-                       for p in probabilities.values())):
-        raise DataError("REVIEW_METRICS")
-    if "windows" in row:
-        windows = row["windows"]
-        if (not isinstance(windows, list) or len(windows) > plan["folds"]
-                or not all(number(w) for w in windows) or row["wins"] != sum(w > 0 for w in windows)):
-            raise DataError("REVIEW_METRICS")
 
 
 def candidates(summary):
@@ -89,6 +74,8 @@ def prepare(root, search_id, comparison_id):
             or engines["differences"] != 0):
         raise DataError("REVIEW_BLOCKED")
 
+    # Reject inconsistent evidence before a costly search and LEAN rerun.
+    packet = describe(plan, summary, search_id, comparison_id, require_id(engines["replay"]))
     # Bind both calculations to this exact series, build and set of on-disk files.
     # Neither a renamed digest nor editing a summary can create a passing candidate.
     if search(root, FIXED, version) != search_id:
@@ -96,7 +83,6 @@ def prepare(root, search_id, comparison_id):
     rerun = replay(root, version, validation=True)
     if rerun != engines["replay"] or compare(root, rerun)["digest"] != comparison_id:
         raise DataError("REVIEW_ENGINES_CHANGED")
-    packet = describe(plan, summary, search_id, comparison_id, rerun)
     selected = packet["selected"]
     raw = encode(packet)
     # One immutable packet per protocol in this local registry, even for an empty list.
