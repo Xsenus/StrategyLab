@@ -7,6 +7,7 @@ from pathlib import Path
 from string import Template
 
 from html_output import save_html
+from vision import DataError
 
 
 VERDICTS = {
@@ -27,6 +28,8 @@ STATUS = {
     "MISSING_RUN": ("bad", "×", "Нет попыток"),
 }
 RULES = {"hold": "Удержание", "cash": "Деньги", "sma20": "SMA20"}
+ACTIONS = {"NONE": "Без сделки", "BUY": "Покупка", "SELL": "Продажа", "BLOCKED": "Блокировка"}
+TARGETS = {None: "Нет сигнала", 0: "Деньги", 1: "Актив"}
 
 
 def calendar_date(value):
@@ -44,6 +47,13 @@ def identifiers(items):
     return f'<details><summary>Идентификаторы SHA-256</summary><dl>{rows}</dl></details>' if rows else ""
 
 
+def amount_text(value, digits):
+    number = Decimal(value)
+    if 0 < number < Decimal(1).scaleb(-digits):
+        return "&lt; 0," + "0" * (digits - 1) + "1"
+    return f"{number:,.{digits}f}".replace(",", " ").replace(".", ",")
+
+
 def accounts(controls):
     totals = controls["controls_first_30"]
     if not totals:
@@ -51,10 +61,7 @@ def accounts(controls):
 
     def amount(value, digits=2):
         # Keep the exact decimal available, even for a small nonzero position.
-        number = Decimal(value)
-        text = f"{number:,.{digits}f}".replace(",", " ").replace(".", ",")
-        if 0 < number < Decimal(1).scaleb(-digits):
-            text = "&lt; 0," + "0" * (digits - 1) + "1"
+        text = amount_text(value, digits)
         return f'<data value="{escape(value)}" title="{escape(value)}">{text}</data>'
 
     rows = []
@@ -119,8 +126,77 @@ def detail(day, checks, snapshots):
     return morning, controls, registry + identifiers(proof)
 
 
+def deviation(value):
+    # The shadow comparison already computed and rounded this difference.
+    # Subtracting the displayed balances would erase the sign or invent one.
+    number = Decimal(value)
+    if not number:
+        return "0"
+    mantissa, exponent = f"{number:+.11E}".split("E")
+    coefficient = mantissa.rstrip("0").rstrip(".").replace(".", ",").replace("-", "−")
+    power = str(int(exponent)).replace("-", "−")
+    return f'{coefficient} × 10<sup>{power}</sup>' if power != "0" else coefficient
+
+
+def daily_account(name, row):
+    symbol, rule = name.split(":")
+    action = ACTIONS[row["action"]]
+
+    def figure(key, label, suffix=""):
+        value = row[key]
+        if key.startswith("delta_"):
+            text = deviation(value)
+        else:
+            text = amount_text(value, 2 if key.endswith("equity") else 4)
+        return (f'<dt>{label}</dt><dd><data data-field="{key}" value="{escape(value)}" '
+                f'title="{escape(value)}">{text}</data>{suffix}</dd>')
+
+    return f"""
+        <section class="balance" data-account="{escape(name)}">
+          <div class="flex">
+            <h5>{escape(symbol)} · {RULES[rule]}</h5>
+            <b class="action {row["action"]}">{action}</b>
+          </div>
+          <div class="signals">
+            <p>Цель на свечу<strong>{TARGETS[row["target"]]}</strong></p>
+            <p>Следующая цель<strong>{TARGETS[row["next_target"]]}</strong></p>
+          </div>
+          <dl>
+            {figure("equity", "Капитал")}
+            {figure("shadow_equity", "Теневой капитал")}
+            {figure("delta_equity", "Δ капитала")}
+            {figure("cost", "Издержки дня")}
+            {figure("delta_cost", "Δ издержек")}
+            {figure("drawdown_pct", "Просадка", " %")}
+            {figure("delta_drawdown_pct", "Δ просадки", " п.п.")}
+          </dl>
+        </section>"""
+
+
+def daily_accounts(snapshot, totals, entry):
+    rows = snapshot["accounts"]
+    if snapshot["candle"] != entry["candle"] or len(rows) != 6 or rows.keys() != totals.keys():
+        raise DataError("OBS_SHADOW")
+    cards = "".join(daily_account(name, row) for name, row in sorted(rows.items()))
+    return f"""
+        <div class="shadow">
+          <div class="flex">
+            <h4>Сверка по свече {calendar_date(snapshot["candle"])}</h4>
+            <b class="good">6 счетов в допуске</b>
+          </div>
+          <p>Цель на свечу задаёт предыдущий сигнал. В первый день и после пропуска его нет.
+            Следующая цель рассчитана на закрытии этой свечи.</p>
+          <p>Δ — значение в журнале минус теневой расчёт до округления.
+            Суммы в условных единицах, разница просадок в процентных пунктах.</p>
+          <div class="balances">{cards}</div>
+        </div>"""
+
+
 def calendar(days, reports, controls):
     by_day = {row["day"]: row for row in controls["calendar"]}
+    shadow = controls["daily_shadow"]
+    if shadow.keys() != {day["day"] for day in days if day["controlStatus"] == "READY"}:
+        raise DataError("OBS_SHADOW")
     # Prioritise actual incidents. Future dates are not missed deadlines.
     selected = next((day for day in days if day["controlErrors"]
                      or day["morningStatus"] in ("LATE", "MISSING_EVIDENCE", "INCOMPLETE")
@@ -138,7 +214,15 @@ def calendar(days, reports, controls):
         left, icon, report_label = STATUS[day["morningStatus"]]
         right, mark, account_label = STATUS.get(state, ("bad", "×", "Ошибка расчёта"))
         checks = report["checks"]
-        morning, control, evidence = detail(day, checks, by_day.get(day["day"], {}).get("snapshots", {}))
+        entry = by_day.get(day["day"], {})
+        morning, control, evidence = detail(day, checks, entry.get("snapshots", {}))
+        daily = ""
+        if day["controlStatus"] == "READY":
+            delay = f'{entry["delay_seconds"]:,.6f}'.rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+            control += f'<p class="delay">Задержка после 03:00 UTC · <strong>{delay} с</strong></p>'
+            daily = daily_accounts(shadow[day["day"]], controls["controls_first_30"], entry)
+        else:
+            control += "<p>Сверки за эту дату нет.</p>"
         items.append(f"""
           <label class="day">
             <input type="radio" name="day" aria-label="{label}. Сводка. {report_label}. Счета. {account_label}."
@@ -147,11 +231,18 @@ def calendar(days, reports, controls):
               <b class="{left}">{icon}</b><b class="{right}">{mark}</b></span>
           </label>
           <article id="day-{i}" aria-labelledby="date-{i}">
-            <div class="flex"><h3 id="date-{i}">{label}</h3><span>День {i} из 30</span></div>
-            <div class="line"><strong>Утренняя сводка</strong><b class="{left}">{report_label}</b></div>
-            <p>Отметок {len(checks)}</p>{morning}
-            <div class="line"><strong>Счета DEMO</strong><b class="{right}">{account_label}</b></div>
-            <p>Попыток {day["controlAttempts"]}</p>{control}{evidence}
+            <div class="day-info">
+              <div><h3 id="date-{i}">{label}</h3><span>День {i} из 30</span></div>
+              <div>
+                <div class="line"><strong>Утренняя сводка</strong><b class="{left}">{report_label}</b></div>
+                <p>Отметок {len(checks)}</p>{morning}
+              </div>
+              <div>
+                <div class="line"><strong>Счета DEMO</strong><b class="{right}">{account_label}</b></div>
+                <p>Попыток {day["controlAttempts"]}</p>{control}
+              </div>
+            </div>
+            {evidence}{daily}
           </article>""")
     return "".join(items)
 

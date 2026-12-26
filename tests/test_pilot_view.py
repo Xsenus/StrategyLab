@@ -1,7 +1,7 @@
 """Verified L27/L48 inputs, temporary journals and a local-only HTML document."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from io import StringIO
 import json
@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import morning  # noqa: E402
 import observation as obs  # noqa: E402
+import observation_shadow  # noqa: E402
 import pilot_review  # noqa: E402
 import html_output  # noqa: E402
 from test_morning_calendar import CalendarFixture, TICK  # noqa: E402
@@ -32,6 +33,9 @@ class Document(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.nodes.setdefault(tag, []).append(dict(attrs))
+
+    def day(self, number):
+        return self.markup.split(f'<article id="day-{number}"', 1)[1].split("</article>", 1)[0]
 
 
 class PilotView(CalendarFixture, unittest.TestCase):
@@ -72,12 +76,13 @@ class PilotView(CalendarFixture, unittest.TestCase):
         args = self.arguments()
         plain = self.cli(args)
         self.assertFalse(self.out.exists())
-        controls = obs.report(self.pilot, first_30=True)
+        controls = obs.report(self.pilot, daily_shadow=True)
         with patch.object(obs, "report", wraps=obs.report) as journal, \
                 patch.object(pilot_review.morning_calendar, "review",
                              wraps=pilot_review.morning_calendar.review) as review:
             self.assertEqual(self.cli(args + ["--html", str(self.out)]), plain)
         self.assertEqual((journal.call_count, review.call_count), (1, 1))
+        self.assertTrue(journal.call_args.kwargs["daily_shadow"])
         page = Document(self.out)
         self.assertEqual([n["value"] for n in page.nodes["meter"]], ["0", "0", "1"])
         self.assertEqual(len(page.nodes["tr"]), 7)
@@ -93,12 +98,77 @@ class PilotView(CalendarFixture, unittest.TestCase):
         self.assertIn(plain["controls"]["windowSha256"], page.markup)
         self.assertIn(plain["morning"]["indexSha256"], page.markup)
         self.assertNotIn(str(self.root), page.markup)
-        figures = [n["value"] for n in page.nodes["data"]]
+        fields = ("equity", "shadow_equity", "delta_equity", "cost", "delta_cost",
+                  "drawdown_pct", "delta_drawdown_pct")
+        accounts = [(name, row) for day in controls["daily_shadow"].values()
+                    for name, row in sorted(day["accounts"].items())]
+        self.assertEqual(len(accounts), 12)
+        self.assertEqual([n["data-account"] for n in page.nodes["section"] if "data-account" in n],
+                         [name for name, _ in accounts])
+        self.assertEqual([(n["data-field"], n["value"], n["title"]) for n in page.nodes["data"] if "data-field" in n],
+                         [(k, row[k], row[k]) for _, row in accounts for k in fields])
+        self.assertIn("Сверка по свече 19.12.2026", page.day(1))
+        self.assertEqual(page.day(1).count("Нет сигнала"), 6)
+        self.assertIn("<strong>0 с</strong>", page.day(1))
+        self.assertIn("<strong>0,000001 с</strong>", page.day(2))
+        self.assertIn("Покупка", page.day(2))
+        self.assertIn("+3,99000999001 × 10<sup>−30</sup>", page.day(2))
+        self.assertIn("−9,99000999001 × 10<sup>−36</sup>", page.day(2))
+        self.assertIn("−3,99000999001 × 10<sup>−32</sup></data> п.п.", page.day(2))
+        figures = [n["value"] for n in page.nodes["data"] if "data-field" not in n]
         for _, item in sorted(controls["controls_first_30"].items()):
             self.assertEqual(figures[:7], [item["last"][k] for k in ("quantity", "cash", "equity")] +
                              [item[k] for k in ("costs_days_1_15", "costs_days_16_30", "costs", "max_drawdown_pct")])
             figures = figures[7:]
         self.assertEqual(figures, [])
+
+    def test_blocked_order_missing_days_and_recovery(self):
+        obs.start(self.pilot, "synthetic")
+        self.record(0)
+        batch = obs.inputs(self.pilot, "synthetic", FIRST.date(), FIRST + DAY)
+        batch["SIM-B"]["tradable"] = False
+        with patch.object(obs, "inputs", return_value=batch):
+            self.record(1, timedelta(seconds=3600, microseconds=123456))
+        with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+            self.record(3)
+        self.record(4)
+        self.cli(self.arguments() + ["--html", str(self.out)])
+        page = Document(self.out)
+        self.assertIn("<strong>3 600,123456 с</strong>", page.day(2))
+        hold = page.day(2).split('data-account="SIM-B:hold"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Блокировка", hold)
+        self.assertIn("Цель на свечу<strong>Актив", hold)
+        self.assertIn("Следующая цель<strong>Актив", hold)
+        self.assertIn('data-field="cost" value="0"', hold)
+        for number in (3, 4):
+            self.assertNotIn("data-account", page.day(number))
+            self.assertNotIn('class="delay"', page.day(number))
+            self.assertIn("Сверки за эту дату нет", page.day(number))
+        self.assertIn("OBS_MISSING", page.day(4))
+        self.assertEqual(page.day(5).count("Нет сигнала"), 6)
+
+    def test_no_publication_with_mismatched_or_partial_shadow(self):
+        obs.start(self.pilot, "synthetic")
+        self.record(0)
+        args = self.arguments() + ["--html", str(self.out)]
+        compare = observation_shadow.compare
+
+        def broken(events, first):
+            if problem == "balance":
+                events[0]["rows"]["SIM-A:hold"]["equity"] = "10001"
+            result = compare(events, first)
+            if problem == "candle":
+                result[str(first)]["candle"] = str(first)
+            if problem == "account":
+                del result[str(first)]["accounts"]["SIM-A:hold"]
+            if problem == "date":
+                result.clear()
+            return result
+
+        for problem in ("balance", "candle", "account", "date"):
+            with self.subTest(problem=problem), patch.object(observation_shadow, "compare", side_effect=broken):
+                self.cli(args, 2, "OBS_SHADOW")
+                self.assertFalse(self.out.exists())
 
     def test_empty_month_accessible_controls_and_offline_document(self):
         obs.start(self.pilot, "synthetic")
@@ -110,6 +180,9 @@ class PilotView(CalendarFixture, unittest.TestCase):
         self.assertIn("Синтетические данные", page.markup)
         self.assertIn("Пока нет успешных расчётов", page.markup)
         self.assertNotIn("table", page.nodes)
+        self.assertNotIn("data", page.nodes)
+        self.assertNotIn('class="delay"', page.markup)
+        self.assertEqual(page.markup.count("Сверки за эту дату нет"), 30)
         self.assertNotIn("script", page.nodes)
         self.assertIn("default-src 'none'", page.markup)
         for nodes in page.nodes.values():
@@ -140,6 +213,9 @@ class PilotView(CalendarFixture, unittest.TestCase):
         self.assertIn("Локальные снимки", page.markup)
         self.assertIn("DEMO · Виртуальные счета", page.markup)
         self.assertIn(batch["BTC/USDT"]["snapshot"], page.markup)
+        self.assertEqual(page.markup.count("data-account="), 29 * 6)
+        self.assertIn('data-account="BTC/USDT:hold"', page.day(29))
+        self.assertNotIn("data-account", page.day(30))
         self.assertNotIn("Учебные сводки", page.markup)
         self.assertEqual([n["value"] for n in page.nodes["meter"]], ["29"] * 3)
 
