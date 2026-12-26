@@ -90,6 +90,21 @@ class LegacyReports(unittest.TestCase):
             pins = ("2026-12-23", self.state, sha(self.state.read_bytes()))
             render(self.root, [self.key], True, morning=pins)
 
+    def test_demo_flag_cannot_mix_non_test_night_with_synthetic_results(self):
+        state = json.loads(self.state.read_bytes())
+        self.state.write_bytes(compact(dict(state, test=False)))
+        pins = ("2026-12-22", self.state, sha(self.state.read_bytes()))
+        self.assertTrue(render(self.root, [], True, morning=pins)["demo"])
+        report = json.loads((self.folder / "summary.json").read_bytes())
+        body = compact(dict(report, source="DEMO · StrategyLab"))
+        demo = sha(body)
+        folder = self.folder.parent / demo
+        shutil.copytree(self.folder, folder)
+        (folder / "summary.json").write_bytes(body)
+        for flag in (False, True):
+            with self.subTest(flag=flag), self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+                render(self.root, [demo], flag, morning=pins)
+
     def test_refuse_wrong_pin_or_mismatched_idea_identity(self):
         with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
             render(self.root, [], morning=("2026-12-22", self.state, "a" * 64))

@@ -257,9 +257,11 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
         synthetic = credit.startswith("DEMO")
         if morning is not None:
             if demo and not synthetic:
-                # The selected job is already bound to the verified state.
-                # Never infer the scope of an extra series from a missed night.
-                synthetic = key == morning_series or pinned_legacy_test(morning, key, report)
+                # An operator may label a standalone night as DEMO. For a
+                # comparison the selected job needs the same evidence as
+                # every other series: its identity alone cannot prove scope.
+                standalone = len(reports) == 1 and key == morning_series
+                synthetic = standalone or pinned_legacy_test(morning, key, report)
             require(synthetic == demo, "VIEW_SCOPE")
         scopes.add(synthetic)
     require(len(scopes) <= 1, "VIEW_SCOPE")
