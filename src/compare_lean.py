@@ -33,6 +33,21 @@ def amount(value):
     return number
 
 
+def fits_decimal(value):
+    """Can System.Decimal represent this finite value without rounding?"""
+    if not value:
+        return True
+    _, digits, power = value.as_tuple()
+    end = len(digits)
+    # Extra fractional zeros change the spelling, not the required scale.
+    while power < 0 and digits[end - 1] == 0:
+        power += 1
+        end -= 1
+    if power < -28 or end + max(power, 0) > 29:
+        return False
+    return Decimal((0, digits[:end], max(power, 0))) < 2**96
+
+
 def differences(expected, actual, price):
     changed = [key for key in ("day", "signalDay", "signal", "action")
                if type(actual[key]) is not type(expected[key]) or actual[key] != expected[key]]
@@ -50,6 +65,9 @@ def differences(expected, actual, price):
             reference, observed = amount(expected[key]), amount(actual[key])
             # Rounding cannot create or erase a fee or a position. A small
             # negative cash residual is possible after a full allocation.
+            if not fits_decimal(observed):
+                changed.append(key)
+                continue
             if key == "cash":
                 invalid = observed < CASH_FLOOR or (reference > 0 and observed <= 0)
             else:
@@ -102,7 +120,7 @@ def reconcile(symbol, bars, validation, scenarios):
         if len(ledger) != len(actual):
             raise DataError("LEAN_LENGTH")
         issues = []
-        previous = 0
+        held = Decimal(0)
         for i, (row, observed) in enumerate(zip(ledger, actual, strict=True), first):
             expected = dict(day=bars[i]["day_utc"], signalDay=bars[i - 1]["day_utc"],
                             **{k: row[k] for k in ("signal", "action", "cost", "cash",
@@ -111,10 +129,17 @@ def reconcile(symbol, bars, validation, scenarios):
                 raise DataError("LEAN_PRECISION")
             close = bars[i]["close"]
             changed = differences(expected, observed, close)
-            if (observed["action"] in ("BUY", "SELL") and "cost" not in changed
-                    and amount(observed["cost"]) != ledger_fee(observed, previous, close, rule["bps"])):
-                changed.append("cost")
-            previous = observed["quantity"]
+            # A blocked order or a mark cannot move units. Only a fill
+            # establishes the quantity used to check the next sale.
+            units = amount(observed["quantity"])
+            if observed["action"] in ("BUY", "SELL"):
+                bought = observed["action"] == "BUY"
+                if ("cost" not in changed and fits_decimal(units if bought else held)
+                        and amount(observed["cost"]) != ledger_fee(observed, held, close, rule["bps"])):
+                    changed.append("cost")
+                held = units if bought else Decimal(0)
+            elif units != held and "quantity" not in changed:
+                changed.append("quantity")
             if changed:
                 detail = {k: str(v) if isinstance(v, Decimal) else v for k, v in observed.items()}
                 issues.append(dict(index=i, fields=changed, python=expected, lean=detail,

@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import lean_replay as lean  # noqa: E402
-from compare_lean import compare, diagnose, differences, ledger_fee  # noqa: E402
+from compare_lean import compare, diagnose, differences, fits_decimal, ledger_fee, reconcile  # noqa: E402
 from portfolio import simulate  # noqa: E402
-from vision import DAY, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
+from vision import DAY, SCORE, START, STOP, SYMBOLS, VALIDATION_END, DataError, sha  # noqa: E402
 
 
 def sample():
@@ -76,6 +76,61 @@ class LeanTests(unittest.TestCase):
                          ["quantity", "equity"])
         self.assertEqual(differences(buy, dict(buy, cash=Decimal("-1e-8")), "1000000"), [])
         self.assertEqual(differences(buy, dict(buy, cost=Decimal("0.014")), "1000000"), [])
+
+    def test_only_exact_clr_values_are_admissible_in_saved_balances(self):
+        row = dict(day="2019-01-03", signalDay="2019-01-02", signal=1, action="NONE",
+                   cost=0, cash=10, quantity=10, equity=10)
+        with localcontext() as ctx:
+            ctx.prec = 5
+            for valid in ("0", "-0e-200", "1e-28", "10.000000000000000000000000000000",
+                          "7.9228162514264337593543950335", str(2**96 - 1)):
+                self.assertTrue(fits_decimal(Decimal(valid)), valid)
+            for invalid in ("1e-29", "7.9228162514264337593543950336",
+                            str(2**96), "1e1000000", "-1e-1000000"):
+                self.assertFalse(fits_decimal(Decimal(invalid)), invalid)
+            for key in ("cost", "cash", "quantity", "equity"):
+                for value in ("10.0000000000000000000000000001", "10.00000000000000000000000000001"):
+                    expected = dict(row, cost=10)
+                    self.assertEqual(differences(expected, dict(expected, **{key: Decimal(value)}), 1),
+                                     [key])
+
+    def test_units_survive_nonfills_and_define_the_next_sale_fee(self):
+        bars = artificial()["BTC/USDT"]
+        first = (SCORE - START).days
+        for bar in bars:
+            bar.update(close="100", volume="1", tradable="true")
+        for i, price in ((first - 1, "150"), (first, "160"), (first + 1, "60"),
+                         (first + 2, "50"), (first + 3, "50"), (-3, "160"), (-2, "160")):
+            bars[i]["close"] = price
+        bars[first + 2].update(volume="0", tradable="false")
+        request = dict(dataset="b" * 64, mode="development", symbol="BTC/USDT",
+                       bars=[dict(day=b["day_utc"], close=b["close"], volume=b["volume"]) for b in bars],
+                       rules=lean.rules_for("BTC/USDT", False))
+        scenarios = json.loads(lean.invoke(request, raw=True), parse_float=Decimal)["scenarios"]
+        rows = scenarios[0]["rows"]
+        self.assertEqual([r["action"] for r in rows[:4]], ["BUY", "NONE", "BLOCKED", "SELL"])
+        self.assertEqual(rows[-1]["action"], "MARK")
+        self.assertGreater(rows[-1]["quantity"], 0)
+
+        def fields():
+            cases = reconcile("BTC/USDT", bars, False, scenarios)
+            return [(r["index"] - first, r["fields"]) for c in cases for r in c["issues"]]
+
+        self.assertEqual(fields(), [])
+        for i in (1, 2, len(rows) - 1):
+            with self.subTest(day=rows[i]["day"]), localcontext() as ctx:
+                ctx.prec = 60
+                original = rows[i]["quantity"]
+                rows[i]["quantity"] += Decimal("0.000001")
+                self.assertEqual(fields(), [(i, ["quantity"])])
+                if i == 2:
+                    # Even a fee adjusted to match the changed balance must fail.
+                    old = rows[3]["cost"]
+                    rows[3]["cost"] = ledger_fee(rows[3], rows[i]["quantity"], "50", 10)
+                    self.assertLess(abs(old - rows[3]["cost"]), Decimal("0.01"))
+                    self.assertEqual(fields(), [(2, ["quantity"]), (3, ["cost"])])
+                    rows[3]["cost"] = old
+                rows[i]["quantity"] = original
 
     def test_two_stage_clr_fee_rounding_and_sale_balance(self):
         # .NET 10 decimal results for qty * close * (bps / 10000m).
