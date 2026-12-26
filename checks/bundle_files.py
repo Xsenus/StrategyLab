@@ -19,7 +19,7 @@ def require(condition, code):
 def regular(path, *, folder=False):
     info = path.lstat()
     kind = stat.S_ISDIR if folder else stat.S_ISREG
-    require(kind(info.st_mode) and not (
+    require(kind(info.st_mode) and (folder or info.st_nlink == 1) and not (
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), "BUNDLE_PATH")
     return path
 

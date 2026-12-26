@@ -232,6 +232,7 @@ def explain(verified, rule, metric, day=None):
         require(value == saved["windows"][i], "EXPLAIN_VALUE")
         windows.append(dict(trainFrom=str(start), first=str(begin), last=str(end - DAY), edgeBps=value))
     return dict(scope="validation-2021-2023", explainerSha256=sha(Path(__file__).read_bytes()),
+                **({"demo": True} if verified.sources[symbol].get("demo") else {}),
                 dataset=verified.summary["dataset"], protocol=PLAN_SHA,
                 summarySha256=verified.digest, producer=verified.producer, replaySha256=verified.replay_digest,
                 checked=dict(archives=sum(len(s["archives"]) for s in verified.sources.values()),
