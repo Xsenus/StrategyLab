@@ -1,6 +1,5 @@
 """Trusted Windows bridge for a research job and its independent replay."""
 
-import json
 import os
 from pathlib import Path
 import sys
@@ -10,7 +9,7 @@ from grid_windows import stage_runtime
 import model_windows as sandbox
 from night_verifier import freeze
 from research_exchange import Plan, Receiver, require
-from search import protocol
+from search import protocol, read_worker_request
 from vision import DataError
 
 CHANNEL = "STRATEGYLAB_RESEARCH_PIPE"
@@ -62,7 +61,7 @@ def run(root, job):
 def main():
     try:
         require(len(sys.argv) == 4 and sys.argv[1:3] == ["worker", "--root"])
-        job = json.load(sys.stdin, object_pairs_hook=sandbox._unique)
+        job = read_worker_request(sys.stdin)
         print(run(Path(sys.argv[3]), job))
         return 0
     except DataError as error:

@@ -3,9 +3,11 @@
 import csv
 import io
 import json
+import os
 import re
+import stat
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -44,19 +46,61 @@ def verified(path, digest):
     return data
 
 
+def _release_entry(path, *, folder=False):
+    info = path.lstat()
+    kind = stat.S_ISDIR if folder else stat.S_ISREG
+    if (not kind(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not folder and info.st_nlink != 1):
+        raise DataError("RELEASE_CONFLICT")
+    return info
+
+
+def _release_parents(directory, *, create=False):
+    # Check each existing parent before creating anything below it.
+    for parent in reversed(directory.absolute().parents):
+        try:
+            _release_entry(parent, folder=True)
+        except FileNotFoundError:
+            if not create:
+                raise
+            parent.mkdir(exist_ok=True)
+            _release_entry(parent, folder=True)
+
+
+def _check_release(directory, names):
+    _release_parents(directory)
+    _release_entry(directory, folder=True)
+    if {p.name for p in directory.iterdir()} != names:
+        raise DataError("RELEASE_CONFLICT")
+    return {name: _release_entry(directory / name).st_size for name in names}
+
+
 def publish(directory, files):
-    """Stage on the same volume. Never replace an existing immutable release."""
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    if not directory.exists():
+    """Publish one flat package or verify an identical concurrent publication."""
+    # The isolated Windows calculator imports dataset but never publishes.
+    from atomic_directory import publish_new
+
+    if not files or any(
+        not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}", name)
+        or name.endswith(".") or PureWindowsPath(name).is_reserved()
+        for name in files
+    ) or len({name.lower() for name in files}) != len(files):
+        raise DataError("RELEASE_NAME")
+
+    _release_parents(directory, create=True)
+    if not os.path.lexists(directory):
         with TemporaryDirectory(dir=directory.parent, prefix=".pending-") as tmp:
             for name, data in files.items():
                 (Path(tmp) / name).write_bytes(data)
             try:
-                Path(tmp).rename(directory)
-            except OSError:
-                if not directory.is_dir():
+                publish_new(tmp, directory, "RELEASE_CONFLICT")
+            except DataError:
+                if not os.path.lexists(directory):
                     raise
-    if any((directory / name).read_bytes() != data for name, data in files.items()):
+    sizes = _check_release(directory, files.keys())
+    if any(sizes[name] != len(data) or (directory / name).read_bytes() != data
+           for name, data in files.items()):
         raise DataError("RELEASE_CONFLICT")
 
 
@@ -139,9 +183,9 @@ def sync(root, refresh=False, *, validation=False):
     )
     previous = latest(root) if (root / "latest").exists() else None
     if previous:
-        old = json.loads(
-            verified(root / "versions" / previous / "manifest.json", previous)
-        )
+        folder = root / "versions" / previous
+        _check_release(folder, {"manifest.json", "quality.json"})
+        old = json.loads(verified(folder / "manifest.json", previous))
         if {k: old.get(k) for k in manifest} == manifest:
             read_dataset(root, previous, validation=validation)
             return previous

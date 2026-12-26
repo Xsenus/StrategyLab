@@ -122,10 +122,11 @@ static class ReviewEvidence
         var dd = Number(row.GetProperty("dd"));
         var hold = Number(row.GetProperty("holdDD"));
         var cycles = row.GetProperty("cycles").GetInt32();
+        var fills = row.GetProperty("fills").GetInt32();
         var wins = row.GetProperty("wins").GetInt32();
         var windows = row.GetProperty("windows");
         Require(dd is >= 0 and <= 100 && hold is >= 0 and <= 100 &&
-            cycles >= 0 && Number(row.GetProperty("turnover")) >= 0 &&
+            fills is >= 0 and < 1095 && cycles == fills / 2 && Number(row.GetProperty("turnover")) >= 0 &&
             windows.GetArrayLength() == plan.GetProperty("folds").GetInt32() &&
             wins == windows.EnumerateArray().Count(w => Number(w) > 0));
         var p = row.GetProperty("p");

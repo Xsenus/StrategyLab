@@ -34,6 +34,20 @@ class DecisionControls(unittest.TestCase):
                 self.assertEqual(classify(dict(self.row, **change))[0], "INVALID")
         self.assertEqual(classify(dict(self.row, edge=None, core=False))[0], "INVALID")
 
+    def test_only_attainable_counts_and_bootstrap_probabilities(self):
+        for count in range(1, 2001):
+            value = count / 2000
+            with self.subTest(count=count):
+                self.assertEqual(classify(dict(self.row, p={"14": value}))[0],
+                                 "REVIEW" if count <= 100 else "REJECTED")
+        for change in (dict(cycles=548), dict(cycles=547, fills=1095),
+                       dict(fills=69), dict(fills=72), dict(fills=70.0), dict(fills=True),
+                       dict(p={"14": .00051}), dict(p={"14": .04, "28": .01201})):
+            with self.subTest(change=change):
+                self.assertEqual(classify(dict(self.row, **change))[0], "INVALID")
+        for fills in (70, 71, 1094):
+            self.assertEqual(classify(dict(self.row, cycles=fills // 2, fills=fills))[0], "REVIEW")
+
     def test_short_history_and_null_control(self):
         self.assertEqual(classify(dict(self.row, windows=[1] * 5))[0], "INSUFFICIENT")
         self.assertEqual(classify(dict(self.row, edge=0, stress=0))[0], "REJECTED")

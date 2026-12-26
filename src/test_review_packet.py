@@ -14,8 +14,8 @@ def fixed_rows(passes):
     for symbol, family, period, core in grid(FIXED):
         row = dict(id=f"{symbol[:3]}-{family}-{period}", symbol=symbol,
                    family=family, period=period, core=core, edge=1 if passes else -1,
-                   turnover=4, cycles=40, wins=5, stress=1, dd=4, holdDD=5,
-                   p={"14": 0.02})
+                   turnover=4, cycles=40, fills=81, wins=5, stress=1, dd=4, holdDD=5,
+                   windows=[1, 1, 1, 1, 1, -1], p={"14": .02, "7": .03, "28": .04})
         row["status"], row["reasons"] = classify(row)
         rows.append(row)
     return rows
@@ -70,6 +70,16 @@ class PacketTests(unittest.TestCase):
         self.summary["rows"] = fixed_rows(True)
         with self.assertRaisesRegex(DataError, "RELEASE_CONFLICT"):
             self.run_packet()
+
+    def test_frozen_packet_needs_complete_evidence_for_every_variant(self):
+        for row in self.summary["rows"][:2]:
+            for change in (dict(cycles=548, fills=1096), dict(fills=79), dict(fills=80.0),
+                           dict(p={"14": .02}), dict(p={"14": .02, "7": .03, "28": .0401}),
+                           dict(windows=[1] * 5)):
+                with self.subTest(change=change, core=row["core"]), patch.dict(row, change):
+                    with self.assertRaisesRegex(DataError, "^REVIEW_METRICS$"):
+                        self.run_packet()
+        self.search.assert_not_called()
 
     def test_wrong_profile_or_discrepancy_blocks_before_replay(self):
         for override in (dict(mode="development"), dict(dataset="b" * 64),

@@ -18,6 +18,30 @@ def inventory(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+class ResearchCopy(DecisionFixture, unittest.TestCase):
+    def test_markers_added_to_research_source_or_copy_prevent_publication(self):
+        packet = self.publish()
+        pins = (packet, "research", journal.record(self.root, packet, "research")["receipt"])
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        copy = parent / "copy"
+        restored = parent / "restored"
+        journal.transfer(self.root, copy, *pins, restore=False)
+        journal.transfer(copy, restored, *pins, restore=True)
+        self.assertEqual(journal.verify(restored, *pins)["status"], "VERIFIED")
+        for source, restore in ((self.root, False), (copy, True)):
+            with self.subTest(restore=restore):
+                (source / "SYNTHETIC-DEMO.txt").touch()
+                before = inventory(source)
+                if restore:
+                    with self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+                        journal.verify_backup(copy, *pins)
+                target = parent / "blocked"
+                with self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+                    journal.transfer(source, target, *pins, restore=restore)
+                self.assertFalse(target.exists())
+                self.assertEqual(inventory(source), before)
+
+
 class DecisionCopy(DecisionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -80,6 +104,29 @@ class DecisionCopy(DecisionFixture, unittest.TestCase):
                 self.assertEqual(tables, [("refusal",)])
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
         self.assertEqual(journal.record(self.restored, self.packet_id, "demo"), self.saved)
+
+    def test_marked_demo_preserves_scope_without_copying_private_notes(self):
+        marker = "SYNTHETIC-DEMO.txt"
+        (self.root / marker).write_bytes(b"operator's private note")
+        before = inventory(self.root)
+        self.cli(self.root, "backup", self.backup)
+        self.cli(self.backup, "restore", self.restored)
+        self.assertEqual(inventory(self.root), before)
+        for target in (self.backup, self.restored):
+            self.assertEqual((target / marker).read_bytes(), b"StrategyLab synthetic data (DEMO)\n")
+        self.assertEqual(journal.history(self.restored), [self.saved])
+
+    def test_marker_change_during_backup_aborts_publication(self):
+        check = journal.verify
+
+        def changed(*args):
+            result = check(*args)
+            (self.root / "SYNTHETIC-DEMO.txt").touch()
+            return result
+
+        with patch.object(journal, "verify", side_effect=changed):
+            self.cli(self.root, "backup", self.backup, "DECISION_SCOPE")
+        self.assertEqual(list(self.parent.iterdir()), [])
 
     def test_each_missing_or_modified_document_prevents_restore(self):
         self.cli(self.root, "backup", self.backup)
