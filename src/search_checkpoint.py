@@ -227,9 +227,12 @@ class Checkpoints:
         return records
 
     def load(self):
+        from search_storage import disk_errors
+
         found = {}
-        if not self.base.is_dir():
-            return found
+        with disk_errors():
+            if not self.base.is_dir():
+                return found
         with publication_lock(self.base / ".publish.lock"):
             for start in range(0, len(self.choices), BLOCK):
                 path = self.path(start)
