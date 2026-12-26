@@ -105,6 +105,129 @@ class SearchStorageTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".pending-*")), [])
         storage.publish_report(self.dest, self.files)
 
+    def test_reclaim_keeps_unneeded_blocks_until_publication(self):
+        first, second = self.root / ".resume-first", self.root / ".resume-second"
+        self.root.mkdir()
+        first.write_bytes(b"short")
+        second.write_bytes(b"somewhat longer")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        real_publish = storage.publish
+
+        def inspect(directory, files):
+            self.assertEqual(first.read_bytes(), b"short")
+            self.assertFalse(second.exists())
+            return real_publish(directory, files)
+
+        with patch.object(storage, "limits", return_value=(storage.MIB + 5, 0)), \
+                patch.object(storage, "publish", side_effect=inspect):
+            storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertFalse(first.exists() or second.exists())
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+
+    def test_reclaim_undo_does_not_replace_a_new_file_or_hide_original_error(self):
+        self.root.mkdir()
+        block = self.root / ".resume-block"
+        block.write_bytes(b"original")
+        blocks = {block: storage.sha(b"original")}
+        failure = OSError(errno.EIO, "write")
+
+        def collision(fd):
+            # A competing file arrives after the absence check, before rename.
+            self.assertFalse(block.exists())
+            block.write_bytes(b"new")
+
+        with patch.object(storage, "publish", side_effect=failure), \
+                patch.object(storage.os, "fsync", side_effect=collision):
+            with self.assertRaises(OSError) as caught:
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(block.read_bytes(), b"new")
+        self.assertEqual(list(self.root.glob(".pending-*")), [])
+
+    def test_reclaim_undo_continues_after_one_failed_write(self):
+        self.root.mkdir()
+        first, second = self.root / ".resume-a", self.root / ".resume-b"
+        first.write_bytes(b"larger")
+        second.write_bytes(b"small")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        with patch.object(storage, "publish", side_effect=OSError(errno.ENOSPC, "full")), \
+                patch.object(storage.os, "fsync", side_effect=[OSError(errno.EIO, "io"), None]):
+            with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertFalse(first.exists())
+        self.assertEqual(second.read_bytes(), b"small")
+        self.assertEqual(list(self.root.glob(".pending-*")), [])
+        self.assertFalse(self.dest.exists())
+
+    def test_reclaim_does_not_recreate_blocks_after_successful_rename(self):
+        self.root.mkdir()
+        block = self.root / ".resume-saved"
+        block.write_bytes(b"saved")
+        blocks = {block: storage.sha(b"saved")}
+        original = Path.read_bytes
+
+        def read_back(path):
+            if path.parent == self.dest:
+                raise OSError(errno.EIO, "read")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", read_back), patch.object(storage, "_restore_blocks") as undo:
+            with self.assertRaises(OSError):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+            undo.assert_not_called()
+        self.assertFalse(block.exists())
+        storage.publish_report(self.dest, self.files)
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+
+    def test_reclaim_undo_rechecks_quota_and_reserve(self):
+        self.root.mkdir()
+        block = self.root / ".resume-block"
+        outsider = self.root / ".pending-other"
+        blocks = {block: storage.sha(b"saved")}
+        for constraint in ("budget", "reserve"):
+            with self.subTest(constraint=constraint), patch.object(storage.shutil, "disk_usage") as disk:
+                disk.return_value.free = 2 * storage.MIB
+                block.write_bytes(b"saved")
+
+                def fail(directory, files):
+                    self.assertFalse(block.exists())
+                    if constraint == "budget":
+                        outsider.write_bytes(b"x" * storage.MIB)
+                    else:
+                        disk.return_value.free = storage.MIB + 4
+                    raise OSError(errno.ENOSPC, "full")
+
+                with patch.object(storage, "publish", side_effect=fail), \
+                        patch.object(storage, "limits", return_value=(storage.MIB, storage.MIB)):
+                    with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                        storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertFalse(block.exists())
+                self.assertFalse(self.dest.exists())
+                if constraint == "budget":
+                    self.assertEqual(outsider.stat().st_size, storage.MIB)
+                    outsider.unlink()
+
+    def test_reclaim_failure_halfway_through_restores_retired_blocks(self):
+        self.root.mkdir()
+        first, second = self.root / ".resume-a", self.root / ".resume-b"
+        first.write_bytes(b"larger")
+        second.write_bytes(b"small")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        unlink = Path.unlink
+
+        def fail(path, *args, **kwargs):
+            if path == second:
+                self.assertFalse(first.exists())
+                raise PermissionError(errno.EACCES, "in use")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail):
+            with self.assertRaises(PermissionError):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertEqual(first.read_bytes(), b"larger")
+        self.assertEqual(second.read_bytes(), b"small")
+        self.assertFalse(self.dest.exists())
+
     def test_two_writers_share_one_budget(self):
         ready = Barrier(2)
 
