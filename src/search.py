@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from dataset import ROOT, latest, read_dataset, sync
+from contracts import unique_object
+from dataset import ROOT, latest, read_dataset, require_id, sync
 from search_checkpoint import Checkpoints, compact, verify_account
 from search_storage import publish_report
 from history import default_root
@@ -52,6 +53,10 @@ def family_set(name):
 
 
 def grid(spec):
+    # Equality alone treats 20.0 and 20 as the same protocol parameter.
+    if (not isinstance(spec, dict) or spec.keys() != FIXED.keys()
+            or not all(type(spec[k]) is int for k in ("min", "max", "step"))):
+        raise DataError("INVALID_GRID")
     if spec == FIXED:
         p = protocol()
         rows = [
@@ -65,12 +70,9 @@ def grid(spec):
             raise DataError("INVALID_GRID")
         return rows
     if (
-        not isinstance(spec, dict)
-        or set(spec) != set(FIXED)
-        or spec["mode"] != "explore"
+        spec["mode"] != "explore"
         or spec["symbol"] not in ("BTC", "ETH", "ALL")
         or not family_set(spec["family"])
-        or not all(type(spec[k]) is int for k in ("min", "max", "step"))
         or not 5 <= spec["min"] <= spec["max"] <= 120
         or not 1 <= spec["step"] <= 115
     ):
@@ -85,6 +87,51 @@ def grid(spec):
     if not 1 <= len(rows) <= 160:
         raise DataError("BUDGET")
     return rows
+
+
+# The full exclusion list (2 pairs × 21 combinations × 116 periods)
+# fits comfortably in this envelope, including JSON separators.
+MAX_JOB_BYTES = 256 * 1024
+
+
+def read_worker_request(stream):
+    """Validate before opening snapshots or creating an isolated runtime."""
+    try:
+        raw = getattr(stream, "buffer", stream).read(MAX_JOB_BYTES + 1)
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        if len(raw) > MAX_JOB_BYTES:
+            raise ValueError()
+        job = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise DataError("INVALID_JOB") from exc
+    if (not isinstance(job, dict) or set(job) not in ({"spec", "dataset"}, {"spec", "dataset", "previous"})
+            or not isinstance(job["spec"], dict)):
+        raise DataError("INVALID_JOB")
+    require_id(job["dataset"])
+    spec, previous = job["spec"], job.get("previous", [])
+    if (not isinstance(previous, list) or not all(isinstance(key, str) for key in previous)
+            or len(set(previous)) != len(previous)):
+        raise DataError("INVALID_PREVIOUS")
+    if spec.get("mode") != "research":
+        if previous:
+            raise DataError("INVALID_PREVIOUS")
+        grid(spec)
+        return job
+
+    from research import NIGHT, candidate_pool
+    day = spec.get("day")
+    if (not isinstance(day, str) or spec != dict(NIGHT, day=day)
+            or not all(type(spec[k]) is int for k in ("min", "max", "step"))):
+        raise DataError("RESEARCH_SPEC")
+    try:
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError()
+    except ValueError as exc:
+        raise DataError("RESEARCH_DATE") from exc
+    if previous and not set(previous) <= {item["id"] for item in candidate_pool()}:
+        raise DataError("INVALID_PREVIOUS")
+    return job
 
 
 def folds():
@@ -463,7 +510,7 @@ def main():
             print(sync(root / "validation", validation=True))
             return 0
         if args.action == "worker":
-            job = json.load(sys.stdin)
+            job = read_worker_request(sys.stdin)
         else:
             job = {"spec": FIXED, "dataset": latest(root / "validation")}
         digest = search(

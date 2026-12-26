@@ -9,6 +9,7 @@ import sys
 from dataset import ROOT, read_dataset, require_id
 from grid_exchange import Receiver
 import model_windows as sandbox
+from search import read_worker_request
 from vision import DataError, SYMBOLS, sha
 
 MODULES = ("contracts", "dataset", "grid_exchange", "history", "indicators", "lab",
@@ -99,7 +100,7 @@ def main():
     try:
         if len(sys.argv) != 4 or sys.argv[1:3] != ["worker", "--root"]:
             raise DataError("AUDIT_GRID_REQUEST")
-        job = json.load(sys.stdin, object_pairs_hook=sandbox._unique)
+        job = read_worker_request(sys.stdin)
         print(run(Path(sys.argv[3]), job))
         return 0
     except DataError as error:
