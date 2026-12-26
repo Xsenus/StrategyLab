@@ -361,7 +361,8 @@ function clearReport() {
   visible = [];
   $("results").hidden = true;
   $("export").disabled = true;
-  $("point").textContent = $("count").textContent = "";
+  resetCursor();
+  $("count").textContent = "";
   const plot = $("plot");
   plot.onpointermove = plot.onkeydown = plot.onpointerleave = plot.onblur = null;
   for (const id of ["rows", "cols", "paging", "focus", "legend", "ranges", "plot", "study"])
@@ -585,6 +586,7 @@ function renderTable() {
   if (!part.length) {
     ++seq;
     detail = selected = null;
+    resetCursor();
     $("focus").innerHTML = "<p>Измените фильтры, чтобы выбрать стратегию.</p>";
     $("legend").innerHTML = $("ranges").innerHTML = $("plot").innerHTML = "";
     $("plot").onpointermove = $("plot").onkeydown = null;
@@ -612,6 +614,7 @@ async function select(r) {
   const token = ++seq;
   selected = r;
   detail = null;
+  resetCursor();
   highlight();
   $("plot").onpointermove = $("plot").onkeydown = null;
   $("focus").innerHTML =
@@ -627,7 +630,6 @@ async function select(r) {
     if (token !== seq) return;
     if (d?.id !== r.id) throw Error("VARIANT_MISMATCH");
     detail = d;
-    drawIndex = undefined;
     draw();
     $("details").disabled = false;
     $("details").onclick = details;
@@ -640,9 +642,16 @@ async function select(r) {
     }
   }
 }
+function resetCursor() {
+  drawIndex = undefined;
+  $("point").textContent = "";
+}
 function draw() {
   const el = $("plot");
   if (!detail || !el.clientWidth) return;
+  // Preserve an active point on resize without re-announcing it or reopening
+  // a tooltip dismissed with Escape.
+  const restoreCursor = drawIndex !== undefined && el.querySelector(".tip")?.hidden === false;
   const W = el.clientWidth,
     H = el.clientHeight,
     left = W < 400 ? 39 : 58,
@@ -668,8 +677,9 @@ function draw() {
       .forEach(
         (b) =>
           (b.onclick = () => {
+            if (year === b.dataset.year) return;
             year = b.dataset.year;
-            drawIndex = undefined;
+            resetCursor();
             draw();
             $("ranges")
               .querySelector("[aria-pressed=true]")
@@ -708,7 +718,7 @@ function draw() {
   }
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="#4068ed" stop-opacity=".20"/><stop offset="1" stop-color="#4068ed" stop-opacity=".015"/></linearGradient><clipPath id="bounds"><rect x="${left}" y="0" width="${right - left + 2}" height="${base + 1}"/></clipPath></defs>${axes}<g clip-path="url(#bounds)"><path d="${path(a)}L${right} ${base}H${left}Z" fill="url(#fill)"/><path d="${path(b)}" fill="none" stroke="#97a7c1" stroke-width="1.5"/><path d="${path(a)}" fill="none" stroke="#365ae0" stroke-linejoin="round" stroke-width="1.9"/></g><circle cx="${right}" cy="${y(a.at(-1))}" r="4" fill="#3357db" stroke="white" stroke-width="1.5"/><g id="guide"></g></svg><div class="tip" hidden></div>`;
   const tip = el.querySelector(".tip");
-  function cursor(i) {
+  function cursor(i, announce = true) {
     drawIndex = Math.max(0, Math.min(end - start, i));
     i = drawIndex;
     $("guide").innerHTML =
@@ -723,8 +733,9 @@ function draw() {
           x(i) + (x(i) > W / 2 ? -tip.offsetWidth - 10 : 10),
         ),
       ) + "px";
-    $("point").textContent = tip.innerText;
+    if (announce) $("point").textContent = tip.innerText;
   }
+  if (restoreCursor) cursor(drawIndex, false);
   el.onpointermove = (e) =>
     cursor(
       Math.round(

@@ -26,6 +26,8 @@ let nextSummary, nextVariant, nextState;
 function element(id) {
   if (!elements.has(id)) elements.set(id, {
     id, dataset: {}, innerHTML: "", clientWidth: 600, clientHeight: 300,
+    style: {}, offsetWidth: 120,
+    get innerText() { return this.innerHTML.replace(/<[^>]+>/g, " "); },
     addEventListener() {}, focus() { context.document.activeElement = this; },
     getAttribute(k) { return this[k]; }, setAttribute(k, value) { this[k] = value; },
     showModal() { this.open = true; }, close() { this.open = false; },
@@ -34,6 +36,12 @@ function element(id) {
       return element(selector);
     },
     querySelectorAll(selector) {
+      if (id === "ranges" && selector === "button")
+        return [...this.innerHTML.matchAll(/data-year="(\d*)"/g)].map(([, year]) => {
+          const button = element("year-" + year);
+          button.dataset.year = year;
+          return button;
+        });
       if (selector !== "[data-open]") return [];
       return [...this.innerHTML.matchAll(/data-open="(\d+)"/g)].map(([, i]) => {
         const button = element("open-" + i);
@@ -83,12 +91,49 @@ function cleared() {
   assert.equal(element("results").hidden, true);
   assert.equal(element("export").hidden, true);
   assert.equal(element("export").disabled, true);
+  assert.equal(element("point").textContent, "");
   assert.equal(run("!run && !report && !detail && !selected && !visible.length"), true);
   for (const name of ["plot", "legend", "focus", "rows", "study"])
     assert.equal(element(name).innerHTML, "");
   const before = downloads.length;
   element("export").onclick();
   assert.equal(downloads.length, before);
+}
+
+async function checkChartCursor() {
+  const plot = element("plot"), point = element("point");
+  const right = () => plot.onkeydown({ key: "ArrowRight", preventDefault() {} });
+  right();
+  assert.match(point.textContent, /02\.01\.2020/);
+
+  // Resizing the same data preserves the point and the next arrow's origin.
+  const before = point.textContent, left = element(".tip").style.left;
+  plot.clientWidth = 320;
+  run("draw()");
+  assert.equal(point.textContent, before);
+  assert.notEqual(element(".tip").style.left, left);
+  right();
+  assert.match(point.textContent, /03\.01\.2020/);
+
+  // A new time range, a different row, and an empty filter each invalidate it.
+  element("year-2020").onclick();
+  assert.equal(point.textContent, "");
+  right();
+  assert.match(point.textContent, /02\.01\.2020/);
+  const pending = run("select(visible[1])");
+  assert.equal(point.textContent, "");
+  await pending;
+  right();
+  assert.match(point.textContent, /02\.01\.2020/);
+  element("scope").value = "baseline";
+  element("status").value = "INSUFFICIENT";
+  element("status").onchange();
+  assert.equal(element("count").textContent, 0);
+  assert.equal(point.textContent, "");
+  element("clear").onclick();
+  await flush();
+  right();
+  assert.match(point.textContent, /02\.01\.2020/);
 }
 
 async function test() {
@@ -101,6 +146,7 @@ async function test() {
   assert.match(element("plot").innerHTML, /<svg/);
   element("export").onclick();
   assert.equal(downloads.at(-1), "StrategyLab-" + old.id.slice(0, 8) + ".csv");
+  await checkChartCursor();
 
   // Old chart request is still in flight as a different report fails to open.
   let release;
