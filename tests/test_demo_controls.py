@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
+import control_review  # noqa: E402
 import demo_controls as controls  # noqa: E402
 import vision  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
@@ -50,6 +51,60 @@ class DemoControls(unittest.TestCase):
         self.addCleanup(path.write_bytes, original)
         path.write_bytes(raw)
         return sha(raw)
+
+    def test_compare_against_pinned_m1_and_export_all_six_accounts(self):
+        output = self.base / "results.html"
+        before = inventory(self.root)
+        args = ["--controls", str(self.root), "--rehearsal", str(self.source),
+                "--sha256", self.digest, "--html", str(output)]
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(control_review.main(args), 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual(inventory(self.root), before)
+        self.assertEqual(inventory(self.source), self.before)
+        self.assertEqual(result["verifiedRows"], 4386)
+        self.assertEqual(result["calendarDays"], 0)
+        self.assertFalse(result["accepted"] or result["disclosureAuthorized"] or result["holdoutRead"])
+        raw = output.read_bytes()
+        self.assertEqual(result.pop("view")["sha256"], sha(raw))
+        self.assertNotIn(str(self.base).encode(), raw)
+        data = json.loads(raw.split(b'id="data">')[1].split(b"</script>")[0])
+        self.assertEqual(data["summary"], result)
+        self.assertEqual(len(data["rows"]), 6)
+        for item in result["accounts"]:
+            self.assertLess(item["maxAbsDeltaUsdt"], 1e-9)
+            rows = data["rows"][item["stream"]]
+            self.assertEqual(len(rows), 731)
+            start = item["checkpoint"]["days"]
+            self.assertEqual([row[1] for row in rows[start-1:start+1]], ["2019-12-31", "2020-01-01"])
+        self.assertEqual(control_review.render(result, data["rows"]), raw)
+        with self.assertRaisesRegex(DataError, "CONTROL_HTML_PATH"):
+            control_review.save_html(self.root / "review.html", raw,
+                                     protected=[self.root, self.source], code="CONTROL_HTML")
+        with redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out:
+            self.assertEqual(control_review.main(args[:-3] + ["0" * 64]), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("DIGEST_MISMATCH", err.getvalue())
+        self.assertEqual(output.read_bytes(), raw)
+
+    def test_control_mismatch_identifies_first_event_and_trace_line(self):
+        account = self.manifest["accounts"][2]
+        report = json.loads((self.root / account["report"]).read_bytes())
+        file = self.source / "data/reports" / self.original["development"]["report"] / "trace.csv"
+        trace = control_review.scenarios(file.read_bytes())[account["symbol"], account["rule"]]
+        n = 365
+        line = trace[n][0]
+        for field, replacement in (("day", "2019-01-01"), ("target", 2), ("action", "MARK"),
+                                   ("cost", "1"), ("cash", "9"), ("quantity", "12"),
+                                   ("drawdown_pct", "999"), ("equity", "NaN")):
+            with self.subTest(field=field):
+                restored = dict(report, rows=report["rows"].copy())
+                restored["rows"][n] = dict(report["rows"][n], **{field: replacement})
+                message = f"CONTROL_DIVERGED BTC/USDT sma20 2020-01-01 {line} {field}"
+                with self.assertRaisesRegex(DataError, message):
+                    control_review.reconcile(account, restored, trace)
+        with self.assertRaisesRegex(DataError, "CONTROL_ROWS"):
+            control_review.reconcile(account, report, trace[:-1])
 
     def test_standalone_readonly_verification_without_original_or_calendar(self):
         self.assertEqual(inventory(self.source), self.before)

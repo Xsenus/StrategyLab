@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Контрольные счета · StrategyLab</title>
+  <style>/* BASE *//* STYLE */</style>
+</head>
+<body>
+<header><div class="shell bar">
+  <div class="brand"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</div>
+  <strong id="origin">DEMO · ускоренное воспроизведение</strong>
+</div></header>
+<main class="shell">
+  <noscript>Для локальной проверки отчёта включите JavaScript в браузере.</noscript>
+  <div class="bar title">
+    <div><p class="eyebrow">Виртуальные счета · 2019–2020</p><h1>Проверка восстановления</h1></div>
+    <div class="badges"><span class="match" id="matched"></span><span>Дней пилота · 0</span></div>
+  </div>
+  <p>Проверка правил завершилась без кандидата. На искусственных данных запущены только контрольные счета. Каждый начал с 10 000 USDT, расходы составили 10 б.п. за сторону.</p>
+  <section aria-label="Счета по инструменту" class="panel">
+    <div class="bar">
+      <div class="buttons" role="group" aria-label="Пара" id="pairs"></div>
+      <p class="unit">Итог за 731 день · USDT</p>
+    </div>
+    <div id="accounts" class="steps" role="group" aria-label="Выберите счёт"></div>
+    <div class="bar">
+      <h2 id="subtitle"></h2>
+      <div class="buttons" role="group" aria-label="Показатель" id="series">
+        <button data-mode="equity" aria-pressed="true">Капитал</button>
+        <button data-mode="drawdown_pct" aria-pressed="false">Просадка</button>
+        <button data-mode="cost" aria-pressed="false">Расходы</button>
+      </div>
+    </div>
+    <div class="charthead legend"><span>До копирования</span><span>После восстановления</span></div>
+    <svg id="chart" role="img" aria-label="Динамика счёта до и после восстановления"></svg>
+    <input id="cursor" type="range" value="365" min="0" max="730" aria-label="День для сверки">
+    <div class="bar axis"><span>01.01.2019</span><span>31.12.2019</span><span>31.12.2020</span></div>
+  </section>
+  <section class="panel" aria-label="Сверка за день">
+    <div class="bar">
+      <h2 id="date"></h2>
+      <div class="calendar">
+        <button id="previous" aria-label="Предыдущий день">←</button>
+        <input type="date" id="day" min="2019-01-01" max="2020-12-31" aria-label="Дата UTC" required>
+        <button id="next" aria-label="Следующий день">→</button>
+      </div>
+    </div>
+    <div class="anchors">
+      <button id="cut">Последний день копии</button>
+      <button id="restart">Первый день после восстановления</button>
+      <button id="end">Итоговый день</button>
+    </div>
+    <div id="numbers" class="steps" aria-live="polite"></div>
+    <div id="details"></div>
+    <details>
+      <summary>Журналы и решение</summary>
+      <div id="evidence"></div>
+    </details>
+    <div class="bar save"><p id="line"></p><button id="download">Сохранить результаты · JSON</button></div>
+  </section>
+  <footer>
+    <p>У каждого счёта своя контрольная точка после 365 дней. Восстановленный журнал проверен до последнего события по непрерывному повтору. Дневные суммы сопоставлены с исходным расчётом M1.</p>
+    <p>Это техническая проверка. Наблюдение в реальном времени не проводилось. Данные закрытого периода не использовались. Подключения к бирже нет.</p>
+  </footer>
+</main>
+<script type="application/json" id="data">CONTROL_DATA</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>

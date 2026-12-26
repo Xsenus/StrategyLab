@@ -1,0 +1,23 @@
+.buttons, .anchors { display: flex; flex-wrap: wrap; gap: 6px }
+.buttons button { border-color: var(--line); font-weight: 600 }
+.buttons button[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: #fff }
+.unit { color: var(--muted) }
+#accounts { margin: 18px 0 24px }
+#accounts button { text-align: left; background: white; padding: 14px; border: 1px solid var(--line) }
+#accounts button[aria-pressed=true] { color: var(--blue); border-color: var(--blue); background: #f3f6ff; box-shadow: inset 0 0 0 1px var(--blue) }
+#accounts button:enabled:hover { border-color: var(--blue) }
+#accounts strong { font-size: 26px; letter-spacing: -.5px }
+#accounts small { display: block; font-size: 13px; color: var(--muted) }
+.anchors { margin: 10px 0 14px }
+.anchors button { color: var(--blue); border-color: transparent; background: #f3f6ff; font-size: 13px; font-weight: 600 }
+#numbers strong { font-size: 20px }
+#numbers small { color: var(--muted); display: block }
+.legend span + span:before { border-top: 3px solid var(--green) }
+#details dl { grid-template-columns: 196px minmax(0,1fr) }
+@media(max-width: 780px) {
+  #accounts button { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; align-items: baseline; padding: 10px }
+  #accounts button strong { margin: 0; text-align: right; font-size: 19px }
+  #accounts small { grid-column: 1 / -1 }
+  .buttons button, .anchors button { padding: 6px 8px; font-size: 13px }
+  #details dl { grid-template-columns: 1fr }
+}
