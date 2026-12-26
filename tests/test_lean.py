@@ -54,6 +54,72 @@ class LeanTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "LEAN_NUMERIC"):
                 differences(expected, dict(expected, cash=invalid), "1")
 
+    def test_cent_tolerance_never_changes_the_fill_or_position(self):
+        buy = dict(day="2019-01-03", signalDay="2019-01-02", signal=1, action="BUY",
+                   cost=0.004, cash=0.0, quantity=0.000004, equity=4.0)
+        flat = dict(buy, signal=0, action="NONE", cost=0, cash=4.0, quantity=0)
+        for row, field, invalid in [
+            (buy, "signal", [True, 1.0, Decimal("1.0")]),
+            (flat, "signal", [False, 0.0, Decimal("0.0")]),
+            (buy, "cost", [0, -0.004]),
+            (flat, "cost", [0.001, -0.001]),
+            (flat, "quantity", [Decimal("1e-10"), Decimal("-1e-10")]),
+            (buy, "cash", [Decimal("-0.000000010000000001")]),
+        ]:
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(differences(row, dict(row, **{field: value}), "1000000"), [field])
+        # A tiny position can be worth less than a cent. Losing it is still an error.
+        small = dict(buy, quantity=0.000000004, equity=0.004, cost=0.000004)
+        self.assertEqual(differences(small, dict(small, quantity=0, equity=0), "1000000"),
+                         ["quantity", "equity"])
+        self.assertEqual(differences(buy, dict(buy, cash=Decimal("-1e-8")), "1000000"), [])
+        self.assertEqual(differences(buy, dict(buy, cost=Decimal("0.014")), "1000000"), [])
+
+    def test_archived_rows_reject_ambiguous_evidence_and_locate_bad_values(self):
+        data = artificial()
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            source = root / "reports" / "lean" / lean.replay(root, "b" * 64)
+            btc = (source / "BTC.json").read_bytes()
+            manifest = json.loads((source / "manifest.json").read_bytes())
+
+            def edited(old, new):
+                # Publish a separate synthetic version, preserving all other decimal literals.
+                self.assertIn(old, btc)
+                raw = btc.replace(old, new, 1)
+                files = {**manifest["files"], "BTC.json": sha(raw)}
+                body = json.dumps(dict(manifest, files=files)).encode()
+                folder = source.parent / sha(body)
+                folder.mkdir()
+                (folder / "manifest.json").write_bytes(body)
+                (folder / "BTC.json").write_bytes(raw)
+                (folder / "ETH.json").write_bytes((source / "ETH.json").read_bytes())
+                return folder.name
+
+            for old, new, error in [
+                (b'"signal":', b'"signal":0,"signal":', "LEAN_DUPLICATE"),
+                (b'"period":20,', b'"period":20.0,', "LEAN_RULES"),
+                (b'"bps":10}', b'"bps":10.0}', "LEAN_RULES"),
+                (b'"smaPrecisionLoss":false,', b'', "LEAN_PRECISION"),
+            ]:
+                with self.subTest(change=new), self.assertRaisesRegex(DataError, error):
+                    compare(root, edited(old, new))
+            for old, new, field in [
+                (b'"signal":0,', b'"signal":false,', "signal"),
+                (b'"cost":0,', b'"cost":0.001,', "cost"),
+            ]:
+                result = compare(root, edited(old, new))
+                self.assertEqual((result["status"], result["differences"]), ("BLOCKED", 1))
+                path = root / "reports" / "comparison" / result["digest"] / "comparison.json"
+                saved = json.loads(path.read_bytes())
+                issue, = [r for case in saved["cases"] for r in case["issues"]]
+                self.assertEqual(issue["fields"], [field])
+                self.assertEqual(issue["python"]["day"], result["first_error"])
+            self.assertEqual(compare(root, source.name)["status"], "MATCH")
+
     def test_replay_preserves_clr_decimal_text(self):
         request = sample()
         raw = lean.invoke(request, raw=True)
@@ -216,6 +282,28 @@ class LeanTests(unittest.TestCase):
                 issue = diagnose(root, result["digest"], 1, "2019-01-01")
                 self.assertTrue(issue["reproduced"])
                 self.assertIn("signal", issue["current_fields"])
+                self.assertTrue(issue["same_build"] and issue["same_python"])
+                self.assertEqual(issue["changed_modules"], [])
+
+                # The same LEAN files can accompany a different Python build.
+                reports = root / "reports" / "comparison"
+                raw = (reports / result["digest"] / "comparison.json").read_bytes()
+                earlier = json.loads(raw)
+                earlier["python"] = "older"
+                earlier["code"]["portfolio"] = "0" * 64
+                original = earlier["cases"][0]["issues"][0]["python"]
+                original["signal"] = bool(original["signal"])
+                body = json.dumps(earlier).encode()
+                folder = reports / sha(body)
+                folder.mkdir()
+                (folder / "comparison.json").write_bytes(body)
+                checked = diagnose(root, folder.name, 1, "2019-01-01")
+                self.assertTrue(checked["same_build"])
+                self.assertFalse(checked["same_python"])
+                self.assertEqual(checked["changed_modules"], ["portfolio"])
+                self.assertFalse(checked["reproduced"])
+                self.assertEqual(checked["status"], "BLOCKED")
+                self.assertEqual((folder / "comparison.json").read_bytes(), body)
             replayed = diagnose(root, result["digest"], 1, "2019-01-01")
             self.assertEqual(replayed["status"], "BLOCKED")
             self.assertFalse(replayed["reproduced"])

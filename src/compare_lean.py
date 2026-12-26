@@ -14,6 +14,14 @@ from search import decisions
 from vision import SCORE, START, STOP, SYMBOLS, DataError, encode, sha
 
 TOLERANCE = Decimal("0.01")  # USDT, including the marked value of a quantity discrepancy
+CASH_FLOOR = Decimal("-0.00000001")  # Same residual allowed by the LEAN adapter.
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise DataError("LEAN_DUPLICATE")
+    return result
 
 
 def amount(value):
@@ -27,7 +35,7 @@ def amount(value):
 
 def differences(expected, actual, price):
     changed = [key for key in ("day", "signalDay", "signal", "action")
-               if actual[key] != expected[key]]
+               if type(actual[key]) is not type(expected[key]) or actual[key] != expected[key]]
     precision_loss = actual.get("smaPrecisionLoss", False)
     if type(precision_loss) is not bool:
         raise DataError("LEAN_NUMERIC")
@@ -39,10 +47,17 @@ def differences(expected, actual, price):
         if close <= 0:
             raise DataError("LEAN_NUMERIC")
         for key in ("cost", "cash", "quantity", "equity"):
-            delta = abs(amount(expected[key]) - amount(actual[key]))
+            reference, observed = amount(expected[key]), amount(actual[key])
+            # Rounding cannot create or erase a fee or a position. A small
+            # negative cash residual is possible after a full allocation.
+            if key == "cash":
+                invalid = observed < CASH_FLOOR or (reference > 0 and observed <= 0)
+            else:
+                invalid = observed < 0 or (reference == 0) != (observed == 0)
+            delta = abs(reference - observed)
             if key == "quantity":
                 delta *= close
-            if delta > TOLERANCE:
+            if invalid or delta > TOLERANCE:
                 changed.append(key)
     return changed
 
@@ -50,7 +65,9 @@ def differences(expected, actual, price):
 def reconcile(symbol, bars, validation, scenarios):
     first = ((STOP if validation else SCORE) - START).days
     rules = rules_for(symbol, validation)
-    if [case["rule"] for case in scenarios] != rules:
+    supplied = [case["rule"] for case in scenarios]
+    if (supplied != rules or any(type(r["period"]) is not int or type(r["bps"]) is not int
+                                 for r in supplied)):
         raise DataError("LEAN_RULES")
     closes = [b["close"] for b in bars]
     prices = [float(p) for p in closes]
@@ -68,6 +85,8 @@ def reconcile(symbol, bars, validation, scenarios):
             expected = dict(day=bars[i]["day_utc"], signalDay=bars[i - 1]["day_utc"],
                             **{k: row[k] for k in ("signal", "action", "cost", "cash",
                                                   "quantity", "equity")})
+            if "smaPrecisionLoss" not in observed:
+                raise DataError("LEAN_PRECISION")
             changed = differences(expected, observed, bars[i]["close"])
             if changed:
                 detail = {k: str(v) if isinstance(v, Decimal) else v for k, v in observed.items()}
@@ -79,7 +98,7 @@ def reconcile(symbol, bars, validation, scenarios):
 
 def compare(root, replay):
     folder = root / "reports" / "lean" / require_id(replay)
-    manifest = json.loads(verified(folder / "manifest.json", replay))
+    manifest = json.loads(verified(folder / "manifest.json", replay), object_pairs_hook=unique_fields)
     mode, version = manifest["mode"], require_id(manifest["dataset"])
     if mode not in ("development", "validation") or manifest["engine"] != "LEAN portfolio":
         raise DataError("LEAN_PROFILE")
@@ -89,7 +108,8 @@ def compare(root, replay):
     cases = []
     for symbol in SYMBOLS:
         name = symbol[:3] + ".json"
-        doc = json.loads(verified(folder / name, manifest["files"][name]), parse_float=Decimal)
+        doc = json.loads(verified(folder / name, manifest["files"][name]), parse_float=Decimal,
+                         object_pairs_hook=unique_fields)
         if (doc["engine"], doc["dataset"], doc["symbol"], doc["mode"]) != (
                 "QuantConnect", version, symbol, mode):
             raise DataError("LEAN_IDENTITY")
@@ -111,7 +131,7 @@ def compare(root, replay):
 def diagnose(root, digest, case, day):
     """Recreate a mismatch on the original release, never substitute latest."""
     path = root / "reports" / "comparison" / require_id(digest) / "comparison.json"
-    saved = json.loads(verified(path, digest))
+    saved = json.loads(verified(path, digest), object_pairs_hook=unique_fields)
     if saved["status"] != "BLOCKED" or not 1 <= case <= len(saved["cases"]):
         raise DataError("LEAN_CASE")
     scenario = saved["cases"][case - 1]
@@ -123,14 +143,21 @@ def diagnose(root, digest, case, day):
     fresh = replay(root, saved["dataset"], validation=saved["mode"] == "validation")
     current = compare(root, fresh)
     other = root / "reports" / "comparison" / current["digest"] / "comparison.json"
-    now = json.loads(verified(other, current["digest"]))
+    now = json.loads(verified(other, current["digest"]), object_pairs_hook=unique_fields)
     match = next((c for c in now["cases"] if c["symbol"] == scenario["symbol"]
-                  and c["rule"] == scenario["rule"]), None)
+                  and encode(c["rule"]) == encode(scenario["rule"])), None)
     if match is None:
         raise DataError("LEAN_CASE_CHANGED")
     issue = next((r for r in match["issues"] if r["python"]["day"] == day), None)
+    # The LEAN manifest alone says nothing about the Python calculation.
+    before, after = saved["code"], now["code"]
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise DataError("LEAN_COMPARISON_INVALID")
+    changed = sorted(k for k in before.keys() | after.keys()
+                     if k not in before or k not in after or before[k] != after[k])
     return dict(status="BLOCKED", original=digest, current=current["digest"],
-                reproduced=issue == original, same_build=fresh == saved["replay"],
+                reproduced=encode(issue) == encode(original), same_build=fresh == saved["replay"],
+                same_python=saved["python"] == now["python"], changed_modules=changed,
                 symbol=scenario["symbol"], rule=scenario["rule"], day=day,
                 original_fields=original["fields"], current_fields=issue["fields"] if issue else [])
 
