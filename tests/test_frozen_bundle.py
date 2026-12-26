@@ -11,7 +11,7 @@ from unittest.mock import patch
 import uuid
 
 import test_study_api as api
-from test_history import dataset, response, vision
+from test_history import dataset, fake_zip, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import registry_bundle as bundle  # noqa: E402
@@ -20,6 +20,23 @@ from lean_replay import replay  # noqa: E402
 from review_packet import prepare  # noqa: E402
 from search import FIXED, PLAN_SHA, search  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
+
+
+def periodic(path):
+    # An artificial 18-day cycle for a non-empty review packet.
+    prices = (200, 202, 204, 206, 207, 207, 206, 204, 202,
+              200, 198, 196, 194, 193, 193, 194, 196, 198)
+
+    def bars(rows):
+        for row in rows:
+            fields = row.split(",")
+            price = prices[(int(fields[0]) // 86_400_000) % len(prices)]
+            fields[1:5] = map(str, (price, price + 1, price - 1, price))
+            yield ",".join(fields)
+
+    name = path.removesuffix(".CHECKSUM").rsplit("/", 1)[1]
+    raw = fake_zip(name, transform=bars)
+    return f"{sha(raw)}  {name}\n".encode() if path.endswith(".CHECKSUM") else raw
 
 
 class FrozenBundle(unittest.TestCase):
@@ -122,6 +139,40 @@ class FrozenBundle(unittest.TestCase):
                 with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH|BUNDLE_STUDY"):
                     bundle.verify(dest, digest, freeze_digest=self.pin)
                 path.write_bytes(raw)
+
+    def test_two_completed_runs_sharing_a_result_restore_the_registered_one(self):
+        other = dict(self.job, id=str(uuid.uuid4()))
+        self.data = encode(dict(schema=1, jobs=[other, self.job], results=[self.result]))
+        self.archive.write_bytes(self.data)
+        receipt = self.create(self.pin)
+        self.assertEqual(receipt["freeze"]["runId"], self.job["id"])
+        actual = api.run_probe(self.dll, self.base, "read-bundle", self.entry["studyId"], self.job["id"])
+        self.assertEqual(json.loads(actual), self.answer)
+
+    def test_pending_candidate_round_trip_never_authorizes_disclosure(self):
+        root = self.base / "wave" / "synthetic"
+        with patch.object(vision.Client, "get", side_effect=periodic):
+            version = dataset.sync(root / "validation", validation=True)
+        (root / bundle.DEMO).write_bytes(b"synthetic")
+        digest = search(root, FIXED, version)
+        comparison = compare(root, replay(root, version, validation=True))
+        prepared = prepare(root, digest, comparison["digest"])
+        self.assertEqual(prepared["status"], "PENDING_REVIEW")
+        answer = json.loads(api.run_probe(self.dll, root.parent, "accept"))
+        entry, pin = answer["freeze"], answer["sha256"]
+        self.assertIsNotNone(entry["candidate"])
+        self.assertIs(entry["disclosureAuthorized"], False)
+        key = json.loads((root / "search" / digest / "summary.json").read_bytes())["fingerprint"]
+        job = dict(self.job, id=entry["runId"], dataset=version, fingerprint=key)
+        result = dict(self.result, digest=digest, fingerprint=key)
+        data = encode(dict(schema=1, jobs=[job], results=[result]))
+        self.archive.write_bytes(data)
+        receipt = bundle.create(root, self.archive, sha(data), self.target, freeze_digest=pin)
+        shutil.rmtree(root)
+        stored = bundle.verify(self.target, receipt["manifestSha256"], freeze_digest=pin)
+        self.assertEqual(stored["freeze"]["candidate"], entry["candidate"])
+        actual = api.run_probe(self.dll, self.base, "read-bundle", entry["studyId"], job["id"])
+        self.assertEqual(json.loads(actual), answer)
 
     def test_no_substitute_run_even_when_the_same_result_is_available(self):
         self.refused("DIGEST_MISMATCH", "0" * 64)
