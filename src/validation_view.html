@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Разбор проверки · StrategyLab</title>
+  <style>/* STYLE */</style>
+</head>
+<body>
+<header><div class="shell row">
+  <div class="brand"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</div>
+  <strong id="scope"></strong>
+</div></header>
+<noscript>Для разбора проверенной серии включите JavaScript в браузере. Доступ к сети не требуется.</noscript>
+<main class="shell" hidden>
+  <p class="eyebrow">Разбор проверки · 2021–2023</p>
+  <div class="row"><h1 id="title"></h1><strong id="verdict"></strong></div>
+  <p id="intro"></p>
+  <fieldset>
+    <legend>Средняя разница с удержанием, б.п. в день</legend>
+    <div id="cases"></div>
+  </fieldset>
+  <section class="panel" aria-labelledby="plotTitle">
+    <div class="row">
+      <h2 id="plotTitle"></h2>
+      <div class="toggle" role="group" aria-label="Показатель графика">
+        <button id="equity">Капитал</button><button id="drawdown">Просадка</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="legend"><b id="ruleLine"></b><b id="holdLine"></b></div>
+      <span id="plotDate"></span>
+    </div>
+    <canvas role="img" id="chart"></canvas>
+    <input type="range" id="slider" min="0" value="0" aria-label="День проверки">
+    <div class="tools">
+      <label>Дата UTC<input id="day" type="date"></label>
+      <label>События правила<select id="events"></select></label>
+      <button id="peak"></button>
+      <button id="download">Журнал CSV ↓</button>
+    </div>
+    <div id="selected" class="row" aria-live="polite"><h3 id="caption"></h3><span id="price"></span></div>
+    <div class="grid">
+      <div id="accounts"></div>
+      <div class="formula">
+        <h3>Вклад дня в результат</h3>
+        <strong id="contribution"></strong>
+        <p id="formula"></p>
+        <p>Дневная доходность равна отношению капитала к предыдущему остатку минус единица. Из доходности правила вычитается доходность удержания. Умножение на 10 000 даёт разницу в базисных пунктах.</p>
+        <h3>Откуда взялся сигнал</h3>
+        <p id="condition"></p>
+        <p id="comparison"></p>
+      </div>
+    </div>
+    <details id="sources">
+      <summary>Исходные строки за выбранный день</summary>
+      <p>Пути указаны от папки validation. В source.csv на первой строке заголовок, внутри месячного ZIP заголовка нет. Время доступности задано моделью по закрытию свечи. Время загрузки относится к локальной копии.</p>
+      <div id="references"></div>
+    </details>
+    <details id="repeat">
+      <summary>Воспроизвести расчёт за выбранный день</summary>
+      <p>Запустите в PowerShell из корня проекта в том же окружении. Сначала сверьте хеши и коммит с отдельной описью. Понадобятся папки search и validation с архивами обеих пар и локальная история Git.</p>
+      <pre id="command" tabindex="0"></pre>
+    </details>
+  </section>
+  <section class="panel" aria-labelledby="baseTitle">
+    <h2 id="baseTitle">Проверка базового сценария</h2>
+    <p id="decision"></p>
+    <div class="grid"><div id="windows"></div><div id="adjusted"></div></div>
+    <p>Поправка учитывает все 36 вариантов. К числу максимумов не ниже базового результата и к числу повторов добавляется по единице. Их отношение даёт p. Для отбора используется блок 14 дней с порогом 0,05.</p>
+  </section>
+  <details id="proof">
+    <summary>Проверенные файлы, версии и авторы изменений</summary>
+    <div id="pins"></div>
+  </details>
+  <footer>Результат относится к проверке за 2021–2023 годы. Финальный период закрыт. Сверка не даёт разрешения на торговлю.</footer>
+</main>
+<p id="error" role="alert" hidden>Не удалось открыть отчёт. Соберите его заново по проверенной описи.</p>
+<script type="application/json" id="data">VALIDATION_DATA</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>
