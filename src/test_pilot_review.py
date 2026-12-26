@@ -52,6 +52,48 @@ class PilotTests(CalendarFixture, unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "")
         return json.loads(stdout.getvalue())
 
+    def test_calendar_and_controls_share_one_cutoff_across_deadlines(self):
+        self.start()
+        opening = FIRST.replace(hour=0, minute=20)
+        for now, later, morning_status, control_status in (
+            (opening - TICK, opening, "PENDING", "UPCOMING"),
+            (opening, opening - TICK, "PENDING", "PENDING"),
+            (FIRST, FIRST + TICK, "PENDING", "PENDING"),
+            (FIRST + TICK, FIRST, "MISSING_EVIDENCE", "MISSING_RUN"),
+        ):
+            with self.subTest(now=now):
+                args = self.pin(now)
+                with patch.object(obs, "clock", return_value=now), \
+                        patch.object(morning, "utc_clock", return_value=later):
+                    result = self.cli(args, 1)
+                row = result["calendar"][0]
+                self.assertEqual((row["morningStatus"], row["controlStatus"]), (morning_status, control_status))
+                self.assertEqual(result["checkedUtc"], now.isoformat())
+
+    def test_month_cannot_close_during_review(self):
+        self.start()
+        for i in range(29):
+            self.record(i)
+            self.add(i)
+        args = self.pin(FINAL)
+        with patch.object(morning, "utc_clock", return_value=FINAL + TICK):
+            result = self.cli(args, 1)
+        self.assertEqual(result["morning"]["status"], "IN_PROGRESS")
+        self.assertEqual(result["controls"]["status"], "IN_PROGRESS")
+        self.assertEqual(result["checkedUtc"], FINAL.isoformat())
+        self.assertEqual(result["timelyTogether"], 29)
+        finished = self.cli(self.pin(FINAL + TICK), 0)
+        self.assertEqual(finished["status"], "DEMO_ONLY")
+        self.assertFalse(finished["accepted"])
+
+    def test_later_receipt_cannot_enter_earlier_control_snapshot(self):
+        self.start()
+        self.add(0, TICK)
+        args = self.pin(FIRST)
+        with patch.object(morning, "utc_clock", return_value=FIRST + TICK):
+            self.assertEqual(self.cli(args, 2), "CALENDAR_CLOCK")
+        self.assertEqual(self.cli(self.pin(FIRST + TICK), 1)["calendar"][0]["morningStatus"], "LATE")
+
     def test_split_gaps_repeats_recovery_and_fixed_first_month(self):
         self.start()
         for i in range(30):
