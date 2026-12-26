@@ -68,58 +68,89 @@ def saved_utc(value):
 
 
 def publication_time(value):
-    # Accept finer precision only when discarding zeroes leaves the instant unchanged.
-    ensure(isinstance(value, str) and not re.search(r"[.,][0-9]{6}[0-9]*[1-9]", value), "OBS_AVAILABILITY")
+    # fromisoformat can normalize +00:60 or drop a subsecond offset at UTC.
+    # Check the spelling before conversion, just as for L27 receipts.
+    ensure(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-?[0-9]{2}-?[0-9]{2}[Tt ][0-9]{2}:?[0-9]{2}"
+        r"(?::?[0-9]{2}(?:[.,][0-9]{1,6}0*)?)?"
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)", value
+    ), "OBS_AVAILABILITY")
     try:
-        return datetime.fromisoformat(value)
+        when = datetime.fromisoformat(value)
     except ValueError as exc:
         raise DataError("OBS_AVAILABILITY") from exc
+    ensure(when.tzinfo is not None, "OBS_AVAILABILITY")
+    return when
 
 
-def inputs(root, source, first, now):
+def local_profile(folder, symbol, entry, now):
+    ensure(isinstance(entry, dict) and "snapshot" in entry and "available_utc" in entry, "OBS_PROFILE")
+    day = now.date()
+    available = publication_time(entry["available_utc"]).astimezone(UTC)
+    ensure(available <= now and available.date() == day, "OBS_AVAILABILITY")
+    snapshot = folder / require_id(entry["snapshot"])
+    meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
+    ensure(set(meta) == {"schema", "venue", "symbol", "timeframe", "as_of_utc", "first", "last",
+                         "rows", "duplicates", "zero_volume_days", "source_sha256", "bars_sha256", "id"}
+           and meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
+           and meta["symbol"] == symbol + "/USDT" and meta["timeframe"] == "1d"
+           and meta["as_of_utc"] == str(day) and meta["first"] == str(day - WINDOW * DAY)
+           and meta["last"] == str(day - DAY)
+           and type(meta["rows"]) is int and meta["rows"] == WINDOW
+           and type(meta["duplicates"]) is int and meta["duplicates"] == 0
+           and type(meta["zero_volume_days"]) is int and 0 <= meta["zero_volume_days"] <= WINDOW,
+           "OBS_PROFILE")
+    source = require_id(meta["source_sha256"])
+    require_id(meta["bars_sha256"])
+    expected = sha(f"StrategyLab/daily-v1/{day}/{source}".encode())
+    ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
+    return snapshot, meta, available
+
+
+def validate_tradability(history, symbol, rows):
+    # The journal retains the execution flag only for each observed candle.
+    # Gaps and retries make the previous record's index unreliable.
+    flags = {row["day_utc"]: row["tradable"] == "true" for row in rows}
+    for event in reversed(history):
+        if event["candle"] < rows[0]["day_utc"]:
+            break
+        if event["status"] == "READY":
+            ensure(flags.get(event["candle"]) is event["batch"][symbol]["tradable"], "OBS_REVISION")
+
+
+def inputs(root, source, first, now, *, history=()):
     """The report date follows the candle's opening date. Only closed data is admissible."""
     day = now.date()
-    start = day - WINDOW * DAY
-    ensure(start >= FIRST_ALLOWED, "OBS_PERIOD")
+    ensure(day - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
     batch = {}
-    if source == "local":
-        path = root / "inbox" / (str(day - DAY) + ".json")
-        ensure(path.is_file(), "OBS_MISSING")
-        files = parse_object(path.read_bytes(), "OBS_PROFILE")
-        ensure(set(files) == set(PAIRS), "OBS_PROFILE")
-    for symbol in PAIRS:
-        if source == "synthetic":
-            label, seed = ("SIM-A", 7) if symbol == "BTC" else ("SIM-B", 73)
-            n = WINDOW + (day - first).days
+    if source == "synthetic":
+        n = WINDOW + (day - first).days
+        for label, seed in (("SIM-A", 7), ("SIM-B", 73)):
             values = series(seed, n)[-WINDOW:]
             batch[label] = dict(closes=list(map(str, values)), tradable=True, snapshot=None)
-            continue
-        entry = files[symbol]
-        available = publication_time(entry["available_utc"])
-        ensure(available.tzinfo is not None and available <= now
-               and available.astimezone(UTC).date() == day, "OBS_AVAILABILITY")
-        folder = root / "snapshots"
-        snapshot = folder / require_id(entry["snapshot"])
-        meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
-        label = symbol + "/USDT"
-        ensure(meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
-               and meta["symbol"] == label and meta["as_of_utc"] == str(day)
-               and meta["first"] == str(start) and meta["last"] == str(day - DAY)
-               and type(meta["rows"]) is int and meta["rows"] == WINDOW
-               and type(meta["duplicates"]) is int and meta["duplicates"] == 0, "OBS_PROFILE")
-        expected = sha(f"StrategyLab/daily-v1/{day}/{meta['source_sha256']}".encode())
-        ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
+        return batch
+
+    ensure(source == "local", "OBS_SOURCE")
+    path = root / "inbox" / (str(day - DAY) + ".json")
+    ensure(path.is_file(), "OBS_MISSING")
+    files = parse_object(path.read_bytes(), "OBS_PROFILE")
+    ensure(set(files) == set(PAIRS), "OBS_PROFILE")
+    folder = root / "snapshots"
+    # Both profiles must pass before reading either CSV or starting the importer.
+    profiles = [local_profile(folder, symbol, files[symbol], now) for symbol in PAIRS]
+    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
+           "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
+    for snapshot, meta, available in profiles:
         verified(snapshot / "source.csv", meta["source_sha256"])
-        env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
-               "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
         run = subprocess.run(["dotnet", str(DLL), "import", str(snapshot / "source.csv"),
                               str(day), str(folder)], env=env, timeout=60, capture_output=True)
         ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
         data = verified(snapshot / "bars.csv", meta["bars_sha256"])
         rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
-        batch[label] = dict(closes=[r["close"] for r in rows],
-                            tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
-                            available_utc=available.astimezone(UTC).isoformat())
+        validate_tradability(history, meta["symbol"], rows)
+        batch[meta["symbol"]] = dict(closes=[r["close"] for r in rows],
+                                     tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
+                                     available_utc=available.isoformat())
     return batch
 
 
@@ -135,8 +166,18 @@ def signal(rule, closes):
     return target
 
 
-def check_fill(previous, bar, target, row):
-    """Independent cash-flow identity using the snapshot close and rational arithmetic."""
+def check_fill(previous, bar, target, next_target, row):
+    """Check the engine's recorded decision and balances against its original inputs."""
+    ensure(isinstance(row, dict) and set(row) == {
+        "day", "signal_day", "target", "next_target", "close", "tradable", "action",
+        "cost", "cash", "quantity", "equity", "peak", "drawdown_pct",
+    }, "OBS_REPLAY")
+    signal_day = str(date.fromisoformat(bar["day_utc"]) - DAY) if target is not None else None
+    ensure(row["signal_day"] == signal_day
+           and type(row["target"]) is type(target) and row["target"] == target
+           and type(row["next_target"]) is int and row["next_target"] == next_target, "OBS_SIGNAL")
+    ensure(row["day"] == bar["day_utc"] and row["tradable"] is (bar["tradable"] == "true")
+           and isinstance(row["close"], str) and Decimal(row["close"]).is_finite(), "OBS_EXECUTION")
     price = Fraction(bar["close"])
     cash = Fraction(previous["cash"]) if previous else Fraction(str(INITIAL))
     units = Fraction(previous["quantity"]) if previous else Fraction()
@@ -152,9 +193,13 @@ def check_fill(previous, bar, target, row):
             action, cost = "SELL", units * price / 1000
             cash, units = units * price - cost, Fraction()
     ensure(action == row["action"] and Fraction(row["close"]) == price, "OBS_EXECUTION")
+    equity = value - cost
+    peak = max(Fraction(previous["peak"]) if previous else Fraction(str(INITIAL)), equity)
+    drawdown = 100 * (1 - equity / peak)
     for field, expected in (("cost", cost), ("cash", cash), ("quantity", units),
-                            ("equity", value - cost)):
-        ensure(abs(Fraction(row[field]) - expected) <= max(Fraction(1), abs(expected)) / 10**25,
+                            ("equity", equity), ("peak", peak), ("drawdown_pct", drawdown)):
+        ensure(isinstance(row[field], str) and Decimal(row[field]).is_finite()
+               and abs(Fraction(row[field]) - expected) <= max(Fraction(1), abs(expected)) / 10**25,
                "OBS_BALANCE")
 
 
@@ -196,8 +241,11 @@ def positions(previous, day, batch):
             adjacent = old and old["day"] == str(day - 2 * DAY)
             # Never trade a stale signal or invent a closing price for an absent day.
             target = old["next_target"] if adjacent else None
-            row = account(old, bar, target, signal(rule, item["closes"]))
-            check_fill(old, bar, target, row)
+            next_target = signal(rule, item["closes"])
+            # Both inputs contain only scalar values. Keep the originals for
+            # verification even if a faulty engine changes a supplied field.
+            row = account(old.copy() if old else None, bar.copy(), target, next_target)
+            check_fill(old, bar, target, next_target, row)
             result[key] = row
     return result
 
@@ -313,7 +361,7 @@ def observe(root):
         if today and (today[-1]["status"] == "READY" or len(today) >= 3):
             return today[-1]
         try:
-            batch = inputs(root, spec["source"], first, now)
+            batch = inputs(root, spec["source"], first, now, history=events)
             keys = validate_batch(spec["source"], now, batch)
             validate_overlap(events, day, batch)
             rows = positions(balances, day, batch)
@@ -344,13 +392,51 @@ def add_cost(a, b):
         return a + b
 
 
-def report(root, detail=None, anchor=None, *, first_30=False):
+def execution_summary(calendar, by_date):
+    """Match only actual simulated fills to closes in the same verified event."""
+    orders, errors = [], []
+    compared = blocked = 0
+    maximum = None
+    for day in calendar:
+        for event in by_date.get(day["day"], []):
+            if event["status"] != "READY":
+                errors.append(dict(day=day["day"], attempt=event["attempt"], status=event["status"]))
+                continue
+            for key, row in sorted(event["rows"].items()):
+                action = row["action"]
+                if action == "NONE":
+                    continue
+                symbol = key.split(":")[0]
+                expected = event["batch"][symbol]["closes"][-1]
+                simulated = difference = None
+                if action == "BLOCKED":
+                    blocked += 1
+                else:
+                    ensure(action in ("BUY", "SELL"), "OBS_EXECUTION")
+                    simulated = row["close"]
+                    delta = Decimal(simulated) - Decimal(expected)
+                    maximum = max(maximum or Decimal(0), abs(delta))
+                    difference = str(delta) if delta else "0"
+                    compared += 1
+                orders.append(dict(day=day["day"], candle=event["candle"], control=key,
+                                   signal_day=row["signal_day"], action=action, expected_close=expected,
+                                   simulated_close=simulated, difference=difference))
+    return dict(compared=compared, blocked=blocked, orders=orders, errors=errors,
+                max_abs_difference=None if maximum is None else str(maximum))
+
+
+def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False, include_checked=False):
+    first_30 = first_30 or execution_audit
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
         # Verify the full chain, even for a report limited to the first month.
         spec, events, balances, head = restore(db, now, anchor)
     proof = {} if anchor is None else dict(verified_anchor=anchor)
+    if include_checked:
+        # The pilot uses this instant for the other calendar as well. Keep
+        # the time of this read outside the reproducible first-month hash.
+        proof["checked_utc"] = now.isoformat()
     first = date.fromisoformat(spec["first_report"])
     days, totals, by_date = [], {}, {}
     for event in events:
@@ -429,7 +515,13 @@ def report(root, detail=None, anchor=None, *, first_30=False):
         recovered_first_30=[day["day"] for day in pilot if day["errors"] and day["status"] == "READY"],
     )
     # The full journal head can advance independently of this report.
-    return dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    result = dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    if execution_audit:
+        # Keep the existing report and its hash intact. Both views use one
+        # SQLite read snapshot, including during a concurrent append.
+        return dict(schema="observation-executions-v1", report=result,
+                    execution=execution_summary(pilot, by_date))
+    return result
 
 
 def main():
@@ -443,6 +535,8 @@ def main():
     scope = review.add_mutually_exclusive_group()
     scope.add_argument("--day", type=date.fromisoformat)
     scope.add_argument("--first-30", action="store_true", help="Limit metrics to the original 30 report dates")
+    scope.add_argument("--execution-audit", action="store_true",
+                       help="Compare simulated fills on the first 30 dates")
     review.add_argument("--anchor", help="Require a separately retained previous head in the verified chain")
     args = parser.parse_args()
     try:
@@ -451,7 +545,8 @@ def main():
         elif args.action == "observe":
             result = observe(args.root)
         else:
-            result = report(args.root, args.day, args.anchor, first_30=args.first_30)
+            result = report(args.root, args.day, args.anchor, first_30=args.first_30,
+                            execution_audit=args.execution_audit)
         print(json.dumps(result, allow_nan=False))
         if args.action == "observe" and result["status"] != "READY":
             return 4
