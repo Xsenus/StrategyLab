@@ -1,8 +1,7 @@
 """Read-only review of the first thirty daily L27 morning reports."""
 
 import argparse
-from datetime import UTC, date, datetime, time
-from itertools import pairwise
+from datetime import UTC, date, datetime, time, timedelta
 import json
 from pathlib import Path
 import sys
@@ -14,8 +13,33 @@ from vision import DAY, DataError
 
 DAYS = 30
 MINIMUM = 29
+# Registry.Claim uses a strict 30 s cutoff. PostgreSQL advances in microseconds.
+MIN_REISSUE = timedelta(seconds=30, microseconds=1)
 FIELDS = {"day", "state", "stateSha256", "observation"}
 TERMINAL = {"COMPLETE", "CONTROL_ONLY", "cancelled", "failed"}
+
+
+def check_attempt(job, previous, code):
+    """Bound retries using registry updates, independent of receipt read order."""
+    attempts = job["attempts"]
+    if job["state"] == "queued":
+        # Claim recovers and reissues the single active job in one transaction.
+        require(attempts == 0 and job["updated"] == job["created"], code)
+    elif job["state"] != "cancelled":
+        require(attempts > 0, code)
+    # The first lease may begin at creation. A later heartbeat in that
+    # attempt (or a subsequent one) moves the earliest possible reissue.
+    since, attempt = job["created"], 1
+    if previous is not None:
+        require(previous["updated"] <= job["updated"] and previous["attempts"] <= attempts, code)
+        if previous["attempts"]:
+            since, attempt = previous["updated"], previous["attempts"]
+    expiries = max(0, attempts - attempt)
+    if job["error"] == "INTERRUPTED":
+        # The third expiry ends the job without incrementing attempts.
+        require(job["state"] == "failed" and attempts == 3, code)
+        expiries += 1
+    require(job["updated"] - since >= expiries * MIN_REISSUE, code)
 
 
 def state_file(folder, name):
@@ -47,6 +71,34 @@ def read_entry(root, folder, item, day, demo, now):
     return stamp, data, note["job"]
 
 
+def replay_days(root, calendar, pins):
+    # daily() already checked every observation and established one terminal
+    # job per date. Re-read its pinned artifact once, including late reports
+    # and completed control-only runs, regardless of the timing verdict.
+    jobs = {str(day): job for day, entries in calendar.items() for _, _, job in entries
+            if job is not None and job["state"] == "completed"}
+    require(isinstance(pins, dict) and pins.keys() == jobs.keys(), "CALENDAR_SNAPSHOTS")
+    releases = {}
+    for day, job in jobs.items():
+        require(pins[day] == job["dataset"], f"MORNING_SNAPSHOT_ID@{day}")
+        releases.setdefault(job["dataset"], []).append(day)
+    # Check all pins before reading any prices. Keep only one development
+    # release in memory and never follow the latest pointer.
+    variants = 0
+    for version, dates in releases.items():
+        day = dates[0]
+        try:
+            series = morning.load_snapshot(root, version)
+            for day in dates:
+                # Receipts omit the fixed spec checked by morning.select.
+                job = dict(jobs[day], spec=dict(morning.NIGHT, day=day))
+                _, ideas = morning.read_results(root, job, series)
+                variants += len(ideas)
+        except DataError as error:
+            raise DataError(f"{str(error).split()[0]}@{day}") from error
+    return dict(days=len(jobs), versions=len(releases), variants=variants)
+
+
 def daily(day, entries, now):
     deadline = datetime.combine(day, time(3), UTC)
     # A new observation of identical work is not a new successful day.
@@ -61,17 +113,20 @@ def daily(day, entries, now):
             key = job["id"], job["dataset"], job["created"]
             require(identity is None or identity == key, "CALENDAR_CONFLICT")
             identity = key
-            updates.append((job["updated"], job["attempts"]))
-        if data["status"] in TERMINAL:
-            require(terminal is None or terminal == job, "CALENDAR_CONFLICT")
-            terminal = job
+            if data["status"] in TERMINAL:
+                require(terminal is None or terminal == job, "CALENDAR_CONFLICT")
+                terminal = job
+            else:
+                updates.append(job)
         checks.append(data)
-    # Old snapshots can be observed again later. Use registry time to
-    # check retries, allowing equal timestamps and progress resets.
-    updates.sort()
-    require(all(a[1] <= b[1] for a, b in pairwise(updates)), "CALENDAR_CONFLICT")
+    # Repeated terminal observations represent the same transition.
+    updates.sort(key=lambda j: (j["updated"], j["attempts"]))
     if terminal is not None:
-        require(updates[-1] == (terminal["updated"], terminal["attempts"]), "CALENDAR_CONFLICT")
+        updates.append(terminal)
+    previous = None
+    for job in updates:
+        check_attempt(job, previous, "CALENDAR_CONFLICT")
+        previous = job
     complete = next((c for c in checks if c["status"] == "COMPLETE"), None)
     if complete:
         status = "TIMELY" if complete["byDeadline"] else "LATE"
@@ -85,14 +140,19 @@ def daily(day, entries, now):
                 firstCompleteUtc=complete["observedUtc"] if complete else None, checks=checks)
 
 
-def review(root, index, digest, first):
-    now = morning.utc_clock()
+def review(root, index, digest, first, *, include_jobs=False, checked=None):
+    # With a control journal, use its read time even if a deadline passes
+    # while restoring the first month. The standalone command samples UTC here.
+    now = morning.utc_clock() if checked is None else checked
     root = root.resolve()
     folder = index.resolve().parent
     book = json.loads(verified(index, digest), object_pairs_hook=morning.unique)
-    require(isinstance(book, dict) and set(book) == {"schema", "firstDay", "scope", "observations"}
-            and book["schema"] == "morning-calendar-v1" and book["scope"] in ("demo", "observation")
-            and isinstance(book["observations"], list), "CALENDAR_INDEX")
+    fields = {"schema", "firstDay", "scope", "observations"}
+    require(isinstance(book, dict) and book.get("scope") in ("demo", "observation")
+            and isinstance(book.get("observations"), list), "CALENDAR_INDEX")
+    replay = book.get("schema") == "morning-calendar-v2"
+    require((replay and set(book) == fields | {"snapshots"})
+            or (book.get("schema") == "morning-calendar-v1" and set(book) == fields), "CALENDAR_INDEX")
     require(book["firstDay"] == str(first), "CALENDAR_START")
     demo = book["scope"] == "demo"
     require(demo or not (root / "SYNTHETIC-DEMO.txt").exists(), "CALENDAR_SCOPE")
@@ -106,7 +166,11 @@ def review(root, index, digest, first):
         key = require_id(item["observation"])
         require(key not in seen, "CALENDAR_DUPLICATE")
         seen.add(key)
-        calendar[day].append(read_entry(root, folder, item, day, demo, now))
+        stamp, check, job = read_entry(root, folder, item, day, demo, now)
+        if include_jobs:
+            # Expose only the already verified receipt job to the pilot cross-check.
+            check["job"] = job
+        calendar[day].append((stamp, check, job))
     days = [daily(day, entries, now) for day, entries in calendar.items()]
     timely = sum(row["status"] == "TIMELY" for row in days)
     any_timely = sum(any(c["byDeadline"] for c in row["checks"]) for row in days)
@@ -116,10 +180,17 @@ def review(root, index, digest, first):
         status = "TIMING_FAILED"
     else:
         status = "DEMO_ONLY" if demo else "REVIEW_REQUIRED"
-    return dict(schema="morning-review-v1", indexSha256=digest, scope=book["scope"],
-                checkedUtc=now.isoformat(), firstDay=str(first), lastDay=days[-1]["day"],
-                required=MINIMUM, daysWithTimelyReport=any_timely, timelyCompleteDays=timely,
-                observations=len(seen), status=status, accepted=False, calendar=days)
+    result = dict(schema="morning-review-v2" if replay else "morning-review-v1",
+                  indexSha256=digest, scope=book["scope"], checkedUtc=now.isoformat(),
+                  firstDay=str(first), lastDay=days[-1]["day"], required=MINIMUM,
+                  daysWithTimelyReport=any_timely, timelyCompleteDays=timely,
+                  observations=len(seen), status=status, accepted=False, calendar=days)
+    if replay:
+        result["replay"] = replay_days(root, calendar, book["snapshots"])
+        for row in days:
+            if row["day"] in book["snapshots"]:
+                row["verifiedSnapshot"] = book["snapshots"][row["day"]]
+    return result
 
 
 def main(argv=None):

@@ -53,6 +53,8 @@ ConvertTo-LabNightHistory $items Lab powershell.exe | ConvertTo-Json -Compress -
             root = Path(temp)
             script = root / "Start-Lab.ps1"
             shutil.copyfile(ROOT / script.name, script)
+            (root / "checks").mkdir()
+            shutil.copyfile(ROOT / "checks/night_temp.ps1", root / "checks/night_temp.ps1")
             project = root / "apps" / "StrategyLab.Web"
             project.mkdir(parents=True)
             shutil.copyfile(ROOT / "apps/StrategyLab.Web/NightOrigin.cs", project / "NightOrigin.cs")

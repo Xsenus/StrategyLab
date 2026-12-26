@@ -19,6 +19,8 @@ record Spec(string Mode, string Symbol, string Family, int Min, int Max, int Ste
         _ => []
     };
 
+    internal static Spec Research(string day) => new("research", "ALL", "combined", 5, 120, 1, day);
+
     public bool Valid() => VariantCount() is >= 1 and <= 160;
     public int VariantCount()
     {
@@ -44,7 +46,14 @@ record Spec(string Mode, string Symbol, string Family, int Min, int Max, int Ste
         return windows.Any(n => period == n || period == (n * 75 + 50) / 100 || period == (n * 125 + 50) / 100);
     }
 }
-record Request(Guid Id, Spec Spec);
+record Request(Guid Id, Spec Spec)
+{
+    internal static Guid ResearchId(string day)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes($"StrategyLab/night-v1/{day}");
+        return new Guid(SHA256.HashData(bytes).AsSpan(0, 16));
+    }
+}
 
 record Storage(string Root)
 {

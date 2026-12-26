@@ -11,7 +11,10 @@ import sys
 from dataset import ROOT, publish
 from history import default_root
 from indicators import COMBOS
+from legacy_account import legacy_balances
+from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST
+from search_checkpoint import verify_account
 from search import PLAN, PLAN_SHA, compact, grid
 from vision import DAY, SCORE, STOP, SYMBOLS, VALIDATION_END, DataError, sha
 
@@ -81,7 +84,7 @@ def read_series(root, key):
     require((report["first"], report["last"], report["days"]) ==
             (str(first), str(end - DAY), days), "VIEW_PERIOD")
     require(DIGEST.fullmatch(report["fingerprint"]) and DIGEST.fullmatch(report["dataset"]))
-    require(number(report["capital"]) and report["capital"] > 0)
+    require(number(report["capital"]) and report["capital"] == INITIAL, "VIEW_ACCOUNT")
     rows = report["rows"]
     if mode == "research":
         require(spec == dict(NIGHT, day=str(date.fromisoformat(spec["day"]))))
@@ -90,6 +93,7 @@ def read_series(root, key):
     else:
         expected = set(grid(spec))
         require(len(expected) == len(rows))
+    legacy = legacy_balances(report)
     variants = {}
     for row in rows:
         symbol, family, period = row["symbol"], row["family"], row["period"]
@@ -137,6 +141,7 @@ def read_series(root, key):
         for field, total in (("fills", fills), ("cycles", cycles)):
             require(type(row[field]) is int and type(metrics[field]) is int
                     and total == row[field] == metrics[field], "VIEW_COUNTS")
+        verify_account(row, detail, first, days, code="VIEW_ACCOUNT", legacy=legacy)
         variants[name] = raw
     return dict(digest=key, summary=original, variants=variants)
 

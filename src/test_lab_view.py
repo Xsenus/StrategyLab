@@ -83,6 +83,23 @@ class LabView(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(DataError):
                 read_series(self.root, self.modified(dict(self.report, rows=[{**row, field: value}])))
 
+    def test_reject_rehashed_cash_units_costs_and_intermediate_balances(self):
+        for field in ("cash", "quantity", "fee", "sell_fee", "curve", "turnover", "cash_bool"):
+            report, detail = json.loads(self.summary), json.loads(self.detail)
+            if field == "curve":
+                detail["curve"][2] -= 0.01
+            elif field == "sell_fee":
+                detail["trades"][1]["fee"] = 0.0
+            elif field == "turnover":
+                report["rows"][0]["turnover"] = detail["metrics"]["turnover"] = 0.0
+            elif field == "cash_bool":
+                detail["trades"][0]["cash"] = False
+            else:
+                detail["trades"][0][field] = 999 if field == "cash" else 0
+            with self.subTest(field=field), self.assertRaises(DataError):
+                render(self.root, [self.key, self.modified(report, detail)], True)
+        self.assertFalse((self.root / "views").exists())
+
     def test_embedded_text_cannot_terminate_script(self):
         marker = "</script><p>unexpected markup</p>"
         key = self.modified(dict(self.report, source=marker))

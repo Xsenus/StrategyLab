@@ -61,6 +61,18 @@ def candidates(summary):
     return sorted(passing, key=lambda r: (-r["edge"], r["turnover"], r["id"]))
 
 
+def describe(plan, summary, search_id, comparison_id, rerun):
+    """Derive the packet from verified inputs, without running a job or publishing files."""
+    passing = candidates(summary)
+    selected = passing[0] if passing else None
+    status = "PENDING_REVIEW" if selected else "NO_CANDIDATE"
+    return dict(schema=1, status=status, protocol=PLAN_SHA, metric=plan["primary"],
+                order=plan["sort"], criteria=plan["criteria"], dataset=summary["dataset"],
+                search=search_id, comparison=comparison_id, lean=rerun,
+                eligible=[r["id"] for r in passing], selected=selected,
+                independent_review=None, disclosure_authorized=False)
+
+
 def prepare(root, search_id, comparison_id):
     plan = protocol()
     folder = root / "search" / require_id(search_id)
@@ -84,18 +96,12 @@ def prepare(root, search_id, comparison_id):
     rerun = replay(root, version, validation=True)
     if rerun != engines["replay"] or compare(root, rerun)["digest"] != comparison_id:
         raise DataError("REVIEW_ENGINES_CHANGED")
-    passing = candidates(summary)
-    selected = passing[0] if passing else None
-    status = "PENDING_REVIEW" if selected else "NO_CANDIDATE"
-    packet = dict(schema=1, status=status, protocol=PLAN_SHA, metric=plan["primary"],
-                  order=plan["sort"], criteria=plan["criteria"], dataset=version,
-                  search=search_id, comparison=comparison_id, lean=rerun,
-                  eligible=[r["id"] for r in passing], selected=selected,
-                  independent_review=None, disclosure_authorized=False)
+    packet = describe(plan, summary, search_id, comparison_id, rerun)
+    selected = packet["selected"]
     raw = encode(packet)
     # One immutable packet per protocol in this local registry, even for an empty list.
     publish(root / "reports" / "review" / PLAN_SHA, {"packet.json": raw})
-    return dict(status=status, packet=sha(raw), protocol=PLAN_SHA,
+    return dict(status=packet["status"], packet=sha(raw), protocol=PLAN_SHA,
                 candidate=selected["id"] if selected else None, disclosure_authorized=False)
 
 

@@ -26,6 +26,19 @@ class ObservationTests(unittest.TestCase):
     def move(self, days=0, minutes=0):
         self.time.return_value = self.first + days * DAY + timedelta(minutes=minutes)
 
+    def test_optional_report_cutoff_is_the_verified_instant_outside_the_window_hash(self):
+        self.move()
+        obs.observe(self.root)
+        plain = obs.report(self.root, first_30=True)
+        self.assertNotIn("checked_utc", plain)
+        for minutes in (1, 2):
+            self.move(minutes=minutes)
+            self.time.reset_mock()
+            result = obs.report(self.root, first_30=True, include_checked=True)
+            self.time.assert_called_once_with()
+            self.assertEqual(result.pop("checked_utc"), self.time.return_value.isoformat())
+            self.assertEqual(result, plain)
+
     def test_activation_retries_and_stale_clock(self):
         self.assertEqual(obs.start(self.root, "synthetic"), self.spec)
         with self.assertRaisesRegex(DataError, "OBS_SOURCE_LOCKED"):
@@ -113,6 +126,92 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(report["calendar"][-1]["errors"], ["OBS_REVISION", "OBS_BALANCE"])
         self.assertEqual(report["controls_to_date"]["SIM-A:hold"]["fills"], 1)
 
+    def test_bad_signal_never_becomes_a_cash_trade_after_retry(self):
+        real = obs.account
+
+        def change_decision(previous, bar, target, next_target):
+            row = real(previous, bar, target, next_target)
+            if previous is None and next_target == 0:
+                row["next_target"] = 1
+            return row
+
+        self.move()
+        with patch.object(obs, "account", side_effect=change_decision):
+            rejected = obs.observe(self.root)
+            self.assertEqual(rejected["status"], "OBS_SIGNAL")
+            self.assertNotIn("rows", rejected)
+            self.assertEqual(obs.report(self.root)["controls_to_date"], {})
+        self.assertEqual(obs.observe(self.root)["attempt"], 2)
+        self.move(1)
+        result = obs.observe(self.root)
+        self.assertEqual(obs.observe(self.root), result)
+        review = obs.report(self.root, first_30=True)
+        self.assertEqual(review["calendar"][0]["errors"], ["OBS_SIGNAL"])
+        self.assertEqual(review["recovered_first_30"], [str(self.first.date())])
+        for symbol in ("SIM-A", "SIM-B"):
+            cash = review["controls_first_30"][symbol + ":cash"]
+            self.assertEqual((cash["fills"], cash["long_signals"], cash["last"]["action"]), (0, 0, "NONE"))
+            self.assertEqual(Fraction(cash["last"]["cash"]), Fraction(obs.INITIAL))
+            self.assertEqual(review["controls_first_30"][symbol + ":hold"]["fills"], 1)
+
+    def test_decisions_calendar_and_risk_checked_against_independent_inputs(self):
+        self.move()
+        previous = obs.observe(self.root)["rows"]
+        self.move(1)
+        batch = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        snapshot = obs.encode([previous, batch])
+        real = obs.account
+        cases = [
+            ("target", False, "OBS_SIGNAL"), ("target", None, "OBS_SIGNAL"),
+            ("next_target", False, "OBS_SIGNAL"), ("next_target", 1, "OBS_SIGNAL"),
+            ("signal_day", None, "OBS_SIGNAL"), ("day", "2026-01-02", "OBS_EXECUTION"),
+            ("tradable", 1, "OBS_EXECUTION"), ("tradable", False, "OBS_EXECUTION"),
+            ("peak", "12345", "OBS_BALANCE"), ("drawdown_pct", "42", "OBS_BALANCE"),
+            ("cost", False, "OBS_BALANCE"), ("quantity", 0, "OBS_BALANCE"),
+            ("mutate_previous", "12500", "OBS_BALANCE"), ("mutate_bar", "123", "OBS_EXECUTION"),
+        ]
+        for field, value, code in cases:
+            previous, batch = json.loads(snapshot)
+
+            def fault(old, bar, target, next_target):
+                if target != 0 or next_target != 0:
+                    return real(old, bar, target, next_target)
+                if field == "mutate_previous":
+                    old["cash"] = value
+                elif field == "mutate_bar":
+                    bar["close"] = value
+                row = real(old, bar, target, next_target)
+                if field in row:
+                    row[field] = value
+                return row
+
+            with self.subTest(field=field, value=value), patch.object(obs, "account", side_effect=fault):
+                with self.assertRaisesRegex(DataError, code):
+                    obs.positions(previous, obs.clock().date(), batch)
+                self.assertEqual(obs.encode([previous, batch]), snapshot)
+
+    def test_replay_rejects_a_persistent_engine_error_in_a_matching_journal(self):
+        self.move()
+        event = obs.observe(self.root)
+        real = obs.account
+
+        def fault(*args):
+            return dict(real(*args), drawdown_pct="42")
+
+        for row in event["rows"].values():
+            row["drawdown_pct"] = "42"
+        with obs.connection(self.root) as db:
+            raw = obs.encode(event)
+            spec = db.execute("SELECT spec FROM pilot").fetchone()[0]
+            digest = obs.sha(obs.sha(spec).encode() + raw)
+            db.execute("UPDATE event SET payload=?, digest=?", (raw, digest))
+            db.execute("UPDATE pilot SET head=?", (digest,))
+        with patch.object(obs, "account", side_effect=fault):
+            with self.assertRaisesRegex(DataError, "OBS_BALANCE"):
+                obs.report(self.root, first_30=True)
+        with self.assertRaisesRegex(DataError, "OBS_REPLAY"):
+            obs.report(self.root)
+
     def test_pilot_fixed_window_29_timely_never_approves_synthetic(self):
         for index in range(31):
             self.move(index, 161 if index in (29, 30) else 160)
@@ -196,6 +295,91 @@ class ObservationTests(unittest.TestCase):
         self.assertNotIn("window_sha256", obs.report(self.root))
         with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
             obs.report(self.root, anchor="f" * 64, first_30=True)
+
+    def test_execution_audit_keeps_errors_and_distinguishes_blocked_from_filled(self):
+        self.move()
+        obs.observe(self.root)
+        initial = obs.report(self.root, execution_audit=True)
+        self.assertIsNone(initial["execution"]["max_abs_difference"])
+        self.assertEqual(initial["execution"]["orders"], [])
+        self.move(1)
+        batch = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
+        batch["SIM-A"]["tradable"] = False
+        real = obs.account
+
+        def bad_close(*args):
+            row = real(*args)
+            return dict(row, close="1") if row["action"] == "BUY" else row
+
+        with patch.object(obs, "account", side_effect=bad_close):
+            self.assertEqual(obs.observe(self.root)["status"], "OBS_EXECUTION")
+        with patch.object(obs, "inputs", return_value=batch):
+            saved = obs.observe(self.root)
+        self.move(3)  # No trade on a stale signal after a missing date.
+        obs.observe(self.root)
+        result = obs.report(self.root, execution_audit=True)
+        self.assertEqual(result["report"], obs.report(self.root, first_30=True))
+        self.assertFalse(result["report"]["accepted"])
+        audit = result["execution"]
+        self.assertEqual(audit["errors"], [
+            dict(day="2026-12-21", attempt=1, status="OBS_EXECUTION")])
+        self.assertEqual(audit["max_abs_difference"], "0")
+        orders = {r["control"]: r for r in audit["orders"]}
+        self.assertEqual(len(orders), len(audit["orders"]))
+        totals = result["report"]["controls_first_30"].values()
+        self.assertEqual(audit["compared"], sum(r["fills"] for r in totals))
+        self.assertEqual(audit["blocked"], len(orders) - audit["compared"])
+        for symbol in ("SIM-A", "SIM-B"):
+            key = symbol + ":hold"
+            row = orders[key]
+            self.assertEqual((row["day"], row["candle"], row["signal_day"]),
+                             ("2026-12-21", "2026-12-20", "2026-12-19"))
+            self.assertEqual(row["expected_close"], batch[symbol]["closes"][-1])
+            self.assertEqual(row["action"], saved["rows"][key]["action"])
+        blocked, filled = orders["SIM-A:hold"], orders["SIM-B:hold"]
+        self.assertEqual((blocked["action"], blocked["simulated_close"], blocked["difference"]),
+                         ("BLOCKED", None, None))
+        self.assertEqual((filled["action"], filled["simulated_close"], filled["difference"]),
+                         ("BUY", filled["expected_close"], "0"))
+
+    def test_execution_audit_cutoff_leaves_window_and_evidence_unchanged(self):
+        self.move(28)
+        obs.observe(self.root)
+        self.move(29)
+        obs.observe(self.root)
+        plain = obs.report(self.root, execution_audit=True)
+        head = plain["report"]["head"]
+        anchored = obs.report(self.root, anchor=head, execution_audit=True)
+        self.assertNotIn("checked_utc", anchored["report"])
+        self.assertEqual(anchored["report"]["window_sha256"], plain["report"]["window_sha256"])
+        self.move(30)
+        self.time.reset_mock()
+        checked = obs.report(self.root, anchor=head, execution_audit=True, include_checked=True)
+        self.time.assert_called_once_with()
+        self.assertEqual(checked["report"].pop("checked_utc"), self.time.return_value.isoformat())
+        self.assertEqual(checked["report"]["verified_anchor"], head)
+        self.assertEqual(checked, anchored)
+
+    def test_execution_audit_is_fixed_to_first_30_and_checks_the_full_chain(self):
+        self.move(28)
+        obs.observe(self.root)
+        self.move(29)
+        obs.observe(self.root)
+        first = obs.report(self.root, execution_audit=True)
+        self.move(30)
+        with patch.object(obs, "inputs", side_effect=DataError("OBS_MISSING")):
+            obs.observe(self.root)
+        obs.observe(self.root)
+        second = obs.report(self.root, anchor=first["report"]["head"], execution_audit=True)
+        self.assertEqual(first["execution"], second["execution"])
+        self.assertEqual(first["report"]["window_sha256"], second["report"]["window_sha256"])
+        self.assertNotEqual(first["report"]["head"], second["report"]["head"])
+        with self.assertRaisesRegex(DataError, "OBS_ANCHOR"):
+            obs.report(self.root, anchor="f" * 64, execution_audit=True)
+        with obs.connection(self.root) as db:
+            db.execute("UPDATE event SET digest=? WHERE seq=4", ("0" * 64,))
+        with self.assertRaisesRegex(DataError, "OBS_CHAIN"):
+            obs.report(self.root, execution_audit=True)
 
     def test_first_30_does_not_borrow_a_balance_from_day_31(self):
         self.move(29)
@@ -352,6 +536,17 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "OBS_(CLOCK|SPEC)"):
                 obs.report(self.root)
 
+    def test_publication_time_is_exact_and_requires_an_offset(self):
+        for value in ("2026-12-20T00:20:00Z", "2026-12-20T00:20+00:00",
+                      "2026-12-19T20:20:00-04:00", "2026-12-20T05:50:00.0000000+0530"):
+            with self.subTest(value=value):
+                self.assertEqual(obs.publication_time(value), self.first)
+        for value in ("2026-12-20T00:20:00", "2026-12-20T00:20:00-00:00:00.000001",
+                      "2026-12-20T00:20:00+24", "2026-12-20T01:20:00+0060",
+                      "2026-12-20T00:20:00.0000001Z", "2026-12-32T00:20:00Z", None):
+            with self.subTest(value=value), self.assertRaisesRegex(DataError, "OBS_AVAILABILITY"):
+                obs.publication_time(value)
+
     def test_complete_source_profiles(self):
         self.move()
         valid = obs.inputs(self.root, "synthetic", self.first.date(), obs.clock())
@@ -373,6 +568,7 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaises(DataError):
                 obs.validate_batch("local", self.first, batch)
         for invalid in (dict(snapshot=None), dict(snapshot="1" * 64),
+                        dict(available_utc="2026-12-20T00:20:00-00:00:00.500000"),
                         dict(available_utc="bad"), dict(available_utc=(self.first + DAY).isoformat())):
             batch = json.loads(json.dumps(local))
             batch["BTC/USDT"].update(invalid)

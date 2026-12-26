@@ -18,14 +18,15 @@ DUE = datetime.combine(FIRST, time(3), UTC)
 TICK = timedelta(microseconds=1)
 
 
-class CalendarTests(unittest.TestCase):
-    def setUp(self):
+class CalendarFixture:
+    def init_calendar(self, first):
+        self.first = first
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.path = self.root / "index.json"
         self.entries = []
-        self.book = dict(schema="morning-calendar-v1", firstDay=str(FIRST),
+        self.book = dict(schema="morning-calendar-v1", firstDay=str(first),
                          scope="demo", observations=self.entries)
 
     def publish(self, job, model):
@@ -36,23 +37,26 @@ class CalendarTests(unittest.TestCase):
             for _ in range(count):
                 rule = m.candidate("BTC/USDT", m.COMBOS[0], 5 + len(rows))
                 key = rule["id"]
-                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0)
-                data = m.compact(dict(id=key, metrics=metrics, trades=[]))
+                days = (m.STOP - m.TEST).days
+                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0, turnover=0, invested_pct=0)
+                data = m.compact(dict(id=key, metrics=metrics, trades=[],
+                                      prices=[100] * days, curve=[m.INITIAL] * days, hold=[m.INITIAL] * days))
                 files[key + ".json"] = data
                 rows.append(dict(**rule, core=True, hash=sha(data), net=0, dd=0, edge=0, cycles=0,
+                                 turnover=0, spark=[m.INITIAL] * 45, hold=0, holdDD=0,
                                  fills=0, status="REJECT", reasons=[], critic=dict(verdict="REJECT", reasons=[]),
                                  proposal=dict(id=key, day=job["spec"]["day"], arm=arm)))
         study = dict(model=model, paidCalls=0, budget=3, arms=arms)
         files["summary.json"] = m.compact(dict(
             spec=job["spec"], dataset=job["dataset"], rows=rows, protocol=m.PLAN_SHA, research=study,
-            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days,
+            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days, capital=m.INITIAL,
         ))
         job.update(digest=sha(files["summary.json"]), variants=len(rows), progress=100)
         m.publish(self.root / "search" / job["digest"], files)
 
     def add(self, i, delta=timedelta(), status="completed", model=True, test=True, attempts=1, **changes):
-        day = FIRST + i * DAY
-        when = DUE + i * DAY
+        day = self.first + i * DAY
+        when = datetime.combine(day, time(3), UTC)
         job = dict(id=m.night_id(day), spec=dict(m.NIGHT, day=str(day)), dataset="a" * 64,
                    created=(when - timedelta(hours=8)).isoformat(), updated=(when - timedelta(hours=7)).isoformat(),
                    attempts=attempts, error=None, progress=0, state=status, digest=None, variants=0)
@@ -68,6 +72,11 @@ class CalendarTests(unittest.TestCase):
         self.entries.append(dict(day=str(day), state=path.name, stateSha256=sha(state),
                                  observation=saved["sha256"]))
         return job
+
+
+class CalendarTests(CalendarFixture, unittest.TestCase):
+    def setUp(self):
+        self.init_calendar(FIRST)
 
     def review(self, now=DUE + 30 * DAY):
         raw = m.compact(self.book)
@@ -178,6 +187,67 @@ class CalendarTests(unittest.TestCase):
                 ):
                     self.review()
 
+    def test_retry_window_uses_latest_heartbeat_and_preserves_a_missing_day(self):
+        for i in range(28):
+            self.add(i)
+        day = FIRST + 28 * DAY
+        when = datetime.combine(day, time(3), UTC) - timedelta(hours=7)
+        self.add(28, attempts=3)
+        self.add(28, TICK, "running", attempts=1, updated=(when - timedelta(minutes=2)).isoformat())
+        base = self.entries.copy()
+        for attempts, boundary in ((1, 60_000_002), (2, 30_000_001), (3, 0)):
+            for offset in (boundary, boundary - 1):
+                self.entries[:] = base
+                updated = (when - offset * TICK).astimezone(m.NSK).isoformat()
+                self.add(28, 2 * TICK, "running", attempts=attempts, updated=updated)
+                self.entries.reverse()
+                with self.subTest(attempts=attempts, us=offset):
+                    if offset == boundary:
+                        result = self.review()
+                        self.assertEqual((result["status"], result["timelyCompleteDays"]), ("DEMO_ONLY", 29))
+                        self.assertEqual(result["calendar"][-1]["status"], "MISSING_EVIDENCE")
+                    else:
+                        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                            self.review()
+
+    def test_retry_window_between_intermediate_states_even_before_a_full_report(self):
+        self.add(0, TICK, "running", attempts=2, updated="2020-02-14T19:58:00Z")
+        self.add(0, status="running", attempts=1, updated="2020-02-14T19:57:30Z")
+        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+            self.review()
+
+    def test_retry_window_from_creation_including_last_recovery(self):
+        for status, attempts, error, minimum in (
+            ("completed", 2, None, 30_000_001),
+            ("cancelled", 3, None, 60_000_002),
+            ("failed", 3, "DISK_BUSY", 60_000_002),
+            ("failed", 3, "INTERRUPTED", 90_000_003),
+        ):
+            for elapsed in (minimum, minimum - 1):
+                self.entries.clear()
+                created = DUE - timedelta(hours=8)
+                self.add(0, status=status, attempts=attempts, error=error,
+                         updated=(created + elapsed * TICK).isoformat())
+                with self.subTest(status=status, error=error, us=elapsed):
+                    if elapsed == minimum:
+                        self.assertEqual(self.review()["timelyCompleteDays"], int(status == "completed"))
+                    else:
+                        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                            self.review()
+
+    def test_retry_window_rejects_impossible_counters_and_counts_one_terminal_transition(self):
+        for state, attempts in (("running", 0), ("failed", 0), ("queued", 1)):
+            self.entries.clear()
+            self.add(0, status=state, attempts=attempts, updated="2020-02-14T19:00:00Z")
+            with self.subTest(state=state), self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                self.review()
+        self.entries.clear()
+        for delay in (TICK, 2 * TICK):
+            self.add(0, delay, "failed", attempts=3, error="INTERRUPTED")
+        self.add(0, 3 * TICK, "running", attempts=3, updated="2020-02-14T19:59:29.999999Z")
+        result = self.review()
+        self.assertEqual((result["observations"], result["calendar"][0]["status"]), (3, "INCOMPLETE"))
+
     def test_restart_counts_are_monotone_even_without_a_terminal_result(self):
         self.add(0, TICK, "running", attempts=2, progress=1, updated="2020-02-14T19:58:00Z")
         self.add(0, status="running", attempts=1, progress=70, updated="2020-02-14T19:57:00Z")
@@ -221,6 +291,86 @@ class CalendarTests(unittest.TestCase):
                        dict(stateSha256="a" * 64), dict(unknown=1)):
             with self.subTest(change=change), patch.dict(self.entries[0], change), self.assertRaises(DataError):
                 self.review()
+
+    def test_replay_groups_versions_and_verifies_each_finished_job_once(self):
+        first, second = "a" * 64, "b" * 64
+        self.add(0, status="running")
+        self.add(0)
+        self.add(0, TICK)
+        self.add(1, dataset=second, model=False)
+        self.add(2, TICK)
+        self.add(3, status="failed")
+        self.add(4, status="absent")
+        self.entries.reverse()
+        plain = self.review()
+        self.assertNotIn("replay", plain)
+        pins = {str(FIRST): first, str(FIRST + DAY): second, str(FIRST + 2 * DAY): first}
+        self.book.update(schema="morning-calendar-v2", snapshots=pins)
+        verified = []
+        with (patch("morning.read_dataset", side_effect=lambda root, pin: {"BTC/USDT": pin}) as read,
+              patch("morning.check_execution", side_effect=lambda row, detail, bars: verified.append(bars))):
+            result = self.review()
+        self.assertEqual(read.call_count, 2)
+        self.assertCountEqual(verified, [first] * 12 + [second] * 3)
+        self.assertEqual(result["schema"], "morning-review-v2")
+        self.assertEqual(result["replay"], dict(days=3, variants=15, versions=2))
+        self.assertEqual(result["timelyCompleteDays"], 1)
+        self.assertEqual(result["observations"], 7)
+        self.assertFalse(result["accepted"])
+        for row, original in zip(result["calendar"], plain["calendar"], strict=True):
+            if row["day"] in pins:
+                self.assertEqual(row.pop("verifiedSnapshot"), pins[row["day"]])
+            self.assertEqual(row, original)
+
+    def test_replay_validates_all_day_pins_before_accessing_data(self):
+        self.add(0)
+        self.add(1, model=False)
+        self.add(2, status="running")
+        self.add(3, TICK)
+        pins = {str(FIRST + i * DAY): "a" * 64 for i in (0, 1, 3)}
+        with patch("morning.read_dataset", side_effect=AssertionError):
+            for key in pins:
+                partial = pins.copy()
+                del partial[key]
+                self.book.update(schema="morning-calendar-v2", snapshots=partial)
+                with self.assertRaisesRegex(DataError, "CALENDAR_SNAPSHOTS"):
+                    self.review()
+                self.book["snapshots"] = {**pins, key: "b" * 64}
+                with self.assertRaisesRegex(DataError, f"MORNING_SNAPSHOT_ID@{key}"):
+                    self.review()
+            for value in (None, [], {**pins, str(FIRST + 2 * DAY): "a" * 64}):
+                self.book["snapshots"] = value
+                with self.assertRaisesRegex(DataError, "CALENDAR_SNAPSHOTS"):
+                    self.review()
+            self.book["schema"] = "morning-calendar-v1"
+            with self.assertRaisesRegex(DataError, "CALENDAR_INDEX"):
+                self.review()
+            self.book["schema"] = "morning-calendar-v2"
+            del self.book["snapshots"]
+            with self.assertRaisesRegex(DataError, "CALENDAR_INDEX"):
+                self.review()
+
+    def test_replay_never_promotes_a_gap_or_reads_an_unneeded_snapshot(self):
+        self.add(0, status="cancelled")
+        self.add(1, status="running")
+        self.book.update(schema="morning-calendar-v2", snapshots={})
+        with patch("morning.read_dataset", side_effect=AssertionError):
+            result = self.review()
+        self.assertEqual(result["replay"], dict(days=0, variants=0, versions=0))
+        self.assertEqual(result["status"], "TIMING_FAILED")
+        self.assertFalse(any("verifiedSnapshot" in row for row in result["calendar"]))
+
+    def test_replay_cannot_fall_back_to_portable_when_files_are_missing(self):
+        self.add(0)
+        self.book.update(schema="morning-calendar-v2", snapshots={str(FIRST): "a" * 64})
+        raw = m.compact(self.book)
+        self.path.write_bytes(raw)
+        with (redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err,
+              patch("morning.utc_clock", return_value=DUE), patch("morning.publish", side_effect=AssertionError)):
+            code = mc.main(["--root", str(self.root), "--index", str(self.path),
+                            "--first-day", str(FIRST), "--sha256", sha(raw)])
+        self.assertEqual((code, out.getvalue(), err.getvalue().strip()),
+                         (2, "", f"MORNING_SNAPSHOT_INPUT@{FIRST}"))
 
     def test_command_pins_index_and_never_repairs_missing_receipts(self):
         self.add(0)

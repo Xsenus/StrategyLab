@@ -76,6 +76,59 @@ class AuditTests(unittest.TestCase):
         self.publish(False)
         self.assertEqual(self.check("MATCH")["variants"], 3)
 
+    def test_windows_ticks_survive_timezone_conversion(self):
+        self.task["start"] = "2026-12-22T19:00:01.1234567Z"
+        self.task["events"][1]["time"] = "2026-12-23T02:00:01.12345670+07:00"
+        self.task["events"][2]["time"] = "2026-12-22T19:01:00.0000001Z"
+        result = self.check("MATCH")
+        self.assertEqual(result["planned"], "2026-12-23T02:00:00+07:00")
+        self.assertEqual(result["started"], "2026-12-23T02:00:01.1234567+07:00")
+        self.assertEqual(result["launched"], result["started"])
+        self.assertEqual(result["finished"], "2026-12-23T02:01:00.0000001+07:00")
+
+    def test_one_tick_changes_event_order_and_run_membership(self):
+        timer, launch, finish = self.task["events"]
+        for item, field, clock, error in (
+                (timer, "time", "01.0000001", "TIMER_UNCONFIRMED"),
+                (launch, "time", "02.0000001", "JOB_OUTSIDE_RUN"),
+                (self.process, "time", "02.0000001", "ORIGIN_UNCONFIRMED"),
+                (self.receipt, "started", "02.0000001", "ORIGIN_UNCONFIRMED"),
+                (self.receipt, "created", "02.0000001", "NIGHT_REGISTRY_MISMATCH"),
+                (self.job, "updated", "55.0000001", "NIGHT_REGISTRY_MISMATCH")):
+            with self.subTest(field=field, error=error), patch.dict(
+                    item, {field: f"2026-12-22T19:00:{clock}Z"}):
+                self.check(error)
+        finish["time"] = "2026-12-22T19:41:01Z"
+        self.check("MATCH")
+        finish["time"] = "2026-12-22T19:41:01.0000001Z"
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_timer_and_launch_tolerances_use_the_tick_of_the_actual_start(self):
+        timer, launch, _ = self.task["events"]
+        self.task["start"] = "2026-12-22T19:00:01.0000001Z"
+        timer["time"] = "2026-12-22T18:59:31.0000001Z"
+        self.check("MATCH")
+        with patch.dict(timer, time="2026-12-22T18:59:31Z"):
+            self.check("TIMER_UNCONFIRMED")
+        self.job["created"] = self.receipt["created"] = "2026-12-22T19:00:04Z"
+        self.process["time"] = launch["time"] = "2026-12-22T19:00:03.0000001Z"
+        self.receipt["started"] = self.process["time"]
+        self.check("MATCH")
+        launch["time"] = "2026-12-22T19:00:03.0000002Z"
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_origin_tolerance_includes_two_seconds_exactly(self):
+        self.receipt["started"] = "2026-12-22T18:59:59.0000000Z"
+        self.check("MATCH")
+        self.process["time"] = "2026-12-22T19:00:01.0000001Z"
+        self.check("ORIGIN_UNCONFIRMED")
+
+    def test_invalid_offsets_and_unrepresentable_times_cannot_match(self):
+        for clock in ("20:00:01+00:60", "19:00:01+00:00:00.1",
+                      "19:00:01.00000001Z", "19:00:01.12345678Z"):
+            with self.subTest(clock=clock), patch.dict(self.task, start="2026-12-22T" + clock):
+                self.check("INVALID_DATA")
+
     def test_error_field_cannot_report_success(self):
         for value in ("MATCH", "private", None):
             self.assertEqual(night.audit({"error": value})["status"], "INVALID_DATA")
@@ -206,7 +259,26 @@ class AuditTests(unittest.TestCase):
             self.job["attempts"] = n
             self.check("INVALID_DATA")
         self.job["attempts"] = 3
+        self.check("RETRY_WINDOW")
+        self.job["updated"] = "2026-12-22T19:01:05Z"
+        self.task["events"][-1]["time"] = "2026-12-22T19:01:10Z"
         self.check("MATCH")
+
+    def test_renewed_lease_requires_a_full_expiry_per_retry(self):
+        self.task["events"][-1]["time"] = "2026-12-22T19:02:00Z"
+        # PostgreSQL uses microseconds and the recovery predicate is strict.
+        for attempts, clock, status in (
+            (1, "19:00:02", "MATCH"),
+            (2, "19:00:31.999999", "RETRY_WINDOW"),
+            (2, "19:00:32", "RETRY_WINDOW"),
+            (2, "19:00:32.000001", "MATCH"),
+            (3, "19:01:02", "RETRY_WINDOW"),
+            (3, "19:01:02.000001", "RETRY_WINDOW"),
+            (3, "19:01:02.000002", "MATCH"),
+        ):
+            with self.subTest(attempts=attempts, clock=clock):
+                self.job.update(attempts=attempts, updated=f"2026-12-22T{clock}Z")
+                self.check(status)
 
     def test_matching_invalid_snapshot_still_rejected(self):
         for value in (None, "", "z" * 64, "f" * 63, "a" * 65, "A" * 64, True, 10):

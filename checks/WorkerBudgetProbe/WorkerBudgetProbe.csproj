@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../apps/StrategyLab.Web/WorkerBudget.cs" Link="WorkerBudget.cs" />
+    <Compile Include="../../apps/StrategyLab.Web/ModelProfiles.cs" Link="ModelProfiles.cs" />
     <Compile Include="../../apps/StrategyLab.Web/WorkerPipe.cs" Link="WorkerPipe.cs" />
     <Compile Include="../../apps/StrategyLab.Web/WorkerProcess.cs" Link="WorkerProcess.cs" />
   </ItemGroup>
