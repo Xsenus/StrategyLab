@@ -18,7 +18,7 @@ if sys.platform == "win32":
     import model_windows as sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("contracts", "dataset", "history", "indicators", "lab", "lean_sma",
+MODULES = ("atomic_directory", "contracts", "dataset", "history", "indicators", "lab", "lean_sma",
            "portfolio", "qt_reference", "search", "search_checkpoint", "search_storage", "vision")
 EXPLORE = dict(mode="explore", symbol="ALL", family="sma", min=20, max=50, step=10)
 

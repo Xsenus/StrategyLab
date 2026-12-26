@@ -221,13 +221,14 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
     ids = list(ids)
     morning_data = None
+    morning_series = None
     if morning is not None:
         note, morning_data = prepare_morning(root, morning, demo)
         demo = note["demo"]
         if note["job"] and note["job"]["state"] == "completed":
-            digest = note["job"]["digest"]
-            if digest not in ids:
-                ids.append(digest)
+            morning_series = note["job"]["digest"]
+            if morning_series not in ids:
+                ids.append(morning_series)
     plan = PLAN.read_bytes()
     require(sha(plan) == PLAN_SHA, "PROTOCOL_CHANGED")
     series = [read_series(root, key) for key in ids]
@@ -236,6 +237,10 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     require(all(isinstance(s, str) for s in sources), "VIEW_SCOPE")
     scopes = {s.startswith("DEMO") for s in sources}
     require(len(scopes) <= 1, "VIEW_SCOPE")
+    # The selected job has its own provenance in the pinned state (older
+    # test panels predate DEMO labels). Extra reports have no such binding.
+    if morning is not None and any(key != morning_series for key in ids):
+        require(scopes == {demo}, "VIEW_SCOPE")
     demo = demo or True in scopes or (root / "SYNTHETIC-DEMO.txt").exists()
     evidence = None
     if decision is not None:

@@ -73,5 +73,5 @@ jobs:
         run: python -B -m unittest -v test_atomic_directory test_dataset_publication
       - name: Exercise platform-specific boundaries on synthetic inputs
         working-directory: tests
-        run: python -B -m unittest -v ${{ matrix.modules }}
+        run: python -B ../checks/platform_suite.py ${{ matrix.modules }}
       - run: git diff --exit-code

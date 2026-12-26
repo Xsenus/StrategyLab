@@ -335,7 +335,7 @@ original = model._workspace
 @contextmanager
 def observe():
     with original() as (root, profile):
-        assert profile and root.parent == Path.cwd()
+        assert profile and root.parent == Path.cwd().resolve(strict=True)
         with open("allocated.jsonl", "a", encoding="utf-8") as file:
             print(json.dumps([str(root), profile]), file=file)
         if mode == "early":
