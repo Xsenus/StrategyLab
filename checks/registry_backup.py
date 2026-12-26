@@ -22,7 +22,8 @@ from idea_evidence import check_passport, check_report_scope, recorded_catalog, 
 from indicators import COMBOS, FAMILIES  # noqa: E402
 from morning import night_id, timestamp as postgres_time  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
-from search import PLAN_SHA, grid  # noqa: E402
+from review_packet import candidates, check_statistics, check_summary  # noqa: E402
+from search import PLAN_SHA, grid, protocol  # noqa: E402
 from snapshot_copy import check_copy  # noqa: E402
 from vision import DAY, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
 
@@ -311,7 +312,8 @@ def check_metrics(row, detail, *, night):
 def verified_summary(root, result):
     digest = require_id(result["digest"])
     folder = root / "search" / digest
-    with at(file=f"search/{digest}/summary.json"):
+    summary_path = f"search/{digest}/summary.json"
+    with at(file=summary_path):
         summary = json.loads(verified(folder / "summary.json", digest), object_pairs_hook=unique_fields)
         spec = checked_spec(summary["spec"])
         rows = summary["rows"]
@@ -333,7 +335,15 @@ def verified_summary(root, result):
             check_metrics(row, body, night=spec["mode"] == "research")
     if spec["mode"] == "validation":
         with at(file=f"search/{digest}/bootstrap.json"):
-            verified(folder / "bootstrap.json", summary["bootstrap"])
+            samples = verified(folder / "bootstrap.json", summary["bootstrap"])
+            maxima = json.loads(samples, object_pairs_hook=unique_fields)
+        with at(file=summary_path):
+            # Use the packet's rules and error codes even without a freeze.
+            # verified_snapshot separately binds this dataset to the job.
+            plan = protocol()
+            check_summary(plan, summary, require_id(summary["dataset"]), "BUNDLE_PACKET")
+            candidates(summary)
+            check_statistics(rows, maxima, plan)
     return summary
 
 
