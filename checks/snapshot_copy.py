@@ -8,6 +8,7 @@ from pathlib import Path
 
 from contracts import unique_object
 from dataset import read_dataset
+from idea_evidence import release_demo
 from vision import HEADER, NUMBER, STOP, VALIDATION_END, DataError, sha
 
 
@@ -80,6 +81,7 @@ def check_copy(root, version, validation, location):
     manifest = prefix / "versions" / version / "manifest.json"
     location["file"] = manifest.as_posix()
     release = json.loads(captured[manifest], object_pairs_hook=unique_object)
+    demo = release_demo(release, "SNAPSHOT_SCOPE")
     for symbol, entry in release["series"].items():
         snapshot = entry["id"]
         source = prefix / "snapshots" / snapshot / "source.csv"
@@ -89,3 +91,4 @@ def check_copy(root, version, validation, location):
         if snapshot != sha(f"StrategyLab/daily-v1/{stop}/{sha(raw)}".encode()):
             raise DataError("SNAPSHOT_ID")
         check_source(raw, series[symbol])
+    return demo

@@ -19,7 +19,9 @@ else:
     import snapshot_copy
 
 from atomic_directory import publish_new  # noqa: E402
+from contracts import unique_object  # noqa: E402
 from dataset import require_id, verified  # noqa: E402
+from idea_evidence import check_report_scope  # noqa: E402
 from search import PLAN_SHA, compact, protocol, search  # noqa: E402
 from vision import DataError, sha  # noqa: E402
 
@@ -48,7 +50,10 @@ def read_report(root, digest):
     protocol()
     folder = Path("search") / require_id(digest)
     raw = copy_input(root, None, folder / "summary.json", digest)
-    summary = json.loads(raw)
+    try:
+        summary = json.loads(raw, object_pairs_hook=unique_object)
+    except ValueError as exc:
+        raise MemberError("RESTORE_CONTENTS", folder / "summary.json") from exc
     if summary["protocol"] != PLAN_SHA:
         raise DataError("PROTOCOL_CHANGED")
     mode = summary["spec"]["mode"]
@@ -144,11 +149,18 @@ def copy_release(source, target, prefix, version):
     # Check the staged bytes before any replay, and the exported copy on readback.
     location = {}
     try:
-        snapshot_copy.check_copy(target or source, version, prefix == Path("validation"), location)
+        return snapshot_copy.check_copy(target or source, version, prefix == Path("validation"), location)
     except DataError as exc:
         if "file" in location:
             raise MemberError(str(exc), Path(location["file"])) from exc
         raise
+
+
+def check_scope(summary, folder, demo):
+    try:
+        check_report_scope(summary, demo, "RESTORE_SCOPE")
+    except DataError as exc:
+        raise MemberError(str(exc), folder / "summary.json") from exc
 
 
 def verify_restored(root, digest):
@@ -161,18 +173,22 @@ def verify_restored(root, digest):
     else:
         check_directory(root, Path(), {"search", "versions", "snapshots"})
     check_directory(root, Path("search"), {digest})
-    copy_release(root, None, prefix, version)
+    demo = copy_release(root, None, prefix, version)
 
     files = {"summary.json": digest}
     if mode == "validation":
         files["bootstrap.json"] = summary["bootstrap"]
     rows = replay_difference.variant_rows(summary)
+    check_scope(summary, folder, demo)
     for key, row in rows.items():
         files[key + ".json"] = row["hash"]
     check_directory(root, folder, files)
     for name, checksum in files.items():
         copy_input(root, None, folder / name, checksum)
-    return dict(status="VERIFIED", mode=mode, dataset=version, digest=digest, variants=len(rows))
+    result = dict(status="VERIFIED", mode=mode, dataset=version, digest=digest, variants=len(rows))
+    if demo:
+        result["demo"] = True
+    return result
 
 
 def restore(backup, digest, destination):
@@ -189,7 +205,10 @@ def restore(backup, digest, destination):
     previous = summary["research"]["previous"] if mode == "research" else []
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".restore-") as temp:
         stage = Path(temp)
-        copy_release(backup, stage, prefix, version)
+        demo = copy_release(backup, stage, prefix, version)
+        # A replay may start with a producer header alone. The final exported
+        # report must contain every variant and pass verification in full.
+        check_scope({"rows": [], **summary}, folder, demo)
 
         if mode == "research" and recover_windows.queued(summary):
             actual = recover_windows.replay(stage, summary)
