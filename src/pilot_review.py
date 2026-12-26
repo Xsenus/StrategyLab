@@ -174,13 +174,15 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
                     ))), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
-    controls = observation.report(pilot, first_30=True)
+    controls = observation.report(pilot, first_30=True, include_checked=True)
     # An anchor anywhere in the chain would allow a stale revision.
     morning.require(head == controls["head"], "PILOT_HEAD")
     spec = controls["spec"]
     started = datetime.fromisoformat(spec["started"])
     first = date.fromisoformat(spec["first_report"])
-    reports = morning_calendar.review(root, index, digest, first, include_jobs=registry is not None)
+    checked = datetime.fromisoformat(controls["checked_utc"])
+    reports = morning_calendar.review(root, index, digest, first, include_jobs=registry is not None,
+                                      checked=checked)
     morning.require(controls["last_report_date"] == reports["lastDay"], "PILOT_WINDOW")
     by_day = {row["day"]: row for row in controls["calendar"]}
     upcoming = dict(status="UPCOMING", attempts=0, timely=False, errors=[])
@@ -217,7 +219,7 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
             day.update(match_registry(report, jobs.get(day["day"])))
         info["terminalMatches"] = sum(d["registryLink"] == "TERMINAL_MATCH" for d in days)
         if data is not None:
-            info["events"] = summarize_events(days, data, started, morning.timestamp(reports["checkedUtc"]),
+            info["events"] = summarize_events(days, data, started, checked,
                                                event_digest, previous_event_digest)
         result["registry"] = info
     return result

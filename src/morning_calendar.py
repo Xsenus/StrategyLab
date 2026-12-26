@@ -112,8 +112,10 @@ def daily(day, entries, now):
                 firstCompleteUtc=complete["observedUtc"] if complete else None, checks=checks)
 
 
-def review(root, index, digest, first, *, include_jobs=False):
-    now = morning.utc_clock()
+def review(root, index, digest, first, *, include_jobs=False, checked=None):
+    # With a control journal, use its read time even if a deadline passes
+    # while restoring the first month. The standalone command samples UTC here.
+    now = morning.utc_clock() if checked is None else checked
     root = root.resolve()
     folder = index.resolve().parent
     book = json.loads(verified(index, digest), object_pairs_hook=morning.unique)

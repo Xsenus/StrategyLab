@@ -73,7 +73,7 @@ class PilotRegistryTests(unittest.TestCase):
     def export(self):
         return encode(dict(schema=1, jobs=self.jobs, results=self.results))
 
-    def review(self, failure=None, flags=None, *, snapshots=None):
+    def review(self, failure=None, flags=None, *, snapshots=None, control_time=NOW):
         data = self.export()
         self.path.write_bytes(data)
         book = dict(schema="morning-calendar-v1", firstDay=str(FIRST.date()),
@@ -88,7 +88,7 @@ class PilotRegistryTests(unittest.TestCase):
             flags = ["--registry", str(self.path), "--registry-sha256", sha(data)]
         stdout, stderr = StringIO(), StringIO()
         with patch.object(morning, "utc_clock", return_value=NOW), \
-                patch.object(observation, "clock", return_value=NOW), \
+                patch.object(observation, "clock", return_value=control_time), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             code = pilot_review.main(args + flags)
         if failure is not None:
@@ -345,6 +345,20 @@ class PilotRegistryTests(unittest.TestCase):
         result = self.review(flags=self.event_flags(entries))
         self.assertEqual(result["registry"]["events"]["rejected"], 1)
         self.assertEqual(result["calendar"][0]["events"]["rejected"], 1)
+
+    def test_later_clock_cannot_advance_events_or_registry_cutoff(self):
+        event = dict(event="one", kind="origin", job=self.final["id"], source="manual",
+                     at="2026-11-01T03:00:00.0000001Z")
+        self.review("PILOT_EVENTS_FUTURE", self.event_flags([event]), control_time=FIRST)
+        event.update(at=FIRST.isoformat())
+        result = self.review(flags=self.event_flags([event]), control_time=FIRST)
+        self.assertEqual(result["checkedUtc"], FIRST.isoformat())
+        self.assertEqual(result["calendar"][0]["events"]["source"], "manual")
+        later = "2026-11-01T03:00:00.000001Z"
+        self.jobs[0]["updated_at"] = later
+        self.results[0]["created_at"] = later
+        self.review("PILOT_REGISTRY_MISMATCH 2026-11-01", control_time=FIRST)
+        self.assertEqual(self.review()["calendar"][0]["registryState"], "completed")
 
     def test_event_versions_and_time_must_be_valid_before_display(self):
         origin = dict(event="one", kind="origin", job=self.final["id"], source="scheduled",
