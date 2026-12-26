@@ -8,7 +8,8 @@ import sys
 import numpy as np
 
 from dataset import require_id
-from search import calculation_key, classify, compact, folds, grid, maxima, protocol, report_header
+from indicators import strategy
+from search import calculation_key, classify, compact, decisions, folds, grid, maxima, protocol, replay, report_header
 from search_checkpoint import BLOCK, Checkpoints, verify_account
 from search_storage import publish_report
 from vision import DAY, DataError, SCORE, STOP, VALIDATION_END, sha
@@ -112,6 +113,7 @@ class Receiver:
         self.begin, self.end = interval(spec)
         self.cache = Checkpoints(root / "search", calculation_key(spec, version),
                                  self.choices, (self.end - self.begin).days, record_error="AUDIT_GRID_REPLY")
+        self.benchmarks = {}
         self.records = self.cache.load()
         for index, record in self.records.items():
             self.check_record(index, record)
@@ -158,6 +160,35 @@ class Receiver:
         check_detail(detail, self.begin, self.cache.days)
         verify_account(row, detail, self.begin, self.cache.days, bars=self.series[symbol],
                        delta=delta, windows=folds() if self.validation else (), code="AUDIT_GRID_REPLY")
+        self.check_scenarios(index, row, detail)
+
+    def check_scenarios(self, index, row, detail):
+        # Use the pinned calendar and the requested rule, never the worker's
+        # operation dates or rounded chart. A delayed signal can even change
+        # which orders are blocked on non-tradable days.
+        symbol, family, period, _ = self.choices[index]
+        bars = self.series[symbol]
+        closes = [bar["close"] for bar in bars]
+        prices = list(map(float, closes))
+        tradable = [bar["tradable"] == "true" for bar in bars]
+        first = len(bars) - self.cache.days
+        weights = decisions(closes, family, period, True) if self.validation else strategy(bars, family, period)
+        if symbol not in self.benchmarks:
+            self.benchmarks[symbol] = {
+                fee: replay(prices, [1] * len(bars), tradable, first, fee)[3] for fee in (10, 20)
+            }
+
+        metrics, ledger, _, _ = replay(prices, weights, tradable, first, 10)
+        require(compact(metrics) == compact(detail["metrics"]))
+        expected = [(bars[i]["day_utc"], event["action"]) for i, event in enumerate(ledger, first)
+                    if event["action"] in ("BUY", "SELL", "BLOCKED")]
+        require(expected == [(trade["day"], trade["action"]) for trade in detail["trades"]])
+
+        for key, targets, fee in (("stress", weights, 20), ("late", [0] + weights[:-1], 10)):
+            metrics, _, _, returns = replay(prices, targets, tradable, first, fee)
+            require(compact(metrics) == compact(detail[key]))
+            excess = returns - self.benchmarks[symbol][fee]
+            require(row[key] == float(excess.mean() * 10_000))
 
     def block(self, start, data):
         records = self.cache.decode(data, start)
