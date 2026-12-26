@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+import stat
 import sys
 from contextlib import closing
 from datetime import UTC, datetime
@@ -20,6 +21,23 @@ from vision import DAY, STOP, SYMBOLS, VALIDATION_END, DataError, encode, sha, u
 
 
 PINS = {"packet", "dataset", "search", "comparison", "lean"}
+DEMO_MARKER = "SYNTHETIC-DEMO.txt"
+
+
+def check_scope(root, scope):
+    """Only an absent marker permits research. Never follow or read an operator's note."""
+    if scope not in ("demo", "research"):
+        raise DataError("DECISION_SCOPE")
+    try:
+        info = (root / DEMO_MARKER).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise DataError("DECISION_SCOPE") from exc
+    if (scope != "demo" or not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise DataError("DECISION_SCOPE")
+    return True
 
 
 def fixed_fields(plan):
@@ -51,9 +69,8 @@ def metadata(path, digest):
 
 def refusal(root, packet_id, scope):
     """Use only the three pinned metadata files. No price loader or latest pointer."""
-    if scope not in ("demo", "research"):
-        raise DataError("DECISION_SCOPE")
     root = root.resolve()
+    check_scope(root, scope)
     plan = protocol()
     path = root / "reports" / "review" / PLAN_SHA / "packet.json"
     packet = metadata(path, require_id(packet_id))
@@ -137,6 +154,7 @@ def unpack(row):
 
 def _insert(root, body):
     proposed = unpack((PLAN_SHA, body, sha(body)))
+    check_scope(root, proposed["scope"])
     with closing(sqlite3.connect(path_for(root), timeout=10)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS refusal (
             protocol TEXT PRIMARY KEY NOT NULL, body BLOB NOT NULL, digest TEXT NOT NULL)""")
@@ -147,6 +165,7 @@ def _insert(root, body):
         saved = unpack(row)
         if saved != dict(proposed, recorded_utc=saved["recorded_utc"], receipt=saved["receipt"]):
             raise DataError("DECISION_CONFLICT")
+        check_scope(root, saved["scope"])
         return saved
 
 
@@ -160,7 +179,10 @@ def history(root):
     if not path.exists():
         return []
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        return [unpack(r) for r in db.execute("SELECT protocol,body,digest FROM refusal ORDER BY rowid")]
+        entries = [unpack(r) for r in db.execute("SELECT protocol,body,digest FROM refusal ORDER BY rowid")]
+    for entry in entries:
+        check_scope(root, entry["scope"])
+    return entries
 
 
 def verify(root, packet_id, scope, receipt):
@@ -199,7 +221,7 @@ def report_paths(saved):
 
 
 def verify_backup(root, packet_id, scope, receipt):
-    """A portable copy contains JSON only. No SQL or input database is needed."""
+    """Check portable metadata without opening a database."""
     root = root.resolve()
     require_id(packet_id)
     require_id(receipt)
@@ -221,6 +243,7 @@ def transfer(root, target, packet_id, scope, receipt, *, restore):
     if (not target.parent.is_dir() or target.is_relative_to(root)
             or root.is_relative_to(target)):
         raise DataError("DECISION_DESTINATION")
+    marked = check_scope(root, scope)
     if restore:
         checked = verify_backup(root, packet_id, scope, receipt)
     else:
@@ -235,6 +258,8 @@ def transfer(root, target, packet_id, scope, receipt, *, restore):
 
     with TemporaryDirectory(dir=target.parent, prefix=".pending-") as tmp:
         stage = Path(tmp)
+        if marked:
+            (stage / DEMO_MARKER).write_bytes(b"StrategyLab synthetic data (DEMO)\n")
         for name, digest in report_paths(checked).items():
             data = verified(local_file(root / name), digest)
             (stage / name).parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +270,8 @@ def transfer(root, target, packet_id, scope, receipt, *, restore):
         else:
             (stage / "decision.json").write_bytes(body)
             result = verify_backup(stage, packet_id, scope, receipt)
+        if check_scope(root, scope) != marked or check_scope(stage, scope) != marked:
+            raise DataError("DECISION_SCOPE")
         publish_new(stage, target, "DECISION_DESTINATION")
     return dict(result, status="RESTORED" if restore else "BACKED_UP")
 

@@ -55,6 +55,51 @@ class DecisionFixture:
 
 
 class DecisionJournal(DecisionFixture, unittest.TestCase):
+    def test_marked_data_can_only_be_recorded_as_demo(self):
+        packet = self.publish()
+        (self.root / "SYNTHETIC-DEMO.txt").touch()
+        with patch.object(journal.sqlite3, "connect", side_effect=AssertionError("opened journal")), \
+                self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+            journal.record(self.root, packet, "research")
+        self.assertFalse(journal.path_for(self.root).exists())
+        saved = journal.record(self.root, packet, "demo")
+        self.assertEqual(journal.history(self.root), [saved])
+
+    def test_research_history_rechecks_marker_without_changing_decision(self):
+        packet = self.publish()
+        saved = journal.record(self.root, packet, "research")
+        path = journal.path_for(self.root)
+        before = path.read_bytes()
+        (self.root / "SYNTHETIC-DEMO.txt").touch()
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertEqual(journal.main(["--root", str(self.root), "history"]), 3)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(json.loads(err.getvalue()), {"error": "DECISION_SCOPE"})
+        with self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+            journal.verify(self.root, packet, "research", saved["receipt"])
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_unreadable_marker_metadata_is_not_absence(self):
+        packet = self.publish()
+        with patch.object(Path, "lstat", side_effect=PermissionError), \
+                self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+            journal.record(self.root, packet, "research")
+        self.assertFalse(journal.path_for(self.root).exists())
+
+    def test_dangling_marker_cannot_be_ignored(self):
+        packet = self.publish()
+        marker = self.root / "SYNTHETIC-DEMO.txt"
+        try:
+            marker.symlink_to("missing-note")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Creating symlinks requires a Windows privilege")
+            raise
+        for scope in ("research", "demo"):
+            with self.subTest(scope=scope), self.assertRaisesRegex(DataError, "DECISION_SCOPE"):
+                journal.record(self.root, packet, scope)
+        self.assertFalse(journal.path_for(self.root).exists())
+
     def test_only_metadata_concurrent_idempotent_and_no_reclassification(self):
         self.assertEqual(journal.history(self.root), [])
         packet = self.publish()
