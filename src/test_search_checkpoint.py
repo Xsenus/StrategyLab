@@ -1,6 +1,8 @@
 """Kill and resume an ordinary search without network access or a registry."""
 
 import errno
+import io
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -155,6 +157,86 @@ with patch("search.read_dataset", return_value=candles()):
         with patch.dict(os.environ, STRATEGYLAB_SEARCH_MIB="0"):
             self.assertEqual(digest, search.search(self.root, EXPLORE, VERSION, resume=True))
         self.assertEqual(storage.used_bytes(self.reports), free)
+
+    def test_exact_capacity_staging_error_restores_the_original_block_before_retry(self):
+        block = self.crash()
+        saved = block.read_bytes()
+        clean = self.root / "independent"
+        digest = search.search(clean, EXPLORE, VERSION)
+        stranger = self.reports / ".resume-other"
+        stranger.write_bytes(b"untouched")
+        report_bytes = storage.used_bytes(clean / "search") + stranger.stat().st_size
+        # A checkpoint includes deltas and can be larger than the report.
+        quota = max(report_bytes, storage.used_bytes(self.reports))
+        write = Path.write_bytes
+
+        def fail_summary(path, data):
+            if path.name == "summary.json":
+                self.assertFalse(block.exists())
+                self.assertTrue(any(path.parent.glob("BTC-*.json")))
+                raise OSError(errno.ENOSPC, "simulated")
+            return write(path, data)
+
+        with patch.object(storage, "limits", return_value=(quota, 0)):
+            with patch.object(Path, "write_bytes", fail_summary):
+                with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                    search.search(self.root, EXPLORE, VERSION, resume=True)
+            self.assertEqual(block.read_bytes(), saved)
+            self.assertFalse(any(p.is_dir() for p in self.reports.iterdir()))
+            self.assertLessEqual(storage.used_bytes(self.reports), quota)
+            with patch("search.strategy", wraps=search.strategy) as calc:
+                self.assertEqual(search.search(self.root, EXPLORE, VERSION, resume=True), digest)
+                self.assertEqual([call.args[2] for call in calc.call_args_list], [13, 14])
+        self.assertEqual(stranger.read_bytes(), b"untouched")
+        self.assertFalse(block.exists())
+        self.assertEqual(storage.used_bytes(self.reports), report_bytes)
+        for file in (clean / "search" / digest).iterdir():
+            self.assertEqual((self.reports / digest / file.name).read_bytes(), file.read_bytes())
+
+    def test_directory_probe_preserves_other_io_errors(self):
+        cache = search.Checkpoints(self.reports, VERSION, [], 0)
+        error = OSError(errno.EIO, "io")
+        with patch.object(Path, "is_dir", side_effect=error):
+            with self.assertRaises(OSError) as caught:
+                cache.load()
+        self.assertIs(caught.exception, error)
+        self.assertFalse(self.reports.exists())
+
+    def test_worker_reports_disk_limit_on_restart_and_reuses_the_saved_block(self):
+        block = self.crash()
+        original = block.read_bytes()
+        open_file = Path.open
+
+        def fail_lock(path, *args, **kwargs):
+            if path == self.reports / ".publish.lock":
+                raise OSError(errno.ENOSPC, "private")
+            return open_file(path, *args, **kwargs)
+
+        is_dir = Path.is_dir
+
+        def fail_probe(path):
+            if path == self.reports:
+                raise OSError(errno.ENOSPC, "private")
+            return is_dir(path)
+
+        request = json.dumps({"spec": EXPLORE, "dataset": VERSION})
+        for operation, fail in (("is_dir", fail_probe), ("open", fail_lock)):
+            with self.subTest(operation=operation):
+                with patch.object(Path, operation, fail), \
+                        patch.object(sys, "argv", ["search.py", "worker", "--root", str(self.root)]), \
+                        patch.object(sys, "stdin", io.StringIO(request)), \
+                        patch.object(sys, "stdout", io.StringIO()) as output, \
+                        patch.object(sys, "stderr", io.StringIO()) as errors:
+                    self.assertEqual(search.main(), 3)
+                self.assertEqual(errors.getvalue(), "DISK_LIMIT\n")
+                self.assertTrue(all(line.isdecimal() and len(line) <= 2 for line in output.getvalue().splitlines()))
+                self.assertEqual(block.read_bytes(), original)
+                self.assertFalse(any(p.is_dir() for p in self.reports.iterdir()))
+        with patch("search.strategy", wraps=search.strategy) as calc:
+            recovered = search.search(self.root, EXPLORE, VERSION, resume=True)
+            self.assertEqual(calc.call_count, 2)
+        self.assertEqual(recovered, search.search(self.root / "clean", EXPLORE, VERSION))
+        self.assertFalse(block.exists())
 
     def test_disk_full_writing_checkpoint_never_exposes_partial_block(self):
         with patch("search_storage.os.fsync", side_effect=OSError(errno.ENOSPC, "disk")):

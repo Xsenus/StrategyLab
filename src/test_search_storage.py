@@ -60,6 +60,43 @@ class SearchStorageTests(unittest.TestCase):
                 storage.publish_report(self.dest, self.files)
         self.assertFalse(self.root.exists())
 
+    def test_quota_errors_before_the_first_checkpoint_write(self):
+        block = self.root / ".resume-example"
+        errors = [OSError(errno.ENOSPC, "private")]
+        if hasattr(errno, "EDQUOT"):
+            errors.append(OSError(errno.EDQUOT, "private"))
+        for code in (39, 112):
+            error = OSError(errno.EIO, "private")
+            error.winerror = code
+            errors.append(error)
+        for error in errors:
+            with self.subTest(stage="directory", error=error), \
+                    patch.object(Path, "mkdir", side_effect=error):
+                with self.assertRaisesRegex(DataError, "^DISK_LIMIT$") as caught:
+                    storage.save_block(block, b"example")
+                self.assertIs(caught.exception.__cause__, error)
+        self.assertFalse(self.root.exists())
+        for stage in ("try_lock", "capacity"):
+            with self.subTest(stage=stage), \
+                    patch.object(storage, stage, side_effect=OSError(errno.ENOSPC, "private")):
+                with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                    storage.save_block(block, b"example")
+                self.assertFalse(block.exists())
+        self.assertTrue(storage.save_block(block, b"example"))
+        self.assertEqual(block.read_bytes(), b"example")
+
+    def test_checkpoint_disk_errors_are_distinct_from_contention_and_io_failure(self):
+        block = self.root / ".resume-example"
+        with patch.object(storage, "LOCK_TIMEOUT", 0):
+            with self.assertRaisesRegex(DataError, "^DISK_BUSY$"):
+                storage.save_block(block, b"example")
+        for code in (errno.EIO, errno.EACCES):
+            with self.subTest(code=code), patch.object(Path, "open", side_effect=OSError(code, "private")):
+                with self.assertRaises(OSError) as caught:
+                    storage.save_block(block, b"example")
+                self.assertEqual(caught.exception.errno, code)
+        self.assertFalse(block.exists())
+
     def test_out_of_space_during_staging(self):
         with patch.object(Path, "write_bytes", side_effect=OSError(errno.ENOSPC, "private")):
             with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
@@ -67,6 +104,189 @@ class SearchStorageTests(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.assertEqual(list(self.root.glob(".pending-*")), [])
         storage.publish_report(self.dest, self.files)
+
+    def test_reclaim_keeps_unneeded_blocks_until_publication(self):
+        first, second = self.root / ".resume-first", self.root / ".resume-second"
+        self.root.mkdir()
+        first.write_bytes(b"short")
+        second.write_bytes(b"somewhat longer")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        real_publish = storage.publish
+
+        def inspect(directory, files):
+            self.assertEqual(first.read_bytes(), b"short")
+            self.assertFalse(second.exists())
+            return real_publish(directory, files)
+
+        with patch.object(storage, "limits", return_value=(storage.MIB + 5, 0)), \
+                patch.object(storage, "publish", side_effect=inspect):
+            storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertFalse(first.exists() or second.exists())
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+
+    def test_cleanup_rechecks_remaining_block_after_publication_and_reuse(self):
+        self.root.mkdir()
+        keep = self.root / ".resume-short"
+        large = self.root / ".resume-large"
+        real_publish = storage.publish
+
+        def collide(directory, files):
+            self.assertFalse(large.exists())
+            self.assertEqual(keep.read_bytes(), b"first")
+            real_publish(directory, files)
+            incoming = self.root / "incoming"
+            incoming.write_bytes(b"other")  # Same length, different contents.
+            incoming.replace(keep)
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.assertEqual(self.dest.exists(), existing)
+                keep.write_bytes(b"first")
+                blocks = {keep: storage.sha(b"first")}
+                if not existing:
+                    large.write_bytes(b"longer")
+                    blocks[large] = storage.sha(b"longer")
+                budget = 0 if existing else storage.MIB + 5
+                with patch.object(storage, "limits", return_value=(budget, 0)), \
+                        patch.object(storage, "publish", side_effect=collide):
+                    with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                        storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertEqual(keep.read_bytes(), b"other")
+                self.assertFalse(large.exists())
+                self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, self.files)
+                with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                    storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertEqual(keep.read_bytes(), b"other")
+                keep.unlink()
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+
+    def test_cleanup_rejects_link_to_identical_block_bytes(self):
+        self.root.mkdir()
+        target = self.root / "target"
+        target.write_bytes(b"same")
+        link = self.root / "incoming"
+        try:
+            link.symlink_to(target)
+        except (NotImplementedError, OSError):
+            self.skipTest("symlinks unavailable")
+        block = self.root / ".resume-saved"
+        block.write_bytes(b"same")
+        real_publish = storage.publish
+
+        def collide(directory, files):
+            real_publish(directory, files)
+            link.replace(block)
+
+        with patch.object(storage, "publish", side_effect=collide):
+            with self.assertRaisesRegex(DataError, "^CHECKPOINT_INVALID$"):
+                storage.publish_report(self.dest, {"summary.json": b"{}"}, blocks={block: storage.sha(b"same")})
+        self.assertTrue(block.is_symlink())
+        self.assertEqual(target.read_bytes(), b"same")
+        self.assertEqual((self.dest / "summary.json").read_bytes(), b"{}")
+
+    def test_reclaim_undo_does_not_replace_a_new_file_or_hide_original_error(self):
+        self.root.mkdir()
+        block = self.root / ".resume-block"
+        block.write_bytes(b"original")
+        blocks = {block: storage.sha(b"original")}
+        failure = OSError(errno.EIO, "write")
+
+        def collision(fd):
+            # A competing file arrives after the absence check, before rename.
+            self.assertFalse(block.exists())
+            block.write_bytes(b"new")
+
+        with patch.object(storage, "publish", side_effect=failure), \
+                patch.object(storage.os, "fsync", side_effect=collision):
+            with self.assertRaises(OSError) as caught:
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(block.read_bytes(), b"new")
+        self.assertEqual(list(self.root.glob(".pending-*")), [])
+
+    def test_reclaim_undo_continues_after_one_failed_write(self):
+        self.root.mkdir()
+        first, second = self.root / ".resume-a", self.root / ".resume-b"
+        first.write_bytes(b"larger")
+        second.write_bytes(b"small")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        with patch.object(storage, "publish", side_effect=OSError(errno.ENOSPC, "full")), \
+                patch.object(storage.os, "fsync", side_effect=[OSError(errno.EIO, "io"), None]):
+            with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertFalse(first.exists())
+        self.assertEqual(second.read_bytes(), b"small")
+        self.assertEqual(list(self.root.glob(".pending-*")), [])
+        self.assertFalse(self.dest.exists())
+
+    def test_reclaim_does_not_recreate_blocks_after_successful_rename(self):
+        self.root.mkdir()
+        block = self.root / ".resume-saved"
+        block.write_bytes(b"saved")
+        blocks = {block: storage.sha(b"saved")}
+        original = Path.read_bytes
+
+        def read_back(path):
+            if path.parent == self.dest:
+                raise OSError(errno.EIO, "read")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", read_back), patch.object(storage, "_restore_blocks") as undo:
+            with self.assertRaises(OSError):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+            undo.assert_not_called()
+        self.assertFalse(block.exists())
+        storage.publish_report(self.dest, self.files)
+        self.assertEqual(storage.used_bytes(self.root), storage.MIB)
+
+    def test_reclaim_undo_rechecks_quota_and_reserve(self):
+        self.root.mkdir()
+        block = self.root / ".resume-block"
+        outsider = self.root / ".pending-other"
+        blocks = {block: storage.sha(b"saved")}
+        for constraint in ("budget", "reserve"):
+            with self.subTest(constraint=constraint), patch.object(storage.shutil, "disk_usage") as disk:
+                disk.return_value.free = 2 * storage.MIB
+                block.write_bytes(b"saved")
+
+                def fail(directory, files):
+                    self.assertFalse(block.exists())
+                    if constraint == "budget":
+                        outsider.write_bytes(b"x" * storage.MIB)
+                    else:
+                        disk.return_value.free = storage.MIB + 4
+                    raise OSError(errno.ENOSPC, "full")
+
+                with patch.object(storage, "publish", side_effect=fail), \
+                        patch.object(storage, "limits", return_value=(storage.MIB, storage.MIB)):
+                    with self.assertRaisesRegex(DataError, "^DISK_LIMIT$"):
+                        storage.publish_report(self.dest, self.files, blocks=blocks)
+                self.assertFalse(block.exists())
+                self.assertFalse(self.dest.exists())
+                if constraint == "budget":
+                    self.assertEqual(outsider.stat().st_size, storage.MIB)
+                    outsider.unlink()
+
+    def test_reclaim_failure_halfway_through_restores_retired_blocks(self):
+        self.root.mkdir()
+        first, second = self.root / ".resume-a", self.root / ".resume-b"
+        first.write_bytes(b"larger")
+        second.write_bytes(b"small")
+        blocks = {p: storage.sha(p.read_bytes()) for p in (first, second)}
+        unlink = Path.unlink
+
+        def fail(path, *args, **kwargs):
+            if path == second:
+                self.assertFalse(first.exists())
+                raise PermissionError(errno.EACCES, "in use")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail):
+            with self.assertRaises(PermissionError):
+                storage.publish_report(self.dest, self.files, blocks=blocks)
+        self.assertEqual(first.read_bytes(), b"larger")
+        self.assertEqual(second.read_bytes(), b"small")
+        self.assertFalse(self.dest.exists())
 
     def test_two_writers_share_one_budget(self):
         ready = Barrier(2)
