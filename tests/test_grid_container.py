@@ -16,10 +16,10 @@ from search import FIXED
 
 if sys.platform == "win32":
     import model_windows as sandbox
+    from grid_exchange import Receiver
+    from grid_windows import stage_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("atomic_directory", "contracts", "dataset", "history", "indicators", "lab", "lean_sma",
-           "portfolio", "qt_reference", "search", "search_checkpoint", "search_storage", "vision")
 EXPLORE = dict(mode="explore", symbol="ALL", family="sma", min=20, max=50, step=10)
 
 # Executed only in the temporary runtime. All relative names are fixed by the test.
@@ -33,7 +33,7 @@ from model_windows import _verify_container
 
 _verify_container()
 sys.path.insert(0, str(Path.cwd() / "src"))
-import search
+import grid_entry
 
 
 def denied(path, access):
@@ -50,16 +50,15 @@ def denied(path, access):
 
 request = json.loads(Path("inputs.json").read_bytes())
 files = request["files"]
-print(json.dumps({
+Path("study/search/rights.json").write_text(json.dumps({
     "write": [denied(item, 2) for item in files],
     "append": [denied(item, 4) for item in files],
     "read": [denied(item, 1) for item in request["neighbors"]],
     "control": [denied("study/search/marker", mode) for mode in (1, 2, 4)],
     "executeDenied": denied("study/search/marker", 32),
     "setting": "STRATEGYLAB_PASSWORD" in os.environ,
-}), flush=True)
-sys.argv = ["search.py", "worker", "--root", "study"]
-sys.exit(search.main())
+}), encoding="ascii")
+sys.exit(grid_entry.main())
 """
 
 
@@ -80,26 +79,11 @@ def create_output(path, sid):
 
 
 def stage_worker(folder):
-    import pandas
-    sandbox.runtime(folder)
-    (folder / "entry.py").rename(folder / "model_windows.py")
-    (folder / "agents_lab.py").unlink()
+    # Use the same read-only calculator and framed output as the queue. An
+    # AppContainer cannot inspect every host ancestor for safe publication.
+    stage_runtime(folder)
+    (folder / "entry.py").rename(folder / "grid_entry.py")
     (folder / "entry.py").write_text(ENTRY, encoding="utf-8")
-    packages = Path(pandas.__file__).resolve().parents[1]
-    for name in ("pandas", "pandas.libs", "dateutil", "pytz"):
-        for path in sandbox._modules(packages / name, {".py", ".pyd", ".dll"}):
-            dest = folder / path.relative_to(packages)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, dest)
-    if (packages / "six.py").is_file():  # Earlier python-dateutil releases.
-        shutil.copyfile(sandbox._direct(packages / "six.py"), folder / "six.py")
-    (folder / "src").mkdir()
-    for module in MODULES:
-        path = sandbox._direct(ROOT / "src" / (module + ".py"))
-        shutil.copyfile(path, folder / "src" / path.name)
-    (folder / "protocol").mkdir()
-    plan = Path("protocol/search-v1.json")
-    shutil.copyfile(sandbox._direct(ROOT / plan), folder / plan)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requires Windows AppContainer")
@@ -167,19 +151,22 @@ class GridContainer(unittest.TestCase):
         create_output(study / "search", sid)
         control = study / "search/marker"
         control.write_bytes(b"TEST")
-        # A full validation grid has a larger test budget than one model call.
-        with (request.open("rb") as source,
-              patch.dict(os.environ, {"STRATEGYLAB_PASSWORD": "TEST"}),
-              patch.object(sandbox, "WALL_SECONDS", 90)):
-            lines = sandbox.launch(folder, sid, source).splitlines()
-        self.assertEqual(json.loads(lines[0]), {
+        series = dataset.read_dataset(snapshot, version, validation=validation)
+        receiver = Receiver(folder / "host", spec, version, lambda _: None, series=series)
+        request.write_bytes(receiver.request())
+        # The positive ACL control is separate from the real report store.
+        # Only the parent can create checkpoints or publish the accepted bytes.
+        with request.open("rb") as source, patch.dict(os.environ, {"STRATEGYLAB_PASSWORD": "TEST"}):
+            sandbox.launch(folder, sid, source, feed=receiver.feed, seconds=90)
+        self.assertEqual({p.name for p in control.parent.iterdir()}, {"marker", "rights.json"})
+        self.assertEqual(json.loads((control.parent / "rights.json").read_bytes()), {
             "write": [True] * 9, "append": [True] * 9,
             "read": [True] * len(neighbors), "control": [False] * 3,
             "executeDenied": True, "setting": False,
         })
         self.assertEqual(control.read_bytes(), b"TEST")
-        self.assertEqual(lines[-1].decode(), digest)
-        report = study / "search" / digest
+        self.assertEqual(receiver.publish(), digest)
+        report = folder / "host/search" / digest
         self.assertEqual({p.name for p in report.iterdir()}, set(expected))
         for name, body in expected.items():
             self.assertEqual((report / name).read_bytes(), body, name)
