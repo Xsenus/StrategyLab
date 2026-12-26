@@ -1,5 +1,7 @@
 """Synthetic archive and files. No database or credentials required."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -42,6 +44,128 @@ class RegistryBackup(unittest.TestCase):
 
     def data(self):
         return json.dumps(self.archive).encode()
+
+    def cli(self, *options, action="verify", code=3):
+        data = self.data()
+        archive = self.root / "private-name.registry.local.json"
+        archive.write_bytes(data)
+        args = ["registry_backup.py", action, "--root", str(self.root), "--file", str(archive),
+                "--sha256", vision.sha(data), *options]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", args), redirect_stdout(out), redirect_stderr(err), \
+                patch.object(backup, "database", side_effect=AssertionError):
+            try:
+                status = backup.main()
+            except SystemExit as error:
+                status = error.code
+        self.assertEqual(status, code, err.getvalue())
+        self.assertEqual((out if code else err).getvalue(), "")
+        self.assertEqual(archive.read_bytes(), data)
+        if code != 2:
+            return json.loads((err if code else out).getvalue())
+
+    def test_locate_is_read_only_opt_in_and_preserves_receipts(self):
+        self.assertEqual(self.cli(code=0), self.cli("--locate", code=0))
+        for action in ("export", "drill"):
+            self.cli("--locate", action=action, code=2)
+        cancelled = dict(self.job, id=str(uuid.uuid4()), state="cancelled", fingerprint=None)
+        self.archive["jobs"].insert(0, cancelled)
+        with patch.dict(self.job, error="PRIVATE-VALUE"):
+            self.assertEqual(self.cli(), {"error": "REGISTRY_ERROR"})
+            self.assertEqual(self.cli("--locate"), dict(error="REGISTRY_ERROR",
+                                                       location=dict(archive="current", job=2)))
+        with patch.dict(self.result, digest="../PRIVATE-VALUE"):
+            self.assertEqual(self.cli("--locate"), dict(error="INVALID_ID",
+                                                       location=dict(archive="current", job=2, result=1)))
+        self.assertEqual(self.cli("--locate", code=0)["status"], "VERIFIED")
+
+    def test_locate_names_each_snapshot_and_report_member_without_absolute_paths(self):
+        release = self.root / "versions" / self.version
+        files = [release / "manifest.json", release / "quality.json"]
+        for snapshot in (self.root / "snapshots").iterdir():
+            files.extend(snapshot / name for name in ("source.csv", "manifest.json", "bars.csv"))
+        files.extend((self.report / "summary.json", self.report / "ETH-rsi-20.json"))
+        for path in files:
+            relative = path.relative_to(self.root).as_posix()
+            expected = dict(archive="current", job=1, file=relative)
+            if path.parent == self.report:
+                expected["result"] = 1
+                if path.name != "summary.json":
+                    expected["row"] = 1
+            saved = path.read_bytes()
+            try:
+                path.write_bytes(saved + b"bad")
+                with self.subTest(file=relative):
+                    self.assertEqual(self.cli(), {"error": "DIGEST_MISMATCH"})
+                    self.assertEqual(self.cli("--locate"), dict(error="DIGEST_MISMATCH", location=expected))
+                    path.unlink()
+                    self.assertEqual(self.cli("--locate"), dict(error="REGISTRY_INVALID", location=expected))
+            finally:
+                path.write_bytes(saved)
+        self.assertEqual(self.cli("--locate", code=0)["status"], "VERIFIED")
+
+    def test_locate_compares_old_and_new_positions_and_identifies_the_corrupt_archive(self):
+        previous = self.root / "private-previous.registry.local.json"
+        other = dict(self.job, id=str(uuid.uuid4()), state="failed", progress=5, fingerprint=None)
+
+        def compare(jobs, *, pin=None):
+            data = vision.encode(dict(self.archive, jobs=jobs))
+            previous.write_bytes(data)
+            return self.cli("--locate", "--previous-registry", str(previous),
+                            "--previous-sha256", pin or vision.sha(data))
+
+        self.assertEqual(compare([self.job], pin="0" * 64),
+                         dict(error="DIGEST_MISMATCH", location=dict(archive="previous")))
+        self.assertEqual(compare([self.job, dict(other, progress=110)]),
+                         dict(error="REGISTRY_JOB", location=dict(archive="previous", job=2)))
+        self.assertEqual(compare([self.job, other]), dict(error="TRIAL_REGISTRY_CHANGED",
+                         location=dict(archive="previous", job=2, change="missing")))
+        self.archive["jobs"].insert(0, dict(other, progress=10))
+        self.assertEqual(compare([self.job, other]), dict(error="TRIAL_REGISTRY_CHANGED",
+                         location=dict(archive="previous", job=2, change="changed", field="progress", currentJob=1)))
+        previous.write_bytes(vision.encode(self.archive))
+        pin = vision.sha(previous.read_bytes())
+        with patch.dict(self.result, created_at="2026-03-01T04:30:58+00:00"):
+            changed = self.cli("--locate", "--previous-registry", str(previous), "--previous-sha256", pin)
+            self.assertEqual(changed, dict(error="TRIAL_REGISTRY_CHANGED", location=dict(
+                archive="previous", result=1, change="changed", field="created_at", currentResult=1)))
+
+    def test_locate_does_not_blame_an_earlier_file_for_bad_snapshot_metadata(self):
+        manifest = self.root / "versions" / self.version / "manifest.json"
+        release = json.loads(manifest.read_bytes())
+        last = sorted(release["series"])[-1]
+        release["series"][last]["id"] = "../PRIVATE"
+        raw = vision.encode(release)
+        version = vision.sha(raw)
+        folder = manifest.parent.parent / version
+        folder.mkdir()
+        (folder / "manifest.json").write_bytes(raw)
+        (folder / "quality.json").write_bytes((manifest.parent / "quality.json").read_bytes())
+        with patch.dict(self.job, dataset=version):
+            self.assertEqual(self.cli("--locate"), dict(error="INVALID_ID", location=dict(archive="current", job=1)))
+
+    def test_locate_distinguishes_summary_fields_and_trade_numbers(self):
+        row = self.summary["rows"][0]
+        name = row["id"] + ".json"
+        for field in ("dd", "fee"):
+            changed = dict(row)
+            detail = json.loads((self.report / name).read_bytes())
+            loc = dict(archive="current", job=1, result=1, row=1, field=field)
+            if field == "dd":
+                changed[field] += 1
+            else:
+                loc["trade"] = len(detail["trades"])
+                detail["trades"][-1]["fee"] = -1
+            changed["hash"] = vision.sha(vision.encode(detail))
+            data = json.dumps(dict(self.summary, rows=[changed]), indent=1).encode()
+            digest = vision.sha(data)
+            folder = self.report.parent / digest
+            folder.mkdir()
+            (folder / "summary.json").write_bytes(data)
+            (folder / name).write_bytes(vision.encode(detail))
+            loc["file"] = f"search/{digest}/{name}"
+            with patch.dict(self.result, digest=digest), self.subTest(field=field):
+                self.assertEqual(self.cli("--locate"), dict(error="REGISTRY_METRICS", location=loc))
 
     def test_exact_copy_verify_and_rollback_acknowledgement(self):
         target = self.root / "one.registry.local.json"
