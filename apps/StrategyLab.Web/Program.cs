@@ -16,6 +16,13 @@ if (args.Contains("--queue"))
         Environment.ExitCode = 2;
         return;
     }
+    // A missing or misspelled test database must never select the dev queue.
+    if (Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != database)
+    {
+        Console.Error.WriteLine("QUEUE_DATABASE_REQUIRED");
+        Environment.ExitCode = 2;
+        return;
+    }
     try
     {
         bool stopped = args[1].ToLowerInvariant() switch
