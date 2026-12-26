@@ -92,12 +92,15 @@ def source(root, version, symbol, bars, *, verify_archives=False, validation=Fal
             else:
                 require(NUMBER.fullmatch(raw) and Decimal(raw) == Decimal(bar[field]), "EXPLAIN_SOURCE")
 
+    demo = manifest.get("demo", False)
+    require(type(demo) is bool, "EXPLAIN_SOURCE")
     archives = {}
     if verify_archives:
         root = root.resolve(strict=True)
     require(isinstance(item["pages"], list) and len(item["pages"]) == len(list(months(validation))),
             "EXPLAIN_ARCHIVE")
     for month, page in zip(months(validation), item["pages"], strict=True):
+        require(page.get("demo", False) is demo, "EXPLAIN_SOURCE")
         first = max(month, START)
         last = month.replace(day=calendar.monthrange(month.year, month.month)[1])
         require(page["first"] == str(first) and page["last"] == str(last)
@@ -110,6 +113,8 @@ def source(root, version, symbol, bars, *, verify_archives=False, validation=Fal
                   file=(folder / "source.csv").as_posix(), sourceSha256=snapshot["source_sha256"],
                   barsSha256=snapshot["bars_sha256"], createdUtc=manifest["created_utc"],
                   publicationUtc=None, author=None, archives=archives)
+    if demo:
+        result.update(demo=True, author="StrategyLab · DEMO")
     if verify_archives:
         count = sum(entry["rows"] for entry in archives.values())
         require(count == len(bars), "EXPLAIN_ARCHIVE_ROWS")

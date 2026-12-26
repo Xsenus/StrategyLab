@@ -35,6 +35,19 @@ class PublicationTests(unittest.TestCase):
                 search(Path(tmp), SPEC, VERSION)
             self.assertEqual(list(Path(tmp).rglob("*.json")), [])
 
+    def test_synthetic_source_survives_second_interpreter_and_training_window(self):
+        from dataset import Series
+
+        series = Series(candles())
+        series.demo = True
+        self.assertIs(json.loads(audit.freeze(series, SPEC, [], VERSION))["demo"], True)
+        with tempfile.TemporaryDirectory() as tmp, patch("search.read_dataset", return_value=series):
+            key = search(Path(tmp), SPEC, VERSION)
+            report = json.loads((Path(tmp) / "search" / key / "summary.json").read_bytes())
+        self.assertTrue(report["source"].startswith("DEMO"))
+        self.assertTrue(all(row["proposal"]["source"].startswith("DEMO") for row in report["rows"]))
+        self.assertNotIn("Binance", json.dumps(report))
+
     def test_frozen_calendar_and_training_boundary(self):
         series = candles()
         series[SYMBOLS[1]][-1]["extra"] = "excluded-column"

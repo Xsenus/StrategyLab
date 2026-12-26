@@ -250,7 +250,11 @@ def read_results(root, job, series=None):
             ), "MORNING_MEAN")
         else:
             require(totals["meanEdge"] is None, "MORNING_MEAN")
-    return study["model"], ideas
+    source = summary.get("source", "")
+    require(isinstance(source, str), "MORNING_SOURCE")
+    if series is not None:
+        require(source.startswith("DEMO") == getattr(series, "demo", False), "MORNING_SOURCE")
+    return study["model"], ideas, source.startswith("DEMO")
 
 
 def safe_text(value):
@@ -346,7 +350,8 @@ def prepare(root, state_file, digest, day, demo, *, snapshot=None):
         require(job["dataset"] == snapshot, "MORNING_SNAPSHOT_ID")
         series = load_snapshot(root, snapshot)
     if status == "completed":
-        model, ideas = read_results(root, job, series)
+        model, ideas, synthetic = read_results(root, job, series)
+        demo = demo or synthetic
         status = "COMPLETE" if model else "CONTROL_ONLY"
     # Retain only the selected job. Never export unrelated data from /api/state.
     fields = ("id", "state", "attempts", "progress", "error", "dataset", "digest", "variants",

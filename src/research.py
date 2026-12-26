@@ -162,7 +162,7 @@ def select_candidates(pool, training, seed, *, model_factory=None):
     return [dict(item) for item in picks], True
 
 
-def plan_night(series, spec, previous, replay, progress, *, dataset, model_factory=None):
+def plan_night(series, spec, previous, replay, progress, *, dataset, model_factory=None, demo=False):
     if set(series) != set(SYMBOLS) or any(len(bars) != TRAIN_END for bars in series.values()):
         raise DataError("AUDIT_TRAINING_LEAK")
     if set(spec) != set(NIGHT) | {"day"} or spec != {**NIGHT, "day": spec["day"]}:
@@ -189,7 +189,7 @@ def plan_night(series, spec, previous, replay, progress, *, dataset, model_facto
             **pick,
             hypothesis="Проверяем продолжение роста, когда " + mechanism + ".",
             falsifier="Сравнить с удержанием при двойных расходах и дополнительной задержке.",
-            source="StrategyLab · indicators.py · Binance Vision (2019)",
+            source=("DEMO · indicators.py · 2019" if demo else "StrategyLab · indicators.py · Binance Vision (2019)"),
             day=spec["day"],
             passport=passport(c, spec["day"], catalog_id),
         )

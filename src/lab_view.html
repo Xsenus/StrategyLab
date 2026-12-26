@@ -17,6 +17,12 @@
     <div class="flex title"><div><h1>Серии экспериментов</h1>
       <p class="muted" id="scope"></p></div><button id="protocol">Скачать протокол</button>
     </div>
+    <nav id="sections" aria-label="Разделы отчёта" hidden>
+      <button aria-controls="overview" aria-pressed="true">Серии</button>
+      <button aria-controls="comparison" aria-pressed="false">Сравнение</button>
+      <button aria-controls="decision" aria-pressed="false" hidden>Решение</button>
+    </nav>
+    <div id="overview">
     <form class="filters" id="filters">
       <label>Серия<select id="series" name="series"><option value="">Все серии</option></select></label>
       <label>Торговая пара<select id="pair" name="pair"><option value="">Обе пары</option><option>BTC/USDT</option><option>ETH/USDT</option></select></label>
@@ -50,6 +56,53 @@
         <div class="flex bottom"><button id="open" class="primary">Карточка опыта</button><a href="#listTitle">К вариантам ↑</a></div>
       </section>
     </div>
+    </div>
+    <section id="comparison" hidden aria-labelledby="compareTitle">
+      <div class="panel content">
+        <div class="flex">
+          <div><h2 id="compareTitle">Устойчивость правила</h2>
+            <p class="muted">Разница с удержанием после затрат, б.п. в день</p></div>
+          <label>Проверочная серия<select id="compareSeries"></select></label>
+        </div>
+        <div class="choices">
+          <label>Основное правило<select id="compareRule"></select></label>
+          <label>Сравнить с<select id="compareTo"></select></label>
+        </div>
+        <div class="flex"><h3>Шесть полугодий</h3>
+          <div id="foldLegend" class="key"></div>
+        </div>
+        <div id="periods"></div>
+        <p class="muted" id="foldInfo"></p>
+      </div>
+      <div class="panel content">
+        <h2>Чувствительность к условиям</h2>
+        <div id="compareMetrics"></div>
+        <p class="muted">Вероятности p учитывают перебор всех 36 вариантов. Основной блок — 14 дней, порог — 0,05. Окна соседних параметров не участвуют в отборе.</p>
+        <div id="compareActions" class="downloads"></div>
+      </div>
+    </section>
+    <section id="decision" hidden aria-labelledby="decisionTitle">
+      <div class="panel content">
+        <div class="flex">
+          <div><p class="muted" id="decisionDate"></p><h2 id="decisionTitle"></h2></div>
+          <span class="locked">2024–2025 · допуск закрыт</span>
+        </div>
+        <p id="decisionReason"></p>
+        <dl id="decisionMetrics"></dl>
+        <h3>Дальнейшие действия</h3>
+        <p id="decisionNext"></p>
+        <details>
+          <summary>Сверка с LEAN и идентификаторы</summary>
+          <p id="reconciliation"></p>
+          <dl id="decisionPins"></dl>
+          <button id="saveReceipt">Скачать проверенную запись</button>
+        </details>
+      </div>
+      <div class="panel content">
+        <h2 id="evidenceTitle"></h2>
+        <div id="observations"></div>
+      </div>
+    </section>
     <footer>Результат учитывает затраты 10 б.п. на сторону. Сравнение с удержанием рассчитано за те же дни в той же паре. Каждое правило проверялось отдельно.</footer>
   </main>
   <dialog id="card" aria-labelledby="caption">
@@ -66,6 +119,7 @@
   </dialog>
   <p id="error" role="alert" hidden>Не удалось прочитать отчёт. Соберите его заново из проверенных файлов.</p>
   <script type="application/json" id="data">SERIES_DATA</script>
+  <script>/* COMPARISON */</script>
   <script>/* SCRIPT */</script>
 </body>
 </html>

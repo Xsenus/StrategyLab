@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Календарь наблюдений · $first – $last · StrategyLab</title>
+  <style>$style</style>
+</head>
+<body>
+  <a href="#main" class="skip">К результатам</a>
+  <header>
+    <div class="shell flex">
+      <div class="brand"><span aria-hidden="true">$mark</span>StrategyLab</div>
+      <strong class="badge">DEMO · Виртуальные счета</strong>
+    </div>
+  </header>
+  <main id="main" class="shell">
+    <div class="flex title">
+      <div>
+        <h1>Календарь наблюдений</h1>
+        <p>$first – $last · Сверка на $checked UTC</p>
+      </div>
+      <div class="verdict" id="$status"><strong>$verdict</strong><p>$status</p></div>
+    </div>
+    <section class="panel stats" aria-label="Результаты за 30 отчётных дат">
+      <div>
+        <h2>Обе части в срок</h2>
+        <strong>$together <small>/ 30</small></strong>
+        <meter min="0" max="30" value="$together" aria-label="Обе части в срок"></meter>
+        <p>Порог для проверки · $required дней</p>
+      </div>
+      <div>
+        <h2>Полная сводка в срок</h2>
+        <strong>$morning <small>/ 30</small></strong>
+        <meter min="0" max="30" value="$morning" aria-label="Полная сводка в срок"></meter>
+        <p>L27 · $morning_source</p>
+      </div>
+      <div>
+        <h2>Счета в срок</h2>
+        <strong>$controls <small>/ 30</small></strong>
+        <meter min="0" max="30" value="$controls" aria-label="Счета в срок"></meter>
+        <p>L48 · $control_source</p>
+      </div>
+    </section>
+    <section class="panel calendar" aria-labelledby="days">
+      <div class="intro">
+        <h2 id="days">По дням</h2>
+        <p>Выберите дату. Слева отмечена сводка, справа — счета. Срок до 03:00 UTC включительно.</p>
+      </div>
+      $calendar
+      <div class="legend" aria-label="Обозначения">
+        <span><b class="good">✓</b> В срок</span>
+        <span><b class="retry">↻</b> В срок после повтора</span>
+        <span><b class="late">!</b> Поздно</span>
+        <span><b class="bad">×</b> Сбой или пропуск</span>
+        <span><b class="idle">–</b> Ожидание</span>
+      </div>
+    </section>
+    <section class="panel accounts" aria-labelledby="positions">
+      <h2 id="positions">Контрольные счета DEMO</h2>
+      $accounts
+    </section>
+    <section class="panel evidence" aria-labelledby="sources">
+      <h2 id="sources">Материалы сверки</h2>
+      $evidence
+    </section>
+    <footer>Счета виртуальные. Сверка не подтверждает реальные сделки, полноту материалов или приёмку пилота.</footer>
+  </main>
+</body>
+</html>

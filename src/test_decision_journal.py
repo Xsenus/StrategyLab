@@ -55,6 +55,13 @@ class DecisionFixture:
 
 
 class DecisionJournal(DecisionFixture, unittest.TestCase):
+    def test_copied_demo_report_without_marker_cannot_be_recorded_as_research(self):
+        self.summary["source"] = "DEMO · StrategyLab"
+        packet = self.publish()
+        with self.assertRaisesRegex(journal.DataError, "DECISION_SCOPE"):
+            journal.record(self.root, packet, "research")
+        self.assertEqual(journal.record(self.root, packet, "demo")["scope"], "demo")
+
     def test_marked_data_can_only_be_recorded_as_demo(self):
         packet = self.publish()
         (self.root / "SYNTHETIC-DEMO.txt").touch()

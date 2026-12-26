@@ -173,7 +173,7 @@ def summarize_events(days, data, started, checked, digest, previous_digest):
 
 def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None, registry_root=None,
            previous_registry=None, previous_digest=None, events=None, event_digest=None,
-           previous_events=None, previous_event_digest=None):
+           previous_events=None, previous_event_digest=None, html=None):
     morning.require((registry is None) == (registry_digest is None)
                     and (previous_registry is None) == (previous_digest is None)
                     and (registry is not None or all(arg is None for arg in (
@@ -235,6 +235,11 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
             info["events"] = summarize_events(days, data, started, checked,
                                                event_digest, previous_event_digest)
         result["registry"] = info
+    if html is not None:
+        # Use the verified read snapshots, including the balances at the end
+        # of the first window. A second read could include newer events.
+        from pilot_view import save
+        save(html, result, reports, controls, protected=(pilot, root, registry_root))
     return result
 
 
@@ -245,6 +250,8 @@ def main(argv=None):
     cli.add_argument("--root", type=Path, required=True, help="L27 report directory")
     cli.add_argument("--index", type=Path, required=True, help="L27 calendar index")
     cli.add_argument("--sha256", required=True, help="Pinned SHA-256 of the L27 index")
+    cli.add_argument("--html", type=Path, metavar="PATH",
+                     help="Write a new standalone .html outside the input directories")
     cli.add_argument("--registry", type=Path, help="Full registry export from the drained queue")
     cli.add_argument("--registry-sha256", help="Independently retained SHA-256 of the full export")
     cli.add_argument("--registry-root", type=Path, help="Registry snapshots and results (default: --root)")
@@ -260,7 +267,8 @@ def main(argv=None):
                         registry=args.registry, registry_digest=args.registry_sha256, registry_root=args.registry_root,
                         previous_registry=args.previous_registry, previous_digest=args.previous_sha256,
                         events=args.events, event_digest=args.events_sha256,
-                        previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256)
+                        previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256,
+                        html=args.html)
     except DataError as error:
         code = str(error).partition(" ")[0]
         print(error if code == "PILOT_REGISTRY_MISMATCH" else code, file=sys.stderr)

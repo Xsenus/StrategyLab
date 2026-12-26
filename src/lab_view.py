@@ -6,17 +6,19 @@ import json
 from math import isfinite, ulp
 from pathlib import Path
 import re
+import sqlite3
 import sys
 
 from dataset import ROOT, publish
 from history import default_root
+from html_output import save_html
 from indicators import COMBOS
 from legacy_account import legacy_balances
 from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST
 from search_checkpoint import verify_account
-from search import PLAN, PLAN_SHA, compact, grid
-from vision import DAY, SCORE, STOP, SYMBOLS, VALIDATION_END, DataError, sha
+from search import FIXED, PLAN, PLAN_SHA, compact, folds, grid, protocol
+from vision import DAY, SCORE, STOP, SYMBOLS, VALIDATION_END, DataError, encode, sha
 
 SOURCE = Path(__file__).resolve().parent
 DIGEST = re.compile("[a-f0-9]{64}")
@@ -72,6 +74,49 @@ def verify_curve(points, capital, net, drawdown):
             "VIEW_RETURN")
 
 
+def verify_validation(folder, report):
+    # Comparison includes the six half-years and adjusted p-values. Check the
+    # actual published null samples before showing these as evidence.
+    from independent_review import check_statistics
+    from review_packet import candidates
+
+    require(compact(report["spec"]) == compact(FIXED), "VIEW_SPEC")
+    windows = [[str(a), str(b), str(c - DAY)] for a, b, c in folds()]
+    require(report["windows"] == windows, "VIEW_WINDOWS")
+    candidates(report)
+    samples, _ = checked(folder / "bootstrap.json", report["bootstrap"])
+    require(isinstance(samples, dict), "VIEW_BOOTSTRAP")
+    check_statistics(report["rows"], samples, protocol())
+
+
+def decision_evidence(root, reports, pins):
+    import decision_journal
+    import independent_review
+
+    scope, packet, receipt = pins
+    require(scope in ("demo", "research") and DIGEST.fullmatch(packet)
+            and DIGEST.fullmatch(receipt), "VIEW_PINS")
+    record = decision_journal.metadata(root.resolve() / "reports" / "review" / PLAN_SHA / "packet.json", packet)
+    key = record["search"]
+    require(key in reports and reports[key]["spec"]["mode"] == "validation", "VIEW_BINDING")
+    if record["status"] == "NO_CANDIDATE":
+        result = decision_journal.verify(root, packet, scope, receipt)
+    else:
+        result = independent_review.verify(root, packet, scope, receipt)
+    require(result["search"] == key and result["dataset"] == reports[key]["dataset"]
+            and result["status"] == "VERIFIED" and result["disclosure_authorized"] is False
+            and result["holdout_read_by_this_decision"] is False, "VIEW_DECISION")
+    check = decision_journal.check_comparison(root.resolve(), result["comparison"],
+                                              result["dataset"], result["lean"])
+    require(check["first_error"] is None and check["tolerance_usdt"] == 0.01, "VIEW_COMPARISON")
+    # Exclude CLI-only fields so the downloadable JSON hashes to the pinned receipt.
+    entry = {k: v for k, v in result.items() if k not in ("status", "checked_rules", "receipt")}
+    raw = encode(entry)
+    require(sha(raw) == receipt, "VIEW_RECEIPT")
+    return dict(entry=raw.decode(), receipt=receipt, bars=check["bars"], scenarios=check["scenarios"],
+                tolerance=check["tolerance_usdt"])
+
+
 def read_series(root, key):
     require(DIGEST.fullmatch(key), "VIEW_ID")
     folder = root.resolve() / "search" / key
@@ -93,6 +138,8 @@ def read_series(root, key):
     else:
         expected = set(grid(spec))
         require(len(expected) == len(rows))
+    if mode == "validation":
+        verify_validation(folder, report)
     legacy = legacy_balances(report)
     variants = {}
     for row in rows:
@@ -146,12 +193,23 @@ def read_series(root, key):
     return dict(digest=key, summary=original, variants=variants)
 
 
-def render(root, ids, demo=False):
+def render(root, ids, demo=False, *, decision=None, output=None):
     require(ids and len(ids) == len(set(ids)), "VIEW_SELECTION")
     plan = PLAN.read_bytes()
     require(sha(plan) == PLAN_SHA, "PROTOCOL_CHANGED")
-    data = dict(demo=demo, plan=plan.decode("utf-8"),
-                series=[read_series(root, key) for key in ids])
+    series = [read_series(root, key) for key in ids]
+    reports = {item["digest"]: json.loads(item["summary"]) for item in series}
+    sources = [r.get("source", "") for r in reports.values()]
+    require(all(isinstance(s, str) for s in sources), "VIEW_SCOPE")
+    scopes = {s.startswith("DEMO") for s in sources}
+    require(len(scopes) == 1, "VIEW_SCOPE")
+    demo = demo or True in scopes or (root / "SYNTHETIC-DEMO.txt").exists()
+    evidence = None
+    if decision is not None:
+        require(len(decision) == 3 and (not demo or decision[0] == "demo"), "VIEW_SCOPE")
+        evidence = decision_evidence(root, reports, decision)
+        demo = demo or decision[0] == "demo"
+    data = dict(demo=demo, plan=plan.decode("utf-8"), series=series, decision=evidence)
 
     def source(extension):
         return (SOURCE / ("lab_view." + extension)).read_text(encoding="utf-8")
@@ -159,12 +217,18 @@ def render(root, ids, demo=False):
     mark = (ROOT / "apps/StrategyLab.Web/wwwroot/mark.svg").read_text(encoding="utf-8")
     page = (source("html").replace("<!-- MARK -->", mark)
             .replace("/* STYLE */", source("css")).replace("/* SCRIPT */", source("js"))
+            .replace("/* COMPARISON */", (SOURCE / "lab_comparison.js").read_text(encoding="utf-8"))
             .replace("SERIES_DATA", compact(data).decode().replace("<", "\\u003c")))
     body = page.encode("utf-8")
-    folder = root.resolve() / "views" / sha(body)
-    require(folder.resolve() == folder, "VIEW_PATH")
-    publish(folder, {"lab.html": body})
-    return dict(html=str(folder / "lab.html"), series=len(ids),
+    if output is None:
+        folder = root.resolve() / "views" / sha(body)
+        require(folder.resolve() == folder, "VIEW_PATH")
+        publish(folder, {"lab.html": body})
+        output = folder / "lab.html"
+    else:
+        output = Path(output).absolute()
+        save_html(output, body, protected=(root,), code="VIEW_HTML")
+    return dict(html=str(output), series=len(ids),
                 variants=sum(len(s["variants"]) for s in data["series"]), demo=demo)
 
 
@@ -173,11 +237,14 @@ def main():
     parser.add_argument("--root", type=Path, default=default_root())
     parser.add_argument("--demo", action="store_true", help="Mark synthetic inputs explicitly")
     parser.add_argument("--series", nargs="+", required=True, metavar="DIGEST")
+    parser.add_argument("--output", type=Path, help="New HTML file outside the data root")
+    parser.add_argument("--decision", nargs=3, metavar=("SCOPE", "PACKET", "RECEIPT"),
+                        help="Attach a verified refusal or human review, including the reviewer's name")
     args = parser.parse_args()
     try:
-        print(json.dumps(render(args.root, args.series, args.demo)))
+        print(json.dumps(render(args.root, args.series, args.demo, decision=args.decision, output=args.output)))
         return 0
-    except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, sqlite3.Error) as error:
         print(str(error) if isinstance(error, DataError) else "VIEW_INPUT", file=sys.stderr)
         return 3
 

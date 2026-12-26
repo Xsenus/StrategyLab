@@ -30,5 +30,7 @@ jobs:
       - run: node --check apps/StrategyLab.Web/wwwroot/app.js
       - run: node --check apps/StrategyLab.Web/wwwroot/study.js
       - run: node --check src/paper_view.js
+      - run: node --check src/lab_view.js
+      - run: node --check src/lab_comparison.js
       - run: python -B -m unittest discover -s tests -v
       - run: git diff --exit-code

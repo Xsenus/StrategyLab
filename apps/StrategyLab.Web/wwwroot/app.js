@@ -126,7 +126,15 @@ function note(message) {
   $("notice").hidden = !message;
   $("notice").textContent = message || "";
 }
+const demoReport = () => report?.source?.startsWith("DEMO") === true;
+function scopeLabel() {
+  const demo = route === "overview" && report
+    ? demoReport()
+    : state.datasets.some((d) => d.demo === true);
+  $("demoScope").hidden = !demo;
+}
 function heading() {
+  scopeLabel();
   $("title").textContent = {
     overview: "Поиск стратегий",
     runs: "История запусков",
@@ -144,7 +152,7 @@ function heading() {
         : "Перебор правил на исторических свечах"
       : route === "runs"
         ? "Последние 100 заданий · время на этом компьютере"
-        : "Binance Vision · рынок спот · дневные свечи UTC";
+        : "Рынок спот · дневные свечи UTC";
   $("export").hidden = route !== "overview" || !report;
 }
 function navigate() {
@@ -266,6 +274,7 @@ async function poll() {
     const changed = JSON.stringify(data) !== JSON.stringify(state);
     const hadJob = !!active();
     state = data;
+    scopeLabel();
     if ($("health").className !== "muted ok") error("");
     $("health").className = "muted ok";
     $("health").textContent = "Подключено";
@@ -415,7 +424,9 @@ function renderData() {
             .replace("Завершён", "Доступно")
             .replace("Ошибка", "Нет снимка")}</div>${
             p.ready
-              ? Object.entries(p.quality)
+              ? (p.demo ? "<p><strong>DEMO · Синтетические свечи StrategyLab</strong></p>"
+                  : '<p>Binance Vision · <a class="link" href="https://data.binance.vision/terms-of-use.html" target="_blank" rel="noopener noreferrer">Условия источника</a></p>') +
+                Object.entries(p.quality)
                   .map(
                     ([s, v]) =>
                       `<div class="line">${asset(escape(s))}<b>${num(v.rows, 0)} свечей</b></div><small>${day(v.first)} — ${day(v.last)} · пропуски ${v.gaps} · дубли ${v.duplicates}</small>`,
@@ -425,7 +436,7 @@ function renderData() {
           }</article>`,
       )
       .join("") +
-    `<p class="muted">Включены предыдущие свечи для прогрева. Проверка заканчивается 31 декабря 2023 года. Финальный период 2024–2025 закрыт. Данные хранятся локально. <a class="link" href="https://data.binance.vision/terms-of-use.html" target="_blank" rel="noopener noreferrer">Условия источника</a></p>`;
+    `<p class="muted">Включены предыдущие свечи для прогрева. Проверка заканчивается 31 декабря 2023 года. Финальный период 2024–2025 закрыт. Данные хранятся локально.</p>`;
 }
 
 function spark(r) {
@@ -694,6 +705,7 @@ function modal(title, html) {
 function details() {
   const r = selected,
     d = detail,
+    demo = demoReport(),
     m = d.metrics;
   const cells = (items) => items.map((v) => `<td>${v}</td>`).join("");
   const head = (labels) =>
@@ -718,7 +730,7 @@ function details() {
  <div class="scroll" tabindex="0"><table>${head(["Сигнал", "Дата", "Операция", "Цена", "Расходы", "Капитал"])}<tbody>${d.trades.map((t) => `<tr>${cells([day(t.signal), day(t.day), { BUY: "Покупка", SELL: "Продажа", BLOCKED: "Пропуск" }[t.action], num(t.close), num(t.fee), num(t.equity)])}</tr>`).join("") || '<tr><td colspan="6">Сделок нет</td></tr>'}</tbody></table></div>
  <h3>Данные эксперимента</h3><p>Задание <code>${run.id}</code></p><p>Снимок <code>${report.dataset}</code></p>
  <p>${escape(report.source)}. Время UTC, суммы в USDT. Начальный капитал 10 000 USDT. На последнем закрытии выполнена переоценка.</p>
- <a class="link" download="${r.id}.json" href="/api/jobs/${run.id}/variants/${r.id}">Скачать дневные цены, капитал и сделки в JSON</a>`,
+ <a class="link" download="${demoReport() ? "DEMO-" : ""}${r.id}.json" href="/api/jobs/${run.id}/variants/${r.id}">Скачать дневные цены, капитал и сделки в JSON</a>`,
   );
   $("tradeCsv").onclick = () =>
     csv(r.id + "-trades", d.trades, [
@@ -730,7 +742,7 @@ function details() {
       "fee",
       "cash",
       "equity",
-    ]);
+    ], demo);
 }
 $("help").onclick = () =>
   modal(
@@ -739,7 +751,12 @@ $("help").onclick = () =>
 <h3>Проверка на 2021–2023 годах</h3><p>В каждом из шести полугодий для прогрева используются предыдущие 24 месяца. Позиция переносится через границу. Сравниваются 12 исходных правил и 24 соседних окна. Основная метрика — средняя дневная разница чистой доходности и удержания в базисных пунктах. 1 б.п. равен 0,01%.</p>
 <p>Порог для разбора — от 30 завершённых циклов, положительная разница в целом и в 4 из 6 окон, сохранение преимущества при двойных затратах, просадка не глубже удержания и p ≤ 0,05 после поправки на перебор. Используются 1 999 повторов по блокам дат.</p><p>Данные за 2024–2025 закрыты. Реальные заявки не отправляются. Выберите строку таблицы для просмотра графика и откройте разбор для проверки сделок.</p>`,
   );
-function csv(name, rows, keys) {
+function csv(name, rows, keys, demo = demoReport()) {
+  if (demo) {
+    name = "DEMO-" + name;
+    keys = ["scope", ...keys];
+    rows = rows.map((row) => ({...row, scope: "DEMO"}));
+  }
   const blob = new Blob(
     [
       "\uFEFF" +

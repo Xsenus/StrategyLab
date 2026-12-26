@@ -203,7 +203,7 @@ class Receiver:
     def check_summary(self, body):
         require(len(self.records) == len(self.choices))
         header = report_header(self.spec, self.version, self.cache.fingerprint, self.begin, self.end,
-                               folds() if self.validation else [])
+                               folds() if self.validation else [], demo=getattr(self.series, "demo", False))
         if self.validation:
             header["bootstrap"] = sha(self.bootstrap)
         rows = [dict(self.records[i][0]) for i in range(len(self.choices))]

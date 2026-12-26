@@ -13,7 +13,7 @@ from dataset import require_id
 from indicators import replay_windows, strategy
 from portfolio import INITIAL, simulate
 from research import BUDGET, TEST, TRAIN_END, candidate, leakage_note, plan_night, queued_model, review
-from search import PLAN_SHA, compact
+from search import PLAN_SHA, compact, data_credit
 from verify_research import verify
 from vision import DAY, START, STOP, SYMBOLS, DataError, sha
 
@@ -35,6 +35,7 @@ def freeze(series, spec, previous, version):
         bars[symbol] = [{k: row[k] for k in FIELDS} for row in rows]
     request = compact(dict(
         series=bars, spec=spec, previous=sorted(set(previous)), version=require_id(version),
+        **({"demo": True} if getattr(series, "demo", False) else {}),
     ))
     if len(request) > LIMIT:
         raise DataError("AUDIT_INPUT_LIMIT")
@@ -144,10 +145,10 @@ def reconstruct(idea, bars, proposal, seed, *, model_factory=None):
     return row, detail
 
 
-def rebuild(series, spec, previous, version, *, model_factory=None):
+def rebuild(series, spec, previous, version, *, model_factory=None, demo=False):
     history = {s: rows[:TRAIN_END] for s, rows in series.items()}
     jobs, book, study = plan_night(
-        history, spec, previous, calculate, lambda _: None, dataset=version, model_factory=model_factory,
+        history, spec, previous, calculate, lambda _: None, dataset=version, model_factory=model_factory, demo=demo,
     )
     if len(jobs) != len(book) or len(jobs) != BUDGET * (1 + int(study["model"])):
         raise DataError("AUDIT_COUNT")
@@ -171,7 +172,7 @@ def rebuild(series, spec, previous, version, *, model_factory=None):
     report = dict(
         dataset=version, protocol=PLAN_SHA, spec=spec, first=str(TEST), last=str(STOP - DAY),
         capital=INITIAL, days=(STOP - TEST).days, windows=[], research=study, rows=rows,
-        source="Binance Vision · CC BY-NC-SA 4.0",
+        source=data_credit(demo),
     )
     return receipt(report, details)
 

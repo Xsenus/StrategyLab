@@ -1,0 +1,153 @@
+:root {
+  font: 14px/1.45 "Segoe UI", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: #f5f7fb;
+  color: #182239;
+  --line: #dfe5ee;
+  --muted: #52647e;
+  --blue: #294dcc;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, dl, dd { margin: 0 }
+h1, h2, h3 { line-height: 1.24; text-wrap: balance }
+h1 { font-size: 30px; letter-spacing: -.9px }
+h2, h3 { font-size: 19px; letter-spacing: -.38px }
+p, footer, dt, article span, .legend { color: var(--muted); font-size: 13px }
+p { margin-top: 5px }
+:focus-visible, .day input:focus-visible + span { outline: 3px solid #4268e7; outline-offset: 2px }
+.skip { position: absolute; left: 12px; top: -80px; background: white; padding: 9px }
+.skip:focus { top: 10px }
+.shell { width: min(1200px, 94%); margin: auto }
+.flex, .brand, .line, .legend { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.flex, .line { justify-content: space-between }
+header { background: white; border-bottom: 1px solid var(--line) }
+header .shell { padding: 16px 0 }
+.brand { font-size: 21px; font-weight: 720; letter-spacing: -.85px }
+.brand svg { display: block; width: 34px }
+.badge { background: #e9efff; color: #2141aa; padding: 4px 9px; border-radius: 7px; font-size: 12px }
+.title { margin: 28px 0 23px }
+.verdict { text-align: right; color: var(--blue) }
+.verdict p { font: 12px monospace }
+#TIMING_FAILED, #SPLIT_GAPS { color: #a3282d }
+.panel {
+  margin-top: 18px;
+  padding: 22px 24px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  box-shadow: 0 2px 6px #17264d05;
+}
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0; overflow: hidden }
+.stats div { padding: 18px 24px }
+.stats div:first-child { background: #edf3ff; color: #1a3da9 }
+.stats div + div { border-left: 1px solid var(--line) }
+.stats h2 { font-size: 15px; letter-spacing: normal }
+.stats strong { display: block; font-size: 32px; margin-top: 3px }
+.stats small { color: var(--muted); font-size: 16px; font-weight: 500 }
+meter { display: block; width: 100%; height: 6px; margin: 5px 0 10px; background: #dfe6f1; border: 0; border-radius: 5px }
+meter::-webkit-meter-bar { background: #dfe6f1; border: 0; height: 6px }
+meter::-webkit-meter-optimum-value { background: #3357db; border-radius: 5px }
+meter::-moz-meter-bar { background: #3357db; border-radius: 5px }
+.calendar {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr)) 34%;
+  gap: 8px;
+  align-items: start;
+}
+.intro, .legend { grid-column: 1 / -2 }
+.intro { padding-bottom: 8px }
+.legend { gap: 6px 14px; margin-top: 7px }
+.legend span { display: flex; align-items: center; gap: 4px }
+.day { cursor: pointer; position: relative; min-width: 0 }
+.day input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer }
+.day span {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 5px;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 0;
+  font-weight: 600;
+  font-size: 13px;
+}
+.day:hover span { background: #f5f8ff; border-color: #8299da }
+.day input:checked + span { background: #edf3ff; color: #183faa; border-color: var(--blue); box-shadow: inset 0 0 0 1px }
+time { grid-column: 1 / -1; text-align: center }
+.day b, .legend b {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 15px;
+  line-height: 1;
+}
+.good { background: #dbf6ee; color: #05654d }
+.retry { background: #e2ebff; color: #2141aa }
+.late { background: #fff0d3; color: #894900 }
+.bad { background: #fee8e8; color: #a3282d }
+.idle { background: #edf2f8; color: #52647e }
+article {
+  grid-column: -2 / -1;
+  grid-row: 1 / 6;
+  align-self: stretch;
+  margin-left: 14px;
+  border-left: 1px solid var(--line);
+  padding-left: 22px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.day:not(:has(:checked)) + article { display: none }
+.line { padding-top: 13px; margin-top: 13px; border-top: 1px solid var(--line) }
+.line b { font-size: 12px; padding: 3px 7px; border-radius: 6px }
+details { margin-top: 15px }
+summary { cursor: pointer; color: var(--blue); font-weight: 600; font-size: 13px }
+dt { margin: 10px 0 2px }
+code { font-size: 12px; overflow-wrap: anywhere }
+.scroll { margin: 16px 0 12px; overflow-x: auto }
+.pan { display: none }
+table { width: 100%; text-align: right; border-collapse: collapse; white-space: nowrap; font-size: 13px }
+th, td { padding: 11px 9px; border-bottom: 1px solid var(--line) }
+th:first-child { text-align: left; position: sticky; left: 0; background: white }
+th span { color: var(--muted); font-weight: 400; margin-left: 5px }
+thead th, thead th:first-child { font-size: 12px; color: #384966; background: #f4f7fc }
+tbody tr:hover td, tbody tr:hover th { background: #f6f9ff }
+footer { padding: 19px 0 35px }
+@media (min-width: 1021px) {
+  .calendar { grid-template-rows: repeat(4, auto) 1fr }
+}
+@media (max-width: 1020px) {
+  .calendar { grid-template-columns: repeat(10, minmax(0, 1fr)) }
+  .intro, .legend, article { grid-column: 1 / -1 }
+  article { grid-row: auto; order: 1; margin: 10px 0 0; border: 0; border-top: 1px solid var(--line); padding: 18px 0 0 }
+  .pan { display: block }
+}
+@media (max-width: 720px) {
+  h1 { font-size: 25px }
+  .title { margin: 20px 0 12px; gap: 14px }
+  .verdict { text-align: left }
+  .panel { padding: 16px; margin-top: 12px }
+  .stats { grid-template-columns: 1fr 1fr; padding: 0 }
+  .stats div { padding: 14px }
+  .stats div:first-child { grid-column: 1 / -1 }
+  .stats div:nth-child(2) { border: 0 }
+  .stats div + div h2 { min-height: 2.5em }
+  .stats strong { font-size: 26px }
+  .calendar { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px }
+  .day span { padding: 5px 0; gap: 3px }
+  th span { display: block; margin: 0 }
+}
+@supports not selector(:has(*)) {
+  .calendar, article { display: block }
+  .day, .legend { display: none }
+  article { margin: 22px 0; padding: 0; border: 0 }
+}
+@media print {
+  .shell { width: 100% }
+  .pan { display: none }
+  .panel, tr { break-inside: avoid }
+  .scroll { overflow: visible }
+  thead th, thead th:first-child, th, td { padding: 4px; font-size: 10px }
+  th span { display: block; margin: 0 }
+}

@@ -31,6 +31,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DLL = ROOT / "apps/StrategyLab.Data/bin/Release/net10.0/StrategyLab.Data.dll"
 DAYS = (STOP - START).days
 PROFILE = "vision-spot-monthly-ms/dev-2019-2020/v1"
+DEMO_MARKER = "SYNTHETIC-DEMO.txt"
+
+
+class Series(dict):
+    """Carry the scope of the pinned release even in an isolated worker."""
+
+    demo = False
 
 
 def require_id(value):
@@ -143,12 +150,90 @@ def latest(root):
     return require_id((root / "latest").read_text(encoding="ascii").strip())
 
 
-def sync(root, refresh=False, *, validation=False):
-    stop = VALIDATION_END if validation else STOP
+def _marked(root):
+    try:
+        info = (root / DEMO_MARKER).lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise DataError("DEMO_SCOPE")
+    return True
+
+
+def _demo_release(release):
+    demo = release.get("demo", False)
+    if type(demo) is not bool:
+        raise DataError("UNSUPPORTED_DATASET")
+    return demo
+
+
+def _release_metadata(root, version, demo):
+    folder = root / "versions" / require_id(version)
+    _check_release(folder, {"manifest.json", "quality.json"})
+    manifest = json.loads(verified(folder / "manifest.json", version))
+    if _demo_release(manifest) != demo:
+        raise DataError("DEMO_SCOPE")
+    return manifest
+
+
+def _current_release(root, demo):
+    if os.path.lexists(root / "latest"):
+        _release_entry(root / "latest")
+        version = latest(root)
+        return version, _release_metadata(root, version, demo)
+    # Standalone restores intentionally have no marker or latest pointer.
+    # Check immutable releases before creating any cache, lock or live client.
+    versions = root / "versions"
+    if os.path.lexists(versions):
+        _release_entry(versions, folder=True)
+        for folder in versions.iterdir():
+            if re.fullmatch(r"[a-f0-9]{64}", folder.name):
+                _release_metadata(root, folder.name, demo)
+    return None, None
+
+
+def _scope(root, validation, demo):
+    base = root.parent if validation else root
+    if _marked(base) != demo or (validation and _marked(root) != demo):
+        raise DataError("DEMO_SCOPE")
+    _current_release(root, demo)
+    # A restored validation tree must not receive a new live development
+    # release either, and vice versa.
+    other = base if validation else base / "validation"
+    if _marked(other) and not demo:
+        raise DataError("DEMO_SCOPE")
+    _current_release(other, demo)
+
+
+def sync(root, refresh=False, *, validation=False, demo_inputs=None):
+    """Only a marked DEMO tree can receive generated inputs. Never refresh it online."""
+    from search_storage import publication_lock
+
+    demo = demo_inputs is not None
+    if demo and refresh:
+        raise DataError("DEMO_SCOPE")
+    _scope(root, validation, demo)
     root.mkdir(parents=True, exist_ok=True)
     if not DLL.is_file():
         raise DataError("Build StrategyLab.slnx -c Release first")
-    inputs = download(root, refresh, validation)
+    # Holding the per-profile lock across the cache read and every refresh
+    # prevents a delayed reader from publishing superseded candles. An OS
+    # lock is released on exit, including after an interrupted download.
+    lock = root / ".release.lock"
+    _release_parents(lock)
+    if os.path.lexists(lock):
+        _release_entry(lock)
+    with publication_lock(lock):
+        _release_entry(lock)
+        previous, old = _current_release(root, demo)
+        return _sync_locked(root, refresh, validation, demo_inputs, previous, old)
+
+
+def _sync_locked(root, refresh, validation, demo_inputs, previous, old):
+    stop = VALIDATION_END if validation else STOP
+    demo = demo_inputs is not None
+    inputs = demo_inputs if demo else download(root, refresh, validation)
     series, quality = {}, {}
     for symbol in SYMBOLS:
         raw, pages = inputs[symbol]
@@ -156,7 +241,7 @@ def sync(root, refresh=False, *, validation=False):
         snapshot = root / "snapshots" / require_id(meta["id"])
         series[symbol] = dict(
             id=meta["id"],
-            pages=pages,
+            pages=[dict(page, demo=True) for page in pages] if demo else pages,
             manifest_sha256=sha((snapshot / "manifest.json").read_bytes()),
         )
         quality[symbol] = dict(
@@ -181,19 +266,15 @@ def sync(root, refresh=False, *, validation=False):
         available_utc="estimated at next UTC midnight, historical publication times unknown",
         excluded=f"Before warmup and from {stop} UTC onwards",
     )
-    previous = latest(root) if (root / "latest").exists() else None
-    if previous:
-        folder = root / "versions" / previous
-        _check_release(folder, {"manifest.json", "quality.json"})
-        old = json.loads(verified(folder / "manifest.json", previous))
-        if {k: old.get(k) for k in manifest} == manifest:
-            read_dataset(root, previous, validation=validation)
-            return previous
+    if demo:
+        manifest.update(demo=True, usage="StrategyLab synthetic data (DEMO)", terms=None, license=None,
+                        available_utc="Artificial daily candles for offline exercises only")
+    if previous and {k: old.get(k) for k in manifest} == manifest:
+        read_dataset(root, previous, validation=validation)
+        return previous
     body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
     version = sha(body)
-    publish(
-        root / "versions" / version, {"manifest.json": body, "quality.json": report}
-    )
+    publish(root / "versions" / version, {"manifest.json": body, "quality.json": report})
     read_dataset(root, version, validation=validation)
     replace(root / "latest", (version + "\n").encode())
     return version
@@ -207,7 +288,8 @@ def read_dataset(root, version, *, validation=False):
     if release["profile"] != profile or set(release["series"]) != set(SYMBOLS):
         raise DataError("UNSUPPORTED_DATASET")
     verified(folder / "quality.json", release["quality_sha256"])
-    series = {}
+    series = Series()
+    series.demo = _demo_release(release)
     for symbol, entry in release["series"].items():
         snapshot = root / "snapshots" / require_id(entry["id"])
         m = json.loads(verified(snapshot / "manifest.json", entry["manifest_sha256"]))
