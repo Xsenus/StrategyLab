@@ -51,6 +51,23 @@ class DirectoryPublication(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertTrue(self.source.is_dir())
 
+    def test_macos_requests_exclusive_rename_and_preserves_collision(self):
+        with patch.object(atomic.sys, "platform", "darwin"), patch.object(
+                atomic.os, "rename") as fallback, patch.object(ctypes, "CDLL") as lib:
+            rename = lib.return_value.renamex_np
+            rename.return_value = 0
+            self.publish()
+            rename.assert_called_once_with(atomic.os.fsencode(self.source),
+                                           atomic.os.fsencode(self.target), 4)
+            rename.return_value = -1
+            with patch.object(ctypes, "get_errno", return_value=errno.EEXIST), self.assertRaisesRegex(
+                    DataError, "OCCUPIED"):
+                self.publish()
+            lib.return_value = object()
+            with self.assertRaisesRegex(DataError, "OCCUPIED"):
+                self.publish()
+            fallback.assert_not_called()
+
     def test_distinct_io_error_is_not_a_collision(self):
         with patch.object(atomic.sys, "platform", "linux"), patch.object(
                 atomic, "_linux_rename", side_effect=OSError(errno.EIO, "read error")):
