@@ -47,7 +47,8 @@ catch (InvalidBatch e)
     Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "REJECTED", error = e.Code, line = e.Line }));
     return 3;
 }
-catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
+                               or EntryPointNotFoundException or DllNotFoundException)
 {
     Console.Error.WriteLine("""{"status":"FAILED","error":"IO_ERROR"}""");
     return 4;
