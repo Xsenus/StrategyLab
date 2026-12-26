@@ -7,7 +7,13 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <LeanVersion>2.5.18356</LeanVersion>
+    <!-- Map Release paths in both the DLL and portable PDB via the SDK's Source Link mapping. -->
+    <DeterministicSourcePaths Condition="'$(Configuration)' == 'Release'">true</DeterministicSourcePaths>
   </PropertyGroup>
+  <!-- An unpacked source archive has no Git metadata to supply the source root. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <SourceRoot Include="$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..', '..'))" />
+  </ItemGroup>
   <!-- Reference only LEAN's portfolio and indicators. No compression, feeds or brokerages. -->
   <ItemGroup>
     <PackageDownload Include="QuantConnect.Common;QuantConnect.Indicators" Version="[$(LeanVersion)]" />
