@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import date
 from decimal import Decimal, localcontext
 from pathlib import Path
 from unittest.mock import patch
@@ -99,6 +100,27 @@ class LeanTests(unittest.TestCase):
             read.assert_called_once_with(root / "validation", version, validation=True)
             self.assertEqual(result["status"], "MATCH", result)
             self.assertEqual(result["bars"], 36 * 1095)
+
+    def test_high_growth_round_trips_match_the_unmodified_lean_ledger(self):
+        # The previous cash calculation crossed the absolute cent limit on
+        # 138 days per symbol for momentum 20 on this invented 18-day cycle.
+        cycle = (200, 219, 235, 248, 254, 254, 248, 235, 219,
+                 200, 181, 165, 152, 146, 146, 152, 165, 181)
+        offset = (START - date(1970, 1, 1)).days
+        data = artificial(VALIDATION_END)
+        for series in data.values():
+            for i, bar in enumerate(series):
+                bar["close"] = str(cycle[(offset + i) % len(cycle)])
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(lean, "read_dataset", return_value=data),
+              patch("compare_lean.read_dataset", return_value=data)):
+            root = Path(work)
+            digest = lean.replay(root, "b" * 64, validation=True)
+            result = compare(root, digest)
+            self.assertEqual(result["tolerance_usdt"], 0.01)
+            self.assertEqual(result["bars"], 39420)
+            self.assertEqual(result["differences"], 0, result)
+            self.assertEqual(result["status"], "MATCH")
 
     def test_known_round_trip_and_blocked_entry(self):
         for volume in ("1", "0"):

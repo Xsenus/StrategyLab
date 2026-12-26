@@ -1,5 +1,6 @@
 """Restart only the local grid worker. No checkpoint is a published result."""
 
+from decimal import Context, Decimal, localcontext
 import json
 from math import isfinite
 
@@ -83,9 +84,16 @@ def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(
     daily excess returns. A portable view may have only the published files.
     """
     try:
-        _account(row, detail, begin, days, bars, delta, windows)
+        with localcontext(Context(prec=50)):
+            _account(row, detail, begin, days, bars, delta, windows)
     except (ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError) as exc:
         raise DataError(code) from exc
+
+
+def benchmark_units(price):
+    """First executable buy for the independent 10 bps hold account."""
+    with localcontext(Context(prec=50)):
+        return float(Decimal(str(INITIAL)) / Decimal("1.001") / Decimal(str(price)))
 
 
 def _account(row, detail, begin, days, bars, delta, windows):
@@ -105,9 +113,10 @@ def _account(row, detail, begin, days, bars, delta, windows):
     require(type(prices) is list and len(prices) == days and type(trades) is list and len(trades) < days)
     # The published base case is all-in/all-out at 10 bps. Do not infer the
     # fee rate from the same fields whose consistency is being checked.
-    rate = 10 / 10_000
-    cash = peak = INITIAL
-    units = turnover = worst = 0.0
+    rate = Decimal("0.001")
+    cash, units = Decimal(str(INITIAL)), Decimal(0)
+    peak = INITIAL
+    turnover = worst = 0.0
     hold_units = None
     curve, hold = [], []
     cursor = fills = cycles = invested = 0
@@ -125,7 +134,7 @@ def _account(row, detail, begin, days, bars, delta, windows):
             require(bar["tradable"] in ("true", "false"))
             tradable = bar["tradable"] == "true"
             if hold_units is None and tradable and not last:
-                hold_units = (INITIAL / (1 + rate)) / price
+                hold_units = benchmark_units(price)
             hold.append(INITIAL if hold_units is None else hold_units * price)
         if cursor < len(trades) and trades[cursor]["day"] == str(day):
             trade = trades[cursor]
@@ -135,27 +144,27 @@ def _account(row, detail, begin, days, bars, delta, windows):
             action = trade["action"]
             if bars is not None:
                 require((action != "BLOCKED") == tradable)
-            notional = 0.0
+            notional = Decimal(0)
             if action == "BUY":
                 require(units == 0 and cash > 0)
                 notional = cash / (1 + rate)
-                units, cash = notional / price, 0.0
+                units, cash = notional / Decimal(str(price)), Decimal(0)
             elif action == "SELL":
                 require(units > 0)
-                notional = units * price
-                cash, units = notional - notional * rate, 0.0
+                notional = units * Decimal(str(price))
+                cash, units = notional - notional * rate, Decimal(0)
                 cycles += 1
             else:
                 require(action == "BLOCKED")
-            charge = notional * rate
-            equity = cash + units * price
-            check(trade["quantity"], units)
-            check(trade["cash"], cash)
+            charge = float(notional * rate)
+            equity = float(cash) + float(units) * price
+            check(trade["quantity"], float(units))
+            check(trade["cash"], float(cash))
             check(trade["fee"], charge)
             check(trade["equity"], equity)
-            turnover += notional / (equity + charge)
+            turnover += float(notional) / (equity + charge)
             fills += action != "BLOCKED"
-        equity = cash + units * price
+        equity = float(cash) + float(units) * price
         peak = max(peak, equity)
         worst = max(worst, 1 - equity / peak)
         curve.append(equity)
