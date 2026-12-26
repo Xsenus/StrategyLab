@@ -157,7 +157,9 @@ if (stage == "report")
     CheckReleased();
     if (cause == "handoff")
     {
-        if (Probe.ReportReads != 38 || pool.Lease != Probe.Successor || pool.Inserts != 0 ||
+        if (Probe.Renewals < 2 || Probe.ReportReads != 38 || !Probe.ReportVerified)
+            throw new Exception("Lease lost before verification returned");
+        if (pool.Lease != Probe.Successor || pool.Inserts != 0 || pool.Results != 0 ||
             pool.Failures != 0 || pool.Commits != 0) throw new Exception("Stale result reached transaction");
     }
     else
@@ -361,14 +363,20 @@ static class Probe
 
     internal static Task? LateReport { get; set; }
     internal static int ReportReads;
+    internal static volatile bool ReportVerified;
 
     internal static void ReportRead(string name)
     {
         if (Stage != "report") return;
         Interlocked.Increment(ref ReportReads);
         string phase = name switch { "summary" or "bootstrap" => name, _ => "variant" };
-        if (Resume.Task.IsCompleted || Cause == "handoff" ||
-            (Cause.Contains('-') ? !Cause.EndsWith("-" + phase) : phase != "variant")) return;
+        bool hold = Cause switch
+        {
+            "handoff" => phase == "bootstrap",
+            _ when Cause.Contains('-') => Cause.EndsWith("-" + phase),
+            _ => phase == "variant"
+        };
+        if (Resume.Task.IsCompleted || !hold) return;
         Waiting = true;
         // File reads can complete late even when the cancellation token is set.
         if (!Resume.Task.Wait(TimeSpan.FromSeconds(6))) throw new TimeoutException("Report read stalled");
@@ -381,10 +389,12 @@ static class Probe
         if (Stage == "exit" && Started) Stop();
         if (Stage == "report")
         {
-            if (Cause == "handoff") return Volatile.Read(ref ReportReads) != 38;
+            // Even the last file can take multiple renewals. Only the pulse
+            // after ReadWithLease returned a verified report must lose ownership.
+            if (Cause == "handoff" && ReportVerified) return false;
             if (Waiting && ++Renewals == 2)
             {
-                if (Cause.StartsWith("renew-")) Resume.SetResult();
+                if (Cause == "handoff" || Cause.StartsWith("renew-")) Resume.SetResult();
                 else if (Cause == "stop") Stop();
                 else if (Cause == "deadline") CaptureDeadline.Attempt.Cancel();
                 else return false;
