@@ -40,6 +40,7 @@ jobs:
       - run: node --check src/lab_comparison.js
       - run: node --check src/lab_rule_link.js
       - run: node --check src/lab_night.js
+      - run: node --check src/lab_night_trace.js
       - run: node --check src/m1_view.js
       - run: node --check src/control_view.js
       - run: node --check src/review_sheet.js

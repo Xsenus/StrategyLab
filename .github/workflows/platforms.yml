@@ -134,6 +134,15 @@ jobs:
               $result.manifestSha256 -ne $record.manifestSha256) { throw 'Mismatched evidence' }
           $checked
           $source = Join-Path $copy 'data-kit'
+          $morning = Join-Path $base 'Пример утра.html'
+          $summary = & $python -I -B checks/morning_rehearsal.py --rehearsal $source --sha256 $record.manifestSha256 --html $morning
+          if ($LASTEXITCODE -ne 0) { throw 'Morning replay failed' }
+          $note = $summary | ConvertFrom-Json
+          if ($note.status -ne 'DEMO_MORNING_REPRODUCED' -or $true -cne $note.simulatedState -or
+              $false -cne $note.accepted -or $note.calendarDays -ne 0 -or $note.variants -ne 6 -or
+              $note.dataset -ne $dev.dataset -or $note.htmlSha256 -ne (Get-FileHash -LiteralPath $morning).Hash) {
+            throw 'Inconsistent morning receipt'
+          }
           $target = Join-Path $base 'Отчёт'
           $raw = & $python -I -B checks/recovery_drill.py --rehearsal $source --sha256 $record.manifestSha256 --destination $target --exercise-queue
           if ($LASTEXITCODE -ne 0) { throw 'Recovery drill failed' }
