@@ -1,7 +1,7 @@
-"""L37 rehearsal only. The only possible data source is the fixture below."""
+"""One-use reservation for fictional L37 rehearsals. No market data adapter."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
 # One fixed, fictitious calendar. Neither a renamed snapshot nor another family
@@ -39,7 +39,8 @@ def synthetic_result():
     return {"bars": len(prices), "change": prices[-1] - prices[0]}
 
 
-def disclose(path, request, attempt, *, owner_confirmed=False):
+@contextmanager
+def reservation(path, request, attempt, *, owner_confirmed=False):
     """Consume before reading. The confirmation flag models a decision, not identity."""
     url = path.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(url, uri=True, timeout=10)) as db:
@@ -66,14 +67,22 @@ def disclose(path, request, attempt, *, owner_confirmed=False):
                 reason = None
             record(reason or "POSSIBLY_DISCLOSED")
         if reason:
-            return {"status": reason}
+            yield reason
+            return
         # A crash at any later instruction leaves the reservation in place.
         try:
-            result = synthetic_result()
+            yield None
         except Exception:
             with db:
                 record("FAILED_AFTER_RESERVATION")
             raise
         with db:
             record("COMPLETED")
-        return {"status": "COMPLETED", "result": result}
+
+
+def disclose(path, request, attempt, *, owner_confirmed=False):
+    with reservation(path, request, attempt, owner_confirmed=owner_confirmed) as denial:
+        if denial:
+            return {"status": denial}
+        result = synthetic_result()
+    return {"status": "COMPLETED", "result": result}

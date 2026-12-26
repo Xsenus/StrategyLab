@@ -20,18 +20,23 @@ from atomic_directory import publish_new  # noqa: E402
 from bundle_files import DEMO, LABEL  # noqa: E402
 
 
-def archive(symbol, first, validation, *, review_case=False):
+def archive(symbol, first, validation, *, review_case=False, selection_case=False):
     # Always check the frozen window before generating even the first candle.
     path = vision.endpoint(symbol, first, validation)
     filename = path.rsplit("/", 1)[1]
     base, step, period, offset = (800, 3, 94, 0) if symbol == "BTC/USDT" else (240, 2, 82, 19)
-    if review_case and symbol == "BTC/USDT":
+    if selection_case:
+        # L24 uses two unrelated artificial paths, including their warm-up.
+        period, offset = (29 if validation else 65), 0
+    elif review_case and symbol == "BTC/USDT":
         # Deliberate 28-day periodicity for testing the *positive* route to a
         # human reviewer. A 60-day lookback on this fixture is just four days.
         step, period = 6, 28
 
     def close(tick):
         phase = tick % period
+        if selection_case:
+            return 100 + (phase if validation else min(phase, period - 1 - phase))
         # A flat, untradable day just after the 20-day momentum signal turns up.
         if phase == 12:
             phase -= 1
@@ -43,7 +48,7 @@ def archive(symbol, first, validation, *, review_case=False):
         tick = (day - vision.START).days + offset
         start = (day - date(1970, 1, 1)).days * 86_400_000
         opening, last = close(tick - 1), close(tick)
-        volume = 0 if tick % period == 12 else 10 + tick % 23
+        volume = 0 if not selection_case and tick % period == 12 else 10 + tick % 23
         lines.append(f"{start},{opening},{max(opening, last)},{min(opening, last)},{last},"
                      f"{volume},{start + 86_399_999},{last * volume},{int(volume > 0)},0,0,0")
     buffer = io.BytesIO()
@@ -56,7 +61,7 @@ def archive(symbol, first, validation, *, review_case=False):
     return {path: body, path + ".CHECKSUM": f"{vision.sha(body)}  {filename}\n".encode("ascii")}
 
 
-def prepare_profile(root, validation, *, review_case=False):
+def prepare_profile(root, validation, *, review_case=False, selection_case=False):
     if not dataset._marked(root):
         raise vision.DataError("DEMO_SCOPE")
     inputs = {}
@@ -67,7 +72,10 @@ def prepare_profile(root, validation, *, review_case=False):
         for symbol in vision.SYMBOLS:
             records, pages = [vision.HEADER], []
             for first in vision.months(validation):
-                replies = archive(symbol, first, validation, review_case=review_case)
+                if selection_case:
+                    replies = archive(symbol, first, validation, selection_case=True)
+                else:
+                    replies = archive(symbol, first, validation, review_case=review_case)
                 rows, page = vision.load_month(staging, symbol, first, replies.__getitem__,
                                                validation=validation)
                 pages.append(page)
