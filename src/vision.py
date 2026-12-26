@@ -8,13 +8,18 @@ import http.client
 import io
 import json
 import re
+import sqlite3
 import ssl
+import stat
 import time
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from typing import NoReturn
 from uuid import uuid4
 
 HOST = "data.binance.vision"
@@ -28,6 +33,11 @@ DAY = timedelta(days=1)
 LIMIT = 128 * 1024
 HEADER = "venue,symbol,day_utc,open,high,low,close,volume"
 NUMBER = re.compile(r"[0-9]{1,16}(?:\.[0-9]{1,12})?")
+DENIAL_LOG = "access-denials.local.sqlite3"
+ARCHIVE_PATH = re.compile(
+    r"/data/spot/monthly/klines/(?P<pair>BTCUSDT|ETHUSDT)/1d/(?P=pair)-1d-"
+    r"(?P<month>[0-9]{4}-(?:0[1-9]|1[0-2]))\.zip(?P<proof>\.CHECKSUM)?"
+)
 
 
 class DataError(ValueError):
@@ -56,27 +66,93 @@ def replace(path, data):
         tmp.unlink(missing_ok=True)
 
 
+def _end(validation):
+    if type(validation) is not bool:
+        raise DataError("OUTSIDE_DEVELOPMENT")
+    return VALIDATION_END if validation else STOP
+
+
 def months(validation=False):
+    end = _end(validation)
     first = START.replace(day=1)
-    while first < (VALIDATION_END if validation else STOP):
+    while first < end:
         yield first
         first += DAY * calendar.monthrange(first.year, first.month)[1]
 
 
+def _check_month(first, validation):
+    # Check bounds independently of the iterator driving the download.
+    end = _end(validation)
+    if type(first) is not date or first.day != 1 or not START.replace(day=1) <= first < end:
+        raise DataError("OUTSIDE_DEVELOPMENT")
+    return end
+
+
 def endpoint(symbol, first, validation=False):
-    if symbol not in SYMBOLS or first not in months(validation):
+    _check_month(first, validation)
+    if type(symbol) is not str or symbol not in SYMBOLS:
         raise DataError("OUTSIDE_DEVELOPMENT")
     pair = symbol.replace("/", "")
     return f"/data/spot/monthly/klines/{pair}/1d/{pair}-1d-{first:%Y-%m}.zip"
 
 
+def _deny(root, operation, validation, symbol=None, first=None) -> NoReturn:
+    """Commit each attempt separately. Never persist a supplied URL or arbitrary text."""
+    if root is None:
+        raise DataError("ACCESS_LOG_UNAVAILABLE")
+    profile = "validation" if validation is True else "development" if validation is False else "invalid"
+    pair = symbol if type(symbol) is str and symbol in SYMBOLS else None
+    month = first.isoformat()[:7] if type(first) is date else None
+    try:
+        path = Path(root).absolute() / DENIAL_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise OSError()
+        with closing(sqlite3.connect(path, timeout=10)) as db, db:
+            db.execute("PRAGMA synchronous = FULL")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS denials (
+                id INTEGER PRIMARY KEY, at_utc TEXT NOT NULL, operation TEXT NOT NULL,
+                profile TEXT NOT NULL, symbol TEXT, month TEXT)""")
+            inserted = db.execute(
+                "INSERT INTO denials(at_utc,operation,profile,symbol,month) VALUES (?,?,?,?,?)",
+                (utc_now(), operation, profile, pair, month),
+            )
+            if inserted.rowcount != 1:
+                raise OSError()
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        raise DataError("ACCESS_LOG_UNAVAILABLE") from None
+    raise DataError("OUTSIDE_DEVELOPMENT")
+
+
 class Client:
     """One reusable TLS connection per pair. No credentials or redirects."""
 
-    def __init__(self):
+    def __init__(self, root=None, *, validation=False):
+        self.root = root
+        self.validation = validation
         self.http = http.client.HTTPSConnection(HOST, timeout=12)
 
     def get(self, path):
+        # Check the exact request target before the first transport attempt.
+        match = ARCHIVE_PATH.fullmatch(path) if type(path) is str else None
+        if not match:
+            _deny(self.root, "path", self.validation)
+        symbol = match["pair"][:3] + "/USDT"
+        try:
+            first = date.fromisoformat(match["month"] + "-01")
+        except ValueError:
+            _deny(self.root, "path", self.validation)
+        try:
+            endpoint(symbol, first, self.validation)
+        except DataError:
+            _deny(self.root, "checksum" if match["proof"] else "archive", self.validation, symbol, first)
         for attempt in range(5):
             try:
                 self.http.request("GET", path, headers={"User-Agent": "StrategyLab/1"})
@@ -103,6 +179,7 @@ class Client:
 
 def decode_page(data, filename, first, validation=False):
     """Allow one bounded CSV member, read in memory, never extract paths."""
+    end = _check_month(first, validation)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if archive.namelist() != [filename[:-4] + ".csv"]:
@@ -132,7 +209,7 @@ def decode_page(data, filename, first, validation=False):
         ):
             raise DataError("UTC_CALENDAR")
         if (
-            expected >= (VALIDATION_END if validation else STOP)
+            expected >= end
             or expected >= datetime.now(UTC).date()
         ):
             raise DataError("NOT_CLOSED")
@@ -151,7 +228,10 @@ def decode_page(data, filename, first, validation=False):
 
 
 def load_month(root, symbol, first, get, refresh=False, validation=False):
-    path = endpoint(symbol, first, validation)
+    try:
+        path = endpoint(symbol, first, validation)
+    except DataError:
+        _deny(root, "month", validation, symbol, first)
     filename = path.rsplit("/", 1)[1]
     index = root / "cache" / (filename + ".json")
     now = utc_now()
@@ -222,8 +302,11 @@ def load_month(root, symbol, first, get, refresh=False, validation=False):
 
 
 def download(root, refresh=False, validation=False):
+    if type(validation) is not bool:
+        _deny(root, "download", validation)
+
     def collect(symbol):
-        client = Client()
+        client = Client(root, validation=validation)
         records = [HEADER]
         pages = []
         try:
