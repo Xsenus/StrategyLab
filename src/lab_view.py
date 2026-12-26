@@ -217,6 +217,23 @@ def prepare_morning(root, pins, demo):
     return note, dict(receipt=receipt.decode(), digest=sha(receipt), message=STATES.get(note["status"]))
 
 
+def pinned_legacy_test(pins, key, report):
+    """An earlier unlabelled night needs its own binding to this test panel."""
+    if report["spec"]["mode"] != "research" or not legacy_balances(report):
+        return False
+    from dataset import verified
+    from morning import select, unique
+
+    _, path, digest = pins
+    state = json.loads(verified(Path(path), digest), object_pairs_hook=unique)
+    if state["test"] is not True:
+        return False
+    job = select(state, date.fromisoformat(report["spec"]["day"]))
+    return bool(job and job["state"] == "completed" and job["digest"] == key
+                and job["dataset"] == report["dataset"] and job["variants"] == len(report["rows"])
+                and compact(job["spec"]) == compact(report["spec"]))
+
+
 def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
     ids = list(ids)
@@ -233,14 +250,19 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     require(sha(plan) == PLAN_SHA, "PROTOCOL_CHANGED")
     series = [read_series(root, key) for key in ids]
     reports = {item["digest"]: json.loads(item["summary"]) for item in series}
-    sources = [r.get("source", "") for r in reports.values()]
-    require(all(isinstance(s, str) for s in sources), "VIEW_SCOPE")
-    scopes = {s.startswith("DEMO") for s in sources}
+    scopes = set()
+    for key, report in reports.items():
+        credit = report.get("source", "")
+        require(isinstance(credit, str), "VIEW_SCOPE")
+        synthetic = credit.startswith("DEMO")
+        if morning is not None:
+            if demo and not synthetic:
+                # The selected job is already bound to the verified state.
+                # Never infer the scope of an extra series from a missed night.
+                synthetic = key == morning_series or pinned_legacy_test(morning, key, report)
+            require(synthetic == demo, "VIEW_SCOPE")
+        scopes.add(synthetic)
     require(len(scopes) <= 1, "VIEW_SCOPE")
-    # The selected job has its own provenance in the pinned state (older
-    # test panels predate DEMO labels). Extra reports have no such binding.
-    if morning is not None and any(key != morning_series for key in ids):
-        require(scopes == {demo}, "VIEW_SCOPE")
     demo = demo or True in scopes or (root / "SYNTHETIC-DEMO.txt").exists()
     evidence = None
     if decision is not None:

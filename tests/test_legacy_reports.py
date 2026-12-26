@@ -49,9 +49,9 @@ class LegacyReports(unittest.TestCase):
         return verify_observation(self.root, self.state, sha(self.state.read_bytes()),
                                   date(2026, 12, 22), False, self.proof.name)
 
-    def export(self, day):
+    def export(self, day, *series):
         pins = (day, self.state, sha(self.state.read_bytes()))
-        result = render(self.root, [], morning=pins)
+        result = render(self.root, series, morning=pins)
         page = Path(result["html"]).read_text(encoding="utf-8")
         self.assertNotIn(str(self.root), page)
         self.assertNotIn("private-canary", page)
@@ -74,6 +74,21 @@ class LegacyReports(unittest.TestCase):
         self.assertIsNone(note["paidCalls"])
         self.assertEqual(missed["series"], [])
         self.assertIsNone(missed["decision"])
+
+    def test_missed_test_night_can_only_compare_bound_legacy_reports(self):
+        data, note = self.export("2026-12-23", self.key)
+        self.assertIsNone(note["job"])
+        self.assertEqual(data["series"][0]["digest"], self.key)
+        saved = json.loads(self.state.read_bytes())
+        for field, value in (("digest", "0" * 64), ("dataset", "0" * 64), ("variants", 3)):
+            altered = dict(saved, jobs=[dict(saved["jobs"][0], **{field: value})])
+            self.state.write_bytes(compact(altered))
+            with self.subTest(field=field), self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+                self.export("2026-12-23", self.key)
+        self.state.write_bytes(compact(dict(saved, test=False)))
+        with self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+            pins = ("2026-12-23", self.state, sha(self.state.read_bytes()))
+            render(self.root, [self.key], True, morning=pins)
 
     def test_refuse_wrong_pin_or_mismatched_idea_identity(self):
         with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
