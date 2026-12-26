@@ -1,80 +1,21 @@
 """Build or check a self-contained, private copy of one full registry export."""
 
 import argparse
-from dataclasses import dataclass, replace
 import errno
 import json
 import os
 from pathlib import Path
-import re
-import stat
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_backup as backup  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
+from bundle_files import DEMO, LABEL, Members, check_contents, marked, regular  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
 
 REGISTRY = "checkpoint.registry.local.json"
 INDEX = "registry-bundle.local.json"
-DEMO = "SYNTHETIC-DEMO.txt"
-LABEL = b"StrategyLab synthetic data (DEMO)\n"
-
-
-def regular(path, *, folder=False):
-    info = path.lstat()
-    kind = stat.S_ISDIR if folder else stat.S_ISREG
-    backup.require(kind(info.st_mode) and not (
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT), "BUNDLE_PATH")
-    return path
-
-
-def marked(root):
-    try:
-        regular(root / DEMO)
-    except FileNotFoundError:
-        return False
-    return True
-
-
-@dataclass(frozen=True)
-class Members:
-    """Let the registry verifier select files. Stage exactly the bytes it reads."""
-
-    root: Path
-    stage: Path | None
-    files: dict
-    relative: Path = Path()
-
-    def __truediv__(self, part):
-        if part == Path():
-            return self
-        backup.require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", str(part)), "BUNDLE_PATH")
-        return replace(self, relative=self.relative / part)
-
-    @property
-    def name(self):
-        return self.relative.name
-
-    def read_bytes(self):
-        for parent in reversed(self.relative.parents):
-            regular(self.root / parent, folder=True)
-        return self.record(regular(self.root / self.relative).read_bytes())
-
-    def record(self, data):
-        key = self.relative.as_posix()
-        entry = dict(bytes=len(data), sha256=sha(data))
-        if key in self.files:
-            backup.require(self.files[key] == entry, "BUNDLE_CHANGED")
-        else:
-            if self.stage is not None:
-                target = self.stage / self.relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("xb") as stream:
-                    stream.write(data)
-            self.files[key] = entry
-        return data
 
 
 def inventory(root, data, stage=None):
@@ -94,19 +35,6 @@ def inventory(root, data, stage=None):
     return dict(schema="registry-bundle-v1", demoMarker=demo, registry=info, files=files)
 
 
-def check_contents(root, files):
-    # Only enumerate directories reached by the verifier, never follow extra entries.
-    children = {}
-    for key in [INDEX, *files]:
-        path = Path(key)
-        while path.name:
-            children.setdefault(path.parent, set()).add(path.name)
-            path = path.parent
-    for folder, expected in children.items():
-        path = regular(root / folder, folder=True)
-        backup.require({p.name for p in path.iterdir()} == expected, "BUNDLE_CONTENTS")
-
-
 def verify(root, digest):
     regular(root, folder=True)
     index = backup.verified(regular(root / INDEX), digest)
@@ -114,7 +42,7 @@ def verify(root, digest):
     data = regular(root / REGISTRY).read_bytes()
     actual = inventory(root, data)
     backup.require(encode(actual) == index, "BUNDLE_INDEX")
-    check_contents(root, actual["files"])
+    check_contents(root, actual["files"], INDEX)
     info = actual["registry"]
     return dict(status="BUNDLE_VERIFIED", manifestSha256=digest, registrySha256=info["sha256"],
                 demoMarker=actual["demoMarker"], files=len(actual["files"]),
