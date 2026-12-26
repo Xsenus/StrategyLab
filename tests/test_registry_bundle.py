@@ -148,9 +148,9 @@ class RegistryBundle(unittest.TestCase):
     def test_unusable_stage_and_disk_limit_leave_no_partial_copy(self):
         real_verify = bundle.verify
 
-        def damaged(stage, pin):
+        def damaged(stage, pin, **options):
             (stage / self.summary).write_bytes(b"changed")
-            real_verify(stage, pin)
+            real_verify(stage, pin, **options)
 
         with patch.object(bundle, "verify", damaged), self.assertRaisesRegex(
                 vision.DataError, "DIGEST_MISMATCH"):
