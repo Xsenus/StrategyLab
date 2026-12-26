@@ -128,7 +128,9 @@ function note(message) {
 }
 const demoReport = () => report?.source?.startsWith("DEMO") === true;
 function scopeLabel() {
-  const demo = route === "overview" && report
+  // While opening a historical run, today's snapshots say nothing about
+  // the scope of that run. Wait for its own report.
+  const demo = route === "overview" && observedId
     ? demoReport()
     : state.datasets.some((d) => d.demo === true);
   $("demoScope").hidden = !demo;
@@ -148,7 +150,8 @@ function heading() {
           " — " +
           day(report.last) +
           "  ·  " +
-          mode(report.spec.mode)
+          mode(report.spec.mode) +
+          " · запуск " + escape(run.id.slice(0, 8))
         : "Перебор правил на исторических свечах"
       : route === "runs"
         ? "Последние 100 заданий · время на этом компьютере"
@@ -176,7 +179,7 @@ window.addEventListener("hashchange", navigate);
 let queueBusy = false,
   lastStop = null;
 
-async function queueRequest(path, body) {
+async function timedRequest(path, body, timeout = 12000) {
   const controller = new AbortController();
   let deadline;
   try {
@@ -187,8 +190,8 @@ async function queueRequest(path, body) {
       new Promise((_, reject) => {
         deadline = setTimeout(() => {
           controller.abort();
-          reject(Error("QUEUE_TIMEOUT"));
-        }, 12000);
+          reject(Error("REQUEST_TIMEOUT"));
+        }, timeout);
       }),
     ]);
   } finally {
@@ -213,7 +216,7 @@ function renderQueue() {
   if ($("queue").dataset.state === phase &&
       button.getAttribute("aria-disabled") === String(queueBusy)) return;
   $("queue").dataset.state = phase;
-  if (!open && !completed() && !report)
+  if (!open && !completed() && !observedId)
     $("empty").innerHTML = "<h2>Завершённых расчётов пока нет</h2>";
   $("queueStatus").textContent = queueBusy
     ? confirmed ? "Проверяем очередь…" : "Останавливаем очередь…"
@@ -246,7 +249,7 @@ $("queueStop").onclick = async () => {
   $("queueError").textContent = "";
   renderQueue();
   try {
-    const data = await queueRequest("queue/stop", {});
+    const data = await timedRequest("queue/stop", {});
     if (data?.queueStopped !== true || typeof data.test !== "boolean") throw Error();
     lastStop = { test: data.test };
     state.queueStopped = true;
@@ -264,9 +267,10 @@ $("queueStop").onclick = async () => {
 };
 async function poll() {
   const token = ++pollSeq;
+  const selection = loadSeq;
   clearTimeout(timer);
   try {
-    const data = await queueRequest("state");
+    const data = await timedRequest("state");
     if (token !== pollSeq) return;
     if (typeof data?.queueStopped !== "boolean" || typeof data.test !== "boolean" ||
         !Array.isArray(data.jobs) || !Array.isArray(data.datasets)) throw Error();
@@ -322,14 +326,15 @@ async function poll() {
           ? "Расчёт прерван. Проверьте данные и журнал запусков."
           : finished.state === "cancelled"
             ? "Поиск остановлен. Предыдущий результат сохранён."
-            : "Поиск завершён. Проверено вариантов — " +
+            : "Завершён запуск " + finished.id.slice(0, 8) + ". Проверено вариантов — " +
               finished.variants +
               ".",
       );
-      // Report loading has its own sequence and must not suspend queue polling.
-      if (finished.state === "completed") void load(finished);
-    } else if (!run && completed() && !observedId) void load(completed());
-    else if (!completed() && !report) {
+      // A completion observed by a slow poll must not supersede a history
+      // selection made while that poll was in flight.
+      if (finished.state === "completed" && selection === loadSeq) void load(finished);
+    } else if (completed() && !observedId) void load(completed());
+    else if (!completed() && !observedId) {
       $("empty").innerHTML = state.queueStopped || job
         ? "<h2>Завершённых расчётов пока нет</h2>"
         : `<h2>Запустите первый поиск</h2><p>После расчёта здесь появятся график капитала и таблица стратегий.</p>`;
@@ -349,17 +354,59 @@ async function poll() {
     if (token === pollSeq) timer = setTimeout(poll, active() ? 500 : 4500);
   }
 }
-async function load(job) {
+function clearReport() {
+  // A pending detail may even have the same variant ID as the new report.
+  ++seq;
+  run = report = selected = detail = null;
+  visible = [];
+  $("results").hidden = true;
+  $("export").disabled = true;
+  $("point").textContent = $("count").textContent = "";
+  const plot = $("plot");
+  plot.onpointermove = plot.onkeydown = plot.onpointerleave = plot.onblur = null;
+  for (const id of ["rows", "cols", "paging", "focus", "legend", "ranges", "plot", "study"])
+    $(id).innerHTML = "";
+  // A completed background job can arrive while the prior report's trade
+  // or nightly dialog is open. Don't leave its downloads over the new run.
+  if ($("modal").open && $("content").querySelector('a[href^="/api/jobs/"]')) {
+    $("modal").close();
+    $("content").innerHTML = "";
+  }
+  heading();
+}
+
+function matchesRun(data, job) {
+  // PostgreSQL can reorder the flat passport's keys. The server verifies
+  // the artifact digest and fingerprint, which are not both in /api/state.
+  return job.state === "completed" && typeof job.dataset === "string" &&
+    data?.dataset === job.dataset && data.spec && job.spec &&
+    Object.keys(data.spec).length === Object.keys(job.spec).length &&
+    Object.entries(job.spec).every(([key, value]) => data.spec[key] === value) &&
+    Array.isArray(data.rows) && data.rows.length > 0 && data.rows.length === job.variants;
+}
+
+async function load(job, manual = false) {
   const token = ++loadSeq;
   observedId = job.id;
+  const name = "Запуск " + job.id.slice(0, 8) + " · " + mode(job.spec?.mode);
+  const empty = $("empty");
+  clearReport();
+  empty.hidden = false;
+  empty.innerHTML = `<h2>Загружаем отчёт…</h2><p>${escape(name)}</p>`;
+  if (manual) {
+    // Focus the new page heading immediately. Responses must never move
+    // focus or navigate after the user has switched to another section.
+    if (route !== "overview") navigate();
+    $("title").focus();
+  }
   try {
-    const data = await api("jobs/" + job.id);
+    const data = await timedRequest("jobs/" + job.id, undefined, 30000);
     if (token !== loadSeq) return;
+    if (!matchesRun(data, job)) throw Error("REPORT_MISMATCH");
     report = data;
     run = job;
-    error("");
     heading();
-    $("empty").hidden = true;
+    empty.hidden = true;
     $("results").hidden = false;
     $("status").innerHTML =
       '<option value="all">Все статусы</option>' +
@@ -370,35 +417,36 @@ async function load(job) {
         )
         .join("");
     renderStudy();
-    $("pair").value = $("family").value = "all";
+    $("pair").value = $("family").value = $("status").value = "all";
     year = "";
     asc = false;
     sort = "edge";
     page = 0;
-    selected = null;
-    detail = null;
     renderTable();
-  } catch (e) {
-    if (token === loadSeq) {
-      observedId = null;
-      error(e.message);
-      $("empty").innerHTML = "<h2>Отчёт недоступен</h2>";
-    }
+  } catch {
+    if (token !== loadSeq) return;
+    // Keep the attempted ID across polls. A new state read must not
+    // silently replace an unavailable selection with the latest run.
+    clearReport();
+    empty.hidden = false;
+    empty.innerHTML = `<h2>Отчёт недоступен</h2><p>${escape(name)}<br>Проверьте связь и целостность файлов.</p>
+      <button class="primary" id="retryReport">Повторить загрузку</button>`;
+    $("retryReport").onclick = () => {
+      if (token === loadSeq) return load(job, true);
+    };
   }
 }
 function renderRuns() {
   $("runs").innerHTML =
     `<article class="box"><div class="scroll"><table><thead><tr><th>Запуск</th><th>Режим</th><th>Период</th><th>Варианты</th><th>Попытки</th><th>Статус</th><th></th></tr></thead><tbody>${state.jobs.map((j, i) => `<tr><td>${time(j.created)}<br><small>${j.id.slice(0, 8)}</small></td><td>${mode(j.spec.mode)}</td><td>${span(j.spec.mode)}</td><td>${j.variants || "—"}</td><td>${j.attempts}</td><td>${pill(j.state)}${j.error ? `<br><small>${escape(j.error)}</small>` : ""}</td><td>${j.state === "completed" ? `<button class="link" data-open="${i}">Открыть</button>` : ""} <button class="icon" data-info="${i}" aria-label="Параметры запуска">${icon("help")}</button></td></tr>`).join("") || '<tr><td colspan="7">Заданий пока нет</td></tr>'}</tbody></table></div></article>`;
-  $("runs")
-    .querySelectorAll("[data-open]")
-    .forEach(
-      (b) =>
-        (b.onclick = async () => {
-          note("");
-          await load(state.jobs[b.dataset.open]);
-          location.hash = "overview";
-        }),
-    );
+  $("runs").querySelectorAll("[data-open]").forEach((b) => {
+    const job = state.jobs[b.dataset.open];
+    b.onclick = () => {
+      note("");
+      location.hash = "overview";
+      return load(job, true);
+    };
+  });
   $("runs")
     .querySelectorAll("[data-info]")
     .forEach(
@@ -560,7 +608,7 @@ function highlight() {
     });
 }
 async function select(r) {
-  if (selected === r && detail) return;
+  if (!visible.includes(r) || (selected === r && detail)) return;
   const token = ++seq;
   selected = r;
   detail = null;
@@ -575,8 +623,9 @@ async function select(r) {
     `<span>${rule(r)} · ${r.symbol}</span><span>Удержание</span><small>USDT</small>`;
   $("plot").innerHTML = "Загрузка…";
   try {
-    const d = await api("jobs/" + run.id + "/variants/" + r.id);
+    const d = await timedRequest("jobs/" + run.id + "/variants/" + r.id, undefined, 30000);
     if (token !== seq) return;
+    if (d?.id !== r.id) throw Error("VARIANT_MISMATCH");
     detail = d;
     drawIndex = undefined;
     draw();
@@ -584,6 +633,7 @@ async function select(r) {
     $("details").onclick = details;
   } catch (e) {
     if (token === seq) {
+      detail = null;
       $("plot").innerHTML =
         'Не удалось загрузить график. <button class="link" id="again">Повторить</button>';
       $("again").onclick = () => select(r);
@@ -775,7 +825,8 @@ function csv(name, rows, keys, demo = demoReport()) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-$("export").onclick = () =>
+$("export").onclick = () => {
+  if (!report || !run || !visible.length) return;
   csv(
     "StrategyLab-" + run.id.slice(0, 8),
     visible.map((r) => ({
@@ -800,6 +851,7 @@ $("export").onclick = () =>
       "status",
     ],
   );
+};
 document
   .querySelectorAll("[data-close]")
   .forEach((b) => (b.onclick = () => b.closest("dialog").close()));
