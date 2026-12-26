@@ -35,8 +35,8 @@
     <main class="shell">
       <div class="title">
         <div>
-          <h1 id="title">Поиск стратегий</h1>
-          <div id="period" class="muted"></div>
+          <h1 id="title" tabindex="-1">Поиск стратегий</h1>
+          <div id="period" class="muted" role="status"></div>
           <strong id="demoScope" hidden>DEMO · Синтетические свечи</strong>
         </div>
         <div class="actions">
@@ -68,7 +68,9 @@
       <div role="status" id="notice" hidden></div>
       <div id="active" hidden></div>
       <section id="overview">
-        <div id="empty" class="box blank"><h2>Получаем результаты…</h2></div>
+        <div id="empty" class="box blank" aria-live="polite" aria-atomic="true">
+          <h2>Получаем результаты…</h2>
+        </div>
         <div id="results" hidden>
           <article id="study" class="box" hidden></article>
           <div class="overview">

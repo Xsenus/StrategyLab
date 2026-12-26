@@ -15,7 +15,7 @@ from atomic_directory import publish_new
 from contracts import unique_object
 from dataset import require_id, verified
 from lean_replay import rules_for
-from review_packet import candidates
+from review_packet import check_match, check_summary, describe
 from search import FIXED, PLAN_SHA, grid, protocol
 from vision import DAY, STOP, SYMBOLS, VALIDATION_END, DataError, encode, sha, utc_now
 
@@ -62,7 +62,10 @@ def local_file(path):
 def metadata(path, digest):
     raw = verified(local_file(path), digest)
     try:
-        return json.loads(raw, object_pairs_hook=unique_object)
+        result = json.loads(raw, object_pairs_hook=unique_object)
+        if not isinstance(result, dict):
+            raise ValueError()
+        return result
     except (ValueError, RecursionError) as error:
         raise DataError("DECISION_INVALID") from error
 
@@ -74,12 +77,7 @@ def check_comparison(root, comparison, version, replay):
     days = (VALIDATION_END - STOP).days
     expected = [dict(symbol=symbol, rule=rule, bars=days, issues=[])
                 for symbol in SYMBOLS for rule in rules_for(symbol, True)]
-    if (check["status"] != "MATCH" or check["mode"] != "validation"
-            or check["dataset"] != version or check["replay"] != replay
-            or any(type(check[k]) is not int for k in ("differences", "scenarios", "bars"))
-            or check["differences"] != 0 or check["scenarios"] != len(expected)
-            or check["bars"] != days * len(expected) or encode(check["cases"]) != encode(expected)):
-        raise DataError("DECISION_COMPARISON")
+    check_match(check, version, replay, expected, "DECISION_COMPARISON")
     return check
 
 
@@ -90,28 +88,23 @@ def refusal(root, packet_id, scope):
     plan = protocol()
     path = root / "reports" / "review" / PLAN_SHA / "packet.json"
     packet = metadata(path, require_id(packet_id))
-    if (plan["holdout_enabled"] is not False or packet["protocol"] != PLAN_SHA
-            or type(packet.get("schema")) is not int or packet["schema"] != 1
-            or packet["status"] != "NO_CANDIDATE"
-            or packet["selected"] is not None or packet["eligible"] != []
-            or packet["independent_review"] is not None
-            or packet["disclosure_authorized"] is not False
-            or encode(packet["criteria"]) != encode(plan["criteria"]) or packet["metric"] != plan["primary"]
-            or packet["order"] != plan["sort"]):
+    if plan["holdout_enabled"] is not False or packet.get("status") != "NO_CANDIDATE":
         raise DataError("DECISION_BLOCKED")
-    version = require_id(packet["dataset"])
-    search_id = require_id(packet["search"])
-    comparison = require_id(packet["comparison"])
-    replay = require_id(packet["lean"])
+    version = require_id(packet.get("dataset"))
+    search_id = require_id(packet.get("search"))
+    comparison = require_id(packet.get("comparison"))
+    replay = require_id(packet.get("lean"))
     summary = metadata(root / "search" / search_id / "summary.json", search_id)
     source = summary.get("source", "")
     if not isinstance(source, str) or (scope != "demo" and source.startswith("DEMO")):
         raise DataError("DECISION_SCOPE")
-    # Numeric equality alone would allow 20.0 in place of a fixed integer.
-    if (summary["protocol"] != PLAN_SHA or encode(summary["spec"]) != encode(FIXED)
-            or summary["dataset"] != version or summary["first"] != plan["first_test"]
-            or summary["last"] != str(VALIDATION_END - DAY) or candidates(summary)):
+    check_summary(plan, summary, version, "DECISION_SELECTION")
+    expected = describe(plan, summary, search_id, comparison, replay)
+    if expected["selected"] is not None:
         raise DataError("DECISION_SELECTION")
+    # Recreate the entire packet, including JSON types and absent permissions.
+    if encode(packet) != encode(expected):
+        raise DataError("DECISION_BLOCKED")
     check_comparison(root, comparison, version, replay)
     rejected = [dict(id=r["id"], status=r["status"], reasons=r["reasons"])
                 for r in summary["rows"] if r["core"]]

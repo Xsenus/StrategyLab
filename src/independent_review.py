@@ -3,7 +3,6 @@
 import argparse
 from datetime import UTC, datetime
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -11,9 +10,9 @@ import sys
 from contracts import unique_object
 from dataset import publish, require_id
 from decision_journal import check_comparison, check_scope, local_file, metadata
-from review_packet import describe
-from search import FIXED, PLAN_SHA, compact, folds, protocol
-from vision import DAY, STOP, VALIDATION_END, DataError, encode, sha, utc_now
+from review_packet import check_statistics, check_summary, describe
+from search import PLAN_SHA, compact, protocol
+from vision import DataError, encode, sha, utc_now
 
 
 CHECKS = {"delay", "neighbours", "concentration", "price_realism", "lean"}
@@ -28,29 +27,6 @@ def require(ok, code):
         raise DataError(code)
 
 
-def check_statistics(rows, samples, plan):
-    """Recount every adjusted tail, including both sensitivity runs and neighbours."""
-    config = plan["bootstrap"]
-    count = config["resamples"]
-    require(samples.keys() == {str(k) for k in config["block_days"]}, "REVIEW_BOOTSTRAP")
-    for key, values in samples.items():
-        require(type(values) is list and len(values) == count
-                and all(type(x) in (float, int) and math.isfinite(x * 10000) for x in values),
-                "REVIEW_BOOTSTRAP")
-        # As in ReviewEvidence.cs, compare in published bp/day. Dividing edge
-        # back into returns can move the threshold by one floating-point step.
-        for row in rows:
-            hits = sum(x * 10000 >= row["edge"] for x in values)
-            require(row["p"][key] == (1 + hits) / (1 + count), "REVIEW_BOOTSTRAP")
-
-    lengths = [(end - start).days for _, start, end in folds()]
-    for row in rows:
-        require_id(row["hash"])
-        require(type(row["late"]) in (int, float) and math.isfinite(row["late"]), "REVIEW_METRICS")
-        aggregate = math.fsum(n * x for n, x in zip(lengths, row["windows"], strict=True)) / sum(lengths)
-        require(math.isclose(aggregate, row["edge"], rel_tol=1e-10, abs_tol=1e-10), "REVIEW_WINDOWS")
-
-
 def inspect(root, packet_id, scope):
     """Read only pinned metadata. No prices, jobs, automatic opinions or latest pointers."""
     root = root.resolve()
@@ -63,19 +39,12 @@ def inspect(root, packet_id, scope):
     summary = metadata(folder / "summary.json", search)
     source = summary.get("source", "")
     require(isinstance(source, str) and (scope == "demo" or not source.startswith("DEMO")), "DECISION_SCOPE")
-    windows = [[str(a), str(b), str(c - DAY)] for a, b, c in folds()]
-    require(summary["protocol"] == PLAN_SHA and compact(summary["spec"]) == compact(FIXED)
-            and summary["dataset"] == version and summary["first"] == plan["first_test"]
-            and summary["last"] == str(VALIDATION_END - DAY)
-            and type(summary["days"]) is int and summary["days"] == (VALIDATION_END - STOP).days
-            and summary["windows"] == windows and summary["capital"] == plan["capital"]
-            and "research" not in summary, "REVIEW_PROTOCOL")
+    check_summary(plan, summary, version)
     # Recreate the rank order and the entire selected row, preserving JSON types.
     expected = describe(plan, summary, search, comparison, lean)
     require(compact(expected) == compact(packet), "REVIEW_SELECTION")
-    check = check_comparison(root, comparison, version, lean)
-    require(check["first_error"] is None and check["tolerance_usdt"] == 0.01, "DECISION_COMPARISON")
-    bootstrap = require_id(summary["bootstrap"])
+    check_comparison(root, comparison, version, lean)
+    bootstrap = summary["bootstrap"]
     check_statistics(summary["rows"], metadata(folder / "bootstrap.json", bootstrap), plan)
 
     selected = expected["selected"]
@@ -85,7 +54,7 @@ def inspect(root, packet_id, scope):
         by_id[f"{selected['symbol'][:3]}-{selected['family']}-{(selected['period'] * pct + 50) // 100}"]
         for pct in plan["multipliers_pct"] if pct != 100
     ]
-    evidence = dict(metric=plan["primary"], windows=windows, bootstrap=bootstrap,
+    evidence = dict(metric=plan["primary"], windows=summary["windows"], bootstrap=bootstrap,
                     selected=by_id[key], neighbours=neighbours)
     return dict(schema=1, protocol=PLAN_SHA, scope=scope, packet=packet_id, dataset=version,
                 search=search, comparison=comparison, lean=lean, candidate=key, evidence=evidence,

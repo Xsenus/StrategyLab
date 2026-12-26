@@ -240,11 +240,32 @@ def classify(row, limits):
     return "REVIEW" if passes else "REJECTED"
 
 
+def demo_label(text):
+    require(isinstance(text, str), "AUDIT_SCOPE")
+    label = text.strip().upper()
+    return label.startswith("DEMO") or "(DEMO)" in label
+
+
+def check_origin(release):
+    """A portable release can lose the root marker. Its own labels must still agree."""
+    demo = release.get("demo", False)
+    require(type(demo) is bool, "AUDIT_SCOPE")
+    if (demo_label(release.get("usage", ""))
+            or release.get("available_utc") == "Artificial daily candles for offline exercises only"):
+        require(demo, "AUDIT_SCOPE")
+    for entry in release["series"].values():
+        pages = entry.get("pages", [])
+        require(entry.get("demo", demo) is demo and isinstance(pages, list)
+                and all(isinstance(p, dict) and p.get("demo", demo) is demo for p in pages),
+                "AUDIT_SCOPE")
+
+
 def inputs(root, version):
     source = root / "validation"
     folder = source / "versions" / dataset.require_id(version)
     dataset._check_release(folder, {"manifest.json", "quality.json"})
     release = document(folder / "manifest.json", version)
+    check_origin(release)
     for item in release["series"].values():
         snapshot = source / "snapshots" / dataset.require_id(item["id"])
         dataset._check_release(snapshot, {"manifest.json", "source.csv", "bars.csv"})
@@ -265,8 +286,8 @@ def audit(root, digest):
     require(rows.keys() == choices.keys() and len(rows) == len(summary["rows"]), "AUDIT_RULES")
     samples = document(folder / "bootstrap.json", summary["bootstrap"])
     series = inputs(root, summary["dataset"])
-    labelled = summary["source"].startswith("DEMO")
-    require(not series.demo or labelled, "AUDIT_SCOPE")
+    labelled = demo_label(summary["source"])
+    require(summary.get("demo", labelled) is labelled and (not series.demo or labelled), "AUDIT_SCOPE")
     demo = any((labelled, dataset._marked(root), dataset._marked(root / "validation")))
     capital = plan["capital"]
     excess, scores, benchmarks = [], [], {}

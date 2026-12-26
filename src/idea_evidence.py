@@ -10,6 +10,26 @@ def require(condition, code):
         raise DataError(code)
 
 
+def report_demo(summary, code):
+    """A portable night must agree with every proposal about synthetic inputs."""
+    def labelled(item):
+        source = item.get("source", "")
+        require(isinstance(source, str), code)
+        label = source.strip().upper()
+        synthetic = label.startswith("DEMO") or "(DEMO)" in label
+        if "demo" in item:
+            require(type(item["demo"]) is bool and (not label or item["demo"] is synthetic), code)
+            return item["demo"]
+        return synthetic
+
+    demo = labelled(summary)
+    for row in summary["rows"]:
+        if "proposal" in row:
+            proposal = row["proposal"]
+            require(isinstance(proposal, dict) and labelled(proposal) is demo, code)
+    return demo
+
+
 def semantic_rule(symbol, family, period):
     components = sorted(family.split("-and-"))
     return dict(symbol=symbol, period=period, components=components,

@@ -33,5 +33,7 @@ jobs:
       - run: node --check src/lab_view.js
       - run: node --check src/lab_comparison.js
       - run: node --check src/lab_night.js
+      - run: node --check src/m1_view.js
+      - run: node --check src/control_view.js
       - run: python -B -m unittest discover -s tests -v
       - run: git diff --exit-code

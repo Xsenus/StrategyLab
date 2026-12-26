@@ -14,6 +14,7 @@ from test_history import dataset, response, vision
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import attempt_ledger as ledger  # noqa: E402
 import registry_backup as backup  # noqa: E402
+from morning import night_id  # noqa: E402
 from research import NIGHT  # noqa: E402
 from search import FIXED, search  # noqa: E402
 
@@ -41,7 +42,8 @@ class AttemptLedgerTests(unittest.TestCase):
                 digest=digest, fingerprint=key, variants=len(summary["rows"]), created_at=TIME,
             ))
             cls.jobs.append(dict(
-                id=str(uuid.UUID(int=i)), state="completed", lease=None, spec=spec,
+                id=night_id(spec["day"]) if "day" in spec else str(uuid.UUID(int=i)),
+                state="completed", lease=None, spec=spec,
                 created_at=TIME, updated_at=TIME, attempts=i, error=None, progress=100,
                 dataset=cls.version, fingerprint=key,
             ))
@@ -72,9 +74,10 @@ class AttemptLedgerTests(unittest.TestCase):
         self.assertEqual(c["calibrationRows"], 56)
         self.assertEqual(c["distinctIdeasIncludingManual"], 8)
         self.assertEqual((c["manualOutsideQueue"], c["manualRejected"], c["pauses"]), (2, 1, 1))
-        self.assertEqual(record["requests"][2]["sameResultAs"], self.jobs[0]["id"])
-        self.assertIsNone(record["requests"][3]["published"])
-        self.assertEqual(record["requests"][3]["reason"], "DISK_BUSY")
+        requests = {row["id"]: row for row in record["requests"]}
+        self.assertEqual(requests[self.jobs[2]["id"]]["sameResultAs"], self.jobs[0]["id"])
+        self.assertIsNone(requests[self.jobs[3]["id"]]["published"])
+        self.assertEqual(requests[self.jobs[3]["id"]]["reason"], "DISK_BUSY")
         self.assertEqual(sum(c["decisions"].values()), 7)
         self.assertEqual(len(record["pauses"]), 2)
 
@@ -246,9 +249,9 @@ class AttemptLedgerTests(unittest.TestCase):
         later = "2026-12-26T02:00:00+07:00"
         spec = dict(NIGHT, day=later[:10])
         failed = dict(self.jobs[3], spec=dict(NIGHT, day="2026-12-23"),
-                      id=str(uuid.UUID(int=6)))
+                      id=night_id("2026-12-23"))
         cancelled = dict(failed, spec=dict(NIGHT, day="2026-12-24"), state="cancelled",
-                         id=str(uuid.UUID(int=7)), attempts=0, error=None)
+                         id=night_id("2026-12-24"), attempts=0, error=None)
         # All three reports are valid in isolation, including the one with
         # a partial exclusion list and the one with no previous picks.
         for picks in (previous, previous[:-1], []):
@@ -256,7 +259,7 @@ class AttemptLedgerTests(unittest.TestCase):
             report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
             key = report["fingerprint"]
             result = dict(digest=digest, fingerprint=key, variants=len(report["rows"]), created_at=later)
-            job = dict(first, id=str(uuid.UUID(int=8)), spec=spec, fingerprint=key,
+            job = dict(first, id=night_id(spec["day"]), spec=spec, fingerprint=key,
                        created_at=later, updated_at=later)
             raw = vision.encode(dict(schema=1, jobs=[job, cancelled, failed, *self.jobs],
                                      results=[result, *self.results]))
@@ -287,6 +290,27 @@ class AttemptLedgerTests(unittest.TestCase):
                 self.check_location(raw, "TRIAL_DAY", firstJob=2, job=5)
         raw = vision.encode(dict(schema=1, jobs=[self.jobs[0], failed, cancelled], results=self.results[:1]))
         self.reject_archive(raw, "TRIAL_DAY")
+
+    def test_night_uuid_is_bound_to_day_before_drill_even_without_a_result(self):
+        # The panel constructs a Guid from the first 16 bytes in .NET byte order.
+        self.assertEqual(self.jobs[1]["id"], "5e886e4a-ccf6-678b-6646-7f6cc2a32217")
+        for state in ("completed", "failed", "cancelled"):
+            with self.subTest(state=state):
+                jobs = deepcopy(self.jobs)
+                results = self.results
+                if state != "completed":
+                    jobs[1].update(state=state, fingerprint=None, progress=0,
+                                   error="DISK_BUSY" if state == "failed" else None)
+                    results = results[:1]
+                valid = dict(schema=1, jobs=jobs, results=results)
+                self.assertEqual(backup.verify(self.root, vision.encode(valid))["jobs"], 4)
+                jobs[1]["id"] = night_id("2026-12-23")
+                data = vision.encode(valid)
+                self.reject_archive(data, "TRIAL_NIGHT_ID")
+                self.check_location(data, "TRIAL_NIGHT_ID", job=2)
+                with self.assertRaisesRegex(vision.DataError, "TRIAL_NIGHT_ID") as problem:
+                    backup.verify_registry(self.root, self.archive, previous=data, locate=True)
+                self.assertEqual(problem.exception.registry_location, dict(archive="previous", job=2))
 
     def test_full_registry_includes_preregistered_long_neighbors(self):
         with patch.object(vision.Client, "get", side_effect=response):

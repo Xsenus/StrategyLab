@@ -269,12 +269,35 @@ static partial class StudyApi
 
     static IResult Error(int status, string error) => Results.Json(new { error }, statusCode: status);
 
+    // Check the original grid before binding: a Spec loses an explicit null day.
+    // Use the strict study format for the whole envelope, including ad hoc jobs.
+    static async Task<T?> ReadGridRequest<T>(HttpRequest request, string field) where T : class
+    {
+        try
+        {
+            var body = await request.ReadFromJsonAsync<JsonElement>(Study.Format, request.HttpContext.RequestAborted);
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty(field, out var grid) ||
+                Study.StoredSpec(grid) == null) return null;
+            return body.Deserialize<T>(Study.Format);
+        }
+        // An invalid charset also fails inside ReadFromJsonAsync.
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+    }
+
+    static async Task<IResult> Submit(HttpRequest request, Storage storage, Registry db)
+    {
+        if (!request.HasJsonContentType()) return Error(415, "EXPECTED_JSON");
+        var job = await ReadGridRequest<Request>(request, "spec");
+        if (job == null || job.Id == Guid.Empty || !job.Spec.Valid()) return Error(400, "INVALID_GRID");
+        var dataset = storage.Latest(job.Spec.Mode);
+        if (dataset == null) return Error(409, "NO_DATA");
+        return await db.Enqueue(job, dataset) ? Results.Ok(new { job.Id }) : Error(409, "BUSY");
+    }
+
     static async Task<IResult> Create(HttpRequest request, Storage storage)
     {
         if (!request.HasJsonContentType()) return Error(415, "EXPECTED_JSON");
-        Study? study;
-        try { study = await request.ReadFromJsonAsync<Study>(Study.Format); }
-        catch (JsonException) { return Error(400, "INVALID_STUDY"); }
+        var study = await ReadGridRequest<Study>(request, "passport");
         if (study == null || !study.Valid()) return Error(400, "INVALID_STUDY");
         if (!await storage.HasSnapshot(study.Passport.Mode, study.Dataset, request.HttpContext.RequestAborted))
             return Error(409, "SNAPSHOT_UNAVAILABLE");
@@ -376,6 +399,7 @@ static partial class StudyApi
     public static void MapStudyApi(this WebApplication app, Storage storage, Registry db)
     {
         DisclosureDenials.Map(app, storage);
+        app.MapPost("/api/jobs", (HttpRequest request) => Submit(request, storage, db));
         app.MapGet("/api/jobs/{id:guid}", (Guid id, CancellationToken token) =>
             JobFile(id, null, db, storage, token));
         app.MapGet("/api/jobs/{id:guid}/variants/{key}", (Guid id, string key, CancellationToken token) =>

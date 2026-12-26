@@ -12,7 +12,7 @@ import sys
 from dataset import ROOT, publish
 from history import default_root
 from html_output import save_html
-from idea_evidence import check_passport, recorded_catalog
+from idea_evidence import check_passport, recorded_catalog, report_demo
 from indicators import COMBOS
 from legacy_account import legacy_balances
 from portfolio import INITIAL
@@ -252,9 +252,7 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     reports = {item["digest"]: json.loads(item["summary"]) for item in series}
     scopes = set()
     for key, report in reports.items():
-        credit = report.get("source", "")
-        require(isinstance(credit, str), "VIEW_SCOPE")
-        synthetic = credit.startswith("DEMO")
+        synthetic = report_demo(report, "VIEW_SCOPE")
         if morning is not None:
             if demo and not synthetic:
                 # An operator may label a standalone night as DEMO. For a

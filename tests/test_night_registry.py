@@ -92,17 +92,28 @@ class NightRegistryTests(unittest.TestCase):
         legacy = series.review(self.root, self.journal, sha(self.book))
         self.assertEqual(legacy, {k: v for k, v in result.items() if k not in ("checkedRegistry", "registryJobs")})
 
-    def test_renewed_lease_and_publication_have_one_transaction_time(self):
+    def test_result_transaction_starts_inside_the_final_attempt(self):
         # Nightly results are unique by day. Use the fingerprint, never array position.
         self.data["results"].reverse()
         result = self.data["results"][0]
         self.assertEqual(result["fingerprint"], self.data["jobs"][-1]["fingerprint"])
-        for stamp in ("2020-02-29T19:00:54.999999Z", "2020-02-29T19:00:55.000001Z",
-                      "2020-02-29T19:00:55.0000001Z", "2020-03-02T00:00:00Z"):
+        # The second attempt cannot start until more than 30 seconds
+        # after the first. Postgres timestamps are precise to microseconds.
+        for stamp in ("2020-02-29T19:00:01.999999Z", "2020-02-29T19:00:32Z",
+                      "2020-02-29T19:00:55.000001Z", "2020-02-29T19:00:54.9999991Z",
+                      "2020-03-02T00:00:00Z"):
             with self.subTest(stamp=stamp), patch.dict(result, created_at=stamp):
                 self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
-        result["created_at"] = "2020-02-29T19:00:55.0000000Z"
-        self.assertEqual(self.run_review()["status"], "DEMO_CONSISTENT")
+        for stamp in ("2020-02-29T19:00:32.000001Z", "2020-02-29T19:00:54.999999Z",
+                      "2020-02-29T19:00:55.0000000Z"):
+            with self.subTest(stamp=stamp), patch.dict(result, created_at=stamp):
+                self.assertEqual(self.run_review()["status"], "DEMO_CONSISTENT")
+        # For an unretried job the lower bound includes creation.
+        first = self.data["jobs"][1]
+        with patch.dict(self.data["results"][-2], created_at=first["created_at"]):
+            self.assertEqual(self.run_review()["status"], "DEMO_CONSISTENT")
+        with patch.dict(self.data["jobs"][-1], updated_at="2020-02-29T19:00:55.000001Z"):
+            self.assertEqual(self.run_review(code=1), {"status": "NIGHT_REGISTRY_MISMATCH"})
 
     def test_missing_first_history_and_duplicate_outside_visible_rows(self):
         self.data["jobs"].pop(0)
@@ -219,6 +230,12 @@ class NightRegistryTests(unittest.TestCase):
         previous.write_bytes(raw)
         pair = ["--previous-registry", str(previous), "--previous-sha256", sha(raw)]
         self.assertEqual(self.run_review(*pair)["checkedPreviousRegistry"], sha(raw))
+        # A corrupt earlier copy must not be blamed on the observed night.
+        changed = json.loads(raw)
+        changed["jobs"][1]["id"] = str(uuid.UUID(int=42))
+        previous.write_bytes(encode(changed))
+        self.assertEqual(self.run_review(*pair[:-1], sha(encode(changed)), code=1), {"status": "TRIAL_NIGHT_ID"})
+        previous.write_bytes(raw)
         self.data["jobs"][0]["attempts"] = 2
         self.assertEqual(self.run_review(*pair, code=1), {"status": "TRIAL_REGISTRY_CHANGED"})
         previous.write_bytes(b"{}")

@@ -178,15 +178,6 @@ app.MapPost("/api/research", async () =>
     return await registry.Enqueue(request, dataset) ? Results.Ok(new { request.Id }) :
         Results.Conflict(new { error = "BUSY" });
 });
-app.MapPost("/api/jobs", async (Request request) =>
-{
-    if (request.Id == Guid.Empty || request.Spec is null || !request.Spec.Valid())
-        return Results.BadRequest(new { error = "INVALID_GRID" });
-    var dataset = paths.Latest(request.Spec.Mode);
-    if (dataset == null) return Results.Conflict(new { error = "NO_DATA" });
-    return await registry.Enqueue(request, dataset) ?
-        Results.Ok(new { request.Id }) : Results.Conflict(new { error = "BUSY" });
-});
 app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");

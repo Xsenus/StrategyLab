@@ -176,12 +176,14 @@ class PilotRegistryTests(unittest.TestCase):
         for observed in (False, True):
             if observed:
                 self.add()
-            for stamp in ("2026-10-31T19:59:59.999999Z", "2026-10-31T20:00:00.000001Z",
-                          "2026-10-31T20:00:00.0000001Z"):
+            for stamp in ("2026-10-31T18:59:59.999999Z", "2026-10-31T19:00:30Z",
+                          "2026-10-31T20:00:00.000001Z", "2026-10-31T19:59:59.9999991Z"):
                 with self.subTest(observed=observed, stamp=stamp), patch.dict(self.results[0], created_at=stamp):
                     self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
-            with patch.dict(self.results[0], created_at="2026-11-01T03:00:00.0000000+07:00"):
-                self.assertEqual(self.review()["timelyTogether"], int(observed))
+            for stamp in ("2026-10-31T19:00:30.000001Z", "2026-10-31T19:59:59.999999Z",
+                          "2026-11-01T03:00:00.0000000+07:00"):
+                with self.subTest(observed=observed, stamp=stamp), patch.dict(self.results[0], created_at=stamp):
+                    self.assertEqual(self.review()["timelyTogether"], int(observed))
 
     def test_retry_window_for_unobserved_and_partly_observed_registry_jobs(self):
         date_error = "PILOT_REGISTRY_MISMATCH 2026-11-01"
@@ -217,7 +219,8 @@ class PilotRegistryTests(unittest.TestCase):
         self.add()
         for change in (dict(attempts=1), dict(created_at="2026-10-31T19:00:01Z"),
                        dict(updated_at="2026-10-31T20:00:00.0000001Z"),
-                       dict(updated_at="2026-10-31T19:59:59Z"), dict(id=str(uuid.UUID(int=42))),
+                       dict(updated_at="2026-10-31T19:59:59Z"), dict(updated_at="2026-10-31T20:00:00.000001Z"),
+                       dict(id=str(uuid.UUID(int=42))),
                        dict(error="DISK_BUSY")):
             with self.subTest(change=change), patch.dict(self.jobs[0], change):
                 self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
@@ -268,6 +271,10 @@ class PilotRegistryTests(unittest.TestCase):
     def test_hidden_duplicate_and_missing_earlier_job(self):
         self.add()
         earlier = self.root / "before.registry.local.json"
+        with patch.dict(self.jobs[0], id=str(uuid.UUID(int=9))):
+            earlier.write_bytes(self.export())
+        self.review("TRIAL_NIGHT_ID", ["--registry", str(self.path), "--registry-sha256", sha(self.export()),
+                                     "--previous-registry", str(earlier), "--previous-sha256", sha(earlier.read_bytes())])
         self.jobs.append(dict(self.final, id=str(uuid.UUID(int=8)), state="cancelled", fingerprint=None))
         self.review("TRIAL_DAY")
         self.jobs[-1]["spec"] = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)

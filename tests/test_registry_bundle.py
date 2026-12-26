@@ -104,7 +104,7 @@ class RegistryBundle(unittest.TestCase):
     def test_recovery_requires_matching_receipt_and_an_intact_complete_copy(self):
         other = dict(self.job, id=str(uuid.uuid4()), state="cancelled", fingerprint=None, progress=0,
                      spec=FIXED, dataset=self.validation)
-        night = dict(other, id=str(uuid.uuid4()), dataset=self.job["dataset"],
+        night = dict(other, id=bundle.backup.night_id("2026-03-01"), dataset=self.job["dataset"],
                      spec=dict(bundle.backup.NIGHT, day="2026-03-01"))
         self.save([self.job, other, night], [self.result])
         pin = self.create()

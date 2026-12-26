@@ -330,6 +330,36 @@ class RestoreReport(unittest.TestCase):
                 verify_restored(self.backup, key)
         self.assertEqual(error.exception.member, "search/" + key)
 
+    def test_external_hard_link_blocks_recovery_and_readback_with_matching_digest(self):
+        key = search(self.backup, SMALL, self.dev)
+        source = self.root / "hard-links"
+        restore(self.backup, key, source)
+        target = self.root / "blocked"
+        alias = self.root / "private-name"
+        report = source / "search" / key
+        for member in (report / "summary.json", next(source.glob("snapshots/*/source.csv")),
+                       report / "BTC-sma-20.json"):
+            original = member.read_bytes()
+            alias.hardlink_to(member)
+            try:
+                with self.subTest(member=member.name):
+                    relative = member.relative_to(source).as_posix()
+                    with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                        verify_restored(source, key)
+                    self.assertEqual(error.exception.member, relative)
+                    # Optional details are recreated on restore. Check only required inputs here.
+                    if member.name != "BTC-sma-20.json":
+                        with patch("recover_report.search", side_effect=AssertionError("replayed")), \
+                                self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                            restore(source, key, target)
+                        self.assertEqual(error.exception.member, relative)
+                        self.assertFalse(target.exists())
+                        self.assertFalse(list(self.root.glob(".restore-*")))
+                    self.assertEqual(alias.read_bytes(), original)
+            finally:
+                alias.unlink()
+        self.assertEqual(verify_restored(source, key)["status"], "VERIFIED")
+
     @unittest.skipIf(sys.platform == "win32", "Unix symlink and FIFO")
     def test_link_inside_backup_and_fifo_are_rejected_before_reading(self):
         key = search(self.backup, SMALL, self.dev)

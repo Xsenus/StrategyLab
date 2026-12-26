@@ -17,7 +17,7 @@ from pathlib import Path
 
 from dataset import DLL, require_id, verified
 from lab import series
-from paper import INITIAL, RULES, account
+from paper import INITIAL, RULES, account, check_journal_writes, journal_write
 from vision import DAY, NUMBER, DataError, encode, sha
 
 FIRST_ALLOWED = date(2026, 1, 1)
@@ -260,6 +260,8 @@ def connection(root, create=False, *, read_only=False):
     target = path.resolve().as_uri() + "?mode=ro" if read_only else path
     with closing(sqlite3.connect(target, timeout=150, uri=read_only)) as db, db:
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        if not read_only:
+            check_journal_writes(db, ("pilot", "event"), "OBS_SCHEMA")
         yield db
 
 
@@ -280,6 +282,7 @@ def start(root, source):
             ensure(spec["source"] == source, "OBS_SOURCE_LOCKED")
             restore(db, clock())
             return spec
+        ensure(db.execute("SELECT 1 FROM event LIMIT 1").fetchone() is None, "OBS_CHAIN")
         now = clock()
         first = now.date() + DAY
         ensure(first - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
@@ -287,7 +290,7 @@ def start(root, source):
                     first_report=str(first), deadline_utc="03:00", bps=10,
                     rules=sorted(RULES), initial=INITIAL)
         raw = encode(spec)
-        db.execute("INSERT INTO pilot VALUES(1,?,?)", (raw, sha(raw)))
+        journal_write(db, "INSERT INTO pilot VALUES(1,?,?)", (raw, sha(raw)), "OBS_WRITE")
         return spec
 
 
@@ -378,8 +381,8 @@ def observe(root):
                      source=spec["source"], candle=str(day - DAY), timely=end.time() <= DEADLINE)
         raw = encode(event)
         digest = sha(head.encode() + raw)
-        db.execute("INSERT INTO event VALUES(?,?,?)", (len(events) + 1, raw, digest))
-        db.execute("UPDATE pilot SET head=? WHERE id=1", (digest,))
+        journal_write(db, "INSERT INTO event VALUES(?,?,?)", (len(events) + 1, raw, digest), "OBS_WRITE")
+        journal_write(db, "UPDATE pilot SET head=? WHERE id=1 AND head=?", (digest, head), "OBS_WRITE")
         return event
 
 

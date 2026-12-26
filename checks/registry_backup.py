@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dataset import ROOT, read_dataset, require_id, verified  # noqa: E402
 from idea_evidence import check_passport, recorded_catalog, semantic_rule  # noqa: E402
 from indicators import COMBOS, FAMILIES  # noqa: E402
+from morning import night_id  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
 from search import PLAN_SHA, grid  # noqa: E402
 from vision import DAY, STOP, SYMBOLS, DataError, encode, sha  # noqa: E402
@@ -46,6 +47,14 @@ def require(condition, code, **location):
         error = DataError(code)
         error.registry_location = location
         raise error
+
+
+class NightIdentityError(DataError):
+    """Let a calendar review identify an affected observation without logging UUIDs."""
+    def __init__(self, day, job_id):
+        super().__init__("TRIAL_NIGHT_ID")
+        self.day = day
+        self.job_id = job_id
 
 
 @dataclass(frozen=True)
@@ -411,6 +420,13 @@ def verified_snapshot(root, data, *, locate=False):
                 require(expected == link, "REGISTRY_LINK", firstJob=first)
             else:
                 require(key is None, "REGISTRY_LINK")
+    # A duplicate date still reports both row numbers, in either order.
+    # Failed and cancelled research must reserve the same ID as a retry.
+    for day, number in days.items():
+        job_id = archive["jobs"][number - 1]["id"]
+        if job_id != night_id(day):
+            with at(job=number):
+                raise NightIdentityError(day, job_id)
     for key, (number, _) in results.items():
         require(key in links, "REGISTRY_ORPHAN", result=number)
 
