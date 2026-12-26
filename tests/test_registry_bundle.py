@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import recover_report  # noqa: E402
 import registry_bundle as bundle  # noqa: E402
 from search import FIXED, search  # noqa: E402
+from snapshot_copy import check_source  # noqa: E402
 
 
 class RegistryBundle(unittest.TestCase):
@@ -353,8 +354,8 @@ class RegistryBundle(unittest.TestCase):
                 external.unlink()
         self.assertEqual(bundle.verify(self.target, pin)["status"], "BUNDLE_VERIFIED")
 
-    def repin_source(self, edit, *, keep_id=False):
-        # Reissue every outer digest and generate a real result using the intact bars.
+    def repin_source(self, edit, *, keep_id=False, edit_bars=False):
+        # Reissue every outer digest and generate a real result from this edition.
         old = self.root / "versions" / self.job["dataset"]
         release = json.loads((old / "manifest.json").read_bytes())
         entry = release["series"]["ETH/USDT"]
@@ -367,6 +368,10 @@ class RegistryBundle(unittest.TestCase):
             entry["id"] = meta["id"] = new
             folder = folder.rename(folder.with_name(new))
         (folder / "source.csv").write_bytes(raw)
+        if edit_bars:
+            bars = edit((folder / "bars.csv").read_bytes())
+            (folder / "bars.csv").write_bytes(bars)
+            meta["bars_sha256"] = vision.sha(bars)
         (folder / "manifest.json").write_bytes(vision.encode(meta))
         entry["manifest_sha256"] = vision.sha(vision.encode(meta))
         version = vision.sha(vision.encode(release))
@@ -409,6 +414,31 @@ class RegistryBundle(unittest.TestCase):
 
     def test_reissued_snapshot_id_cannot_hide_one_changed_volume(self):
         self.check_bad_source(lambda raw: raw.replace(b",9\n", b",8\n", 1), "SNAPSHOT_SOURCE")
+
+    def test_matching_zero_low_blocks_drill_bundle_and_standalone_restore(self):
+        # RSI only uses closes, so it can reproduce this result despite the bad low.
+        def zero_low(raw):
+            header, first, rest = raw.split(b"\n", 2)
+            fields = first.split(b",")
+            fields[5] = b"0"
+            return b"\n".join((header, b",".join(fields), rest))
+
+        self.check_bad_source(zero_low, "SNAPSHOT_SOURCE", edit_bars=True)
+
+    def test_exact_ohlc_bounds_even_when_both_files_agree(self):
+        def check(prices):
+            fields = ["BINANCE", "ETH/USDT", "2020-02-29", *prices, "0"]
+            raw = (vision.HEADER + "\n" + ",".join(fields)).encode("ascii")
+            bar = dict(zip(vision.HEADER.split(","), fields, strict=True), tradable="false")
+            check_source(raw, [bar])
+
+        check(["1", "1", "1", "1"])
+        check(["2", "2", "0.000000000001", "0.000000000001"])
+        for prices in (["0", "2", "0", "1"], ["3", "2", "1", "2"], ["1", "2", "2", "2"],
+                       ["2", "2", "1", "3"], ["2", "2", "2", "1"],
+                       ["1", "9999999999999999", "1", "9999999999999999.000000000001"]):
+            with self.subTest(prices=prices), self.assertRaisesRegex(vision.DataError, "^SNAPSHOT_SOURCE$"):
+                check(prices)
 
     def test_original_bom_crlf_and_equivalent_duplicate_day_are_accepted(self):
         def source(raw):
