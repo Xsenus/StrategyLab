@@ -77,7 +77,8 @@ def validate_record(record, choice, days):
         raise ValueError()
 
 
-def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(), code="CHECKPOINT_INVALID"):
+def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(),
+                   code="CHECKPOINT_INVALID", legacy=False):
     """Reconcile a sparse base-case ledger without recomputing the strategy.
 
     Checkpoints and queue replies must also match the pinned candles and
@@ -85,18 +86,22 @@ def verify_account(row, detail, begin, days, *, bars=None, delta=None, windows=(
     """
     try:
         with localcontext(Context(prec=50)):
-            _account(row, detail, begin, days, bars, delta, windows)
+            if legacy and bars is not None:
+                raise ValueError("Archived balances are for portable reports only")
+            _account(row, detail, begin, days, bars, delta, windows, legacy)
     except (ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError) as exc:
         raise DataError(code) from exc
 
 
-def benchmark_units(price):
+def benchmark_units(price, *, legacy=False):
     """First executable buy for the independent 10 bps hold account."""
+    if legacy:
+        return INITIAL / 1.001 / price
     with localcontext(Context(prec=50)):
         return float(Decimal(str(INITIAL)) / Decimal("1.001") / Decimal(str(price)))
 
 
-def _account(row, detail, begin, days, bars, delta, windows):
+def _account(row, detail, begin, days, bars, delta, windows, legacy):
     def require(ok):
         if not ok:
             raise ValueError("Invalid account")
@@ -113,8 +118,9 @@ def _account(row, detail, begin, days, bars, delta, windows):
     require(type(prices) is list and len(prices) == days and type(trades) is list and len(trades) < days)
     # The published base case is all-in/all-out at 10 bps. Do not infer the
     # fee rate from the same fields whose consistency is being checked.
-    rate = Decimal("0.001")
-    cash, units = Decimal(str(INITIAL)), Decimal(0)
+    amount = float if legacy else Decimal
+    rate = amount("0.001")
+    cash, units = amount(str(INITIAL)), amount(0)
     peak = INITIAL
     turnover = worst = 0.0
     hold_units = None
@@ -144,15 +150,15 @@ def _account(row, detail, begin, days, bars, delta, windows):
             action = trade["action"]
             if bars is not None:
                 require((action != "BLOCKED") == tradable)
-            notional = Decimal(0)
+            notional = amount(0)
             if action == "BUY":
                 require(units == 0 and cash > 0)
                 notional = cash / (1 + rate)
-                units, cash = notional / Decimal(str(price)), Decimal(0)
+                units, cash = notional / amount(str(price)), amount(0)
             elif action == "SELL":
                 require(units > 0)
-                notional = units * Decimal(str(price))
-                cash, units = notional - notional * rate, Decimal(0)
+                notional = units * amount(str(price))
+                cash, units = notional - notional * rate, amount(0)
                 cycles += 1
             else:
                 require(action == "BLOCKED")

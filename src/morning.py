@@ -18,6 +18,7 @@ import numpy as np
 
 from dataset import publish, read_dataset, require_id, verified
 from indicators import COMBOS
+from legacy_account import legacy_balances
 from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST, candidate
 from search import PLAN_SHA, compact
@@ -110,7 +111,7 @@ def artifact(folder, name, digest):
     return obj
 
 
-def verify_benchmark(row, detail, benchmarks):
+def verify_benchmark(row, detail, benchmarks, *, legacy=False):
     """Check the published buy-and-hold path, after verify_account checked every fill."""
     code = "MORNING_BENCHMARK"
     prices, published = detail["prices"], detail.get("hold")
@@ -124,7 +125,7 @@ def verify_benchmark(row, detail, benchmarks):
     benchmark = np.full(len(prices), INITIAL, dtype=float)
     if entry is not None:
         require(entry < len(prices) - 1, code)
-        units = benchmark_units(prices[entry])
+        units = benchmark_units(prices[entry], legacy=legacy)
         benchmark[entry:] = units * np.asarray(prices[entry:], dtype=float)
     require(benchmark.round(4).tolist() == published, code)
     require(row["hold"] == 100 * (benchmark[-1] / INITIAL - 1), code)
@@ -172,7 +173,7 @@ def check_execution(row, detail, bars):
             "MORNING_SNAPSHOT_MISMATCH")
 
 
-def read_idea(folder, row, seen, day, benchmarks, series):
+def read_idea(folder, row, seen, day, benchmarks, series, *, legacy=False):
     require(row["symbol"] in SYMBOLS and row["family"] in COMBOS
             and type(row["period"]) is int and 5 <= row["period"] <= 120)
     key = candidate(row["symbol"], row["family"], row["period"])["id"]
@@ -184,8 +185,8 @@ def read_idea(folder, row, seen, day, benchmarks, series):
     detail = artifact(folder, key + ".json", row["hash"])
     # The receipt binds file bytes. Reconcile the account independently before
     # quoting charges or revalidating an old observation from those files.
-    verify_account(row, detail, TEST, (STOP - TEST).days, code="MORNING_ACCOUNT")
-    verify_benchmark(row, detail, benchmarks)
+    verify_account(row, detail, TEST, (STOP - TEST).days, code="MORNING_ACCOUNT", legacy=legacy)
+    verify_benchmark(row, detail, benchmarks, legacy=legacy)
     if series is not None:
         check_execution(row, detail, series[row["symbol"]])
     metrics = detail["metrics"]
@@ -230,7 +231,8 @@ def read_results(root, job, series=None):
     require(type(study["model"]) is bool and type(study["paidCalls"]) is int and type(study["budget"]) is int
             and study["paidCalls"] == 0 and study["budget"] == BUDGET, "MORNING_BUDGET")
     seen, benchmarks = set(), {}
-    ideas = [read_idea(folder, row, seen, job["spec"]["day"], benchmarks, series)
+    legacy = series is None and legacy_balances(summary)
+    ideas = [read_idea(folder, row, seen, job["spec"]["day"], benchmarks, series, legacy=legacy)
              for row in summary["rows"]]
     require(len(ideas) == job["variants"], "MORNING_VARIANTS")
     for arm in ARMS:

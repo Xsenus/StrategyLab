@@ -11,6 +11,7 @@ import sys
 from dataset import ROOT, publish
 from history import default_root
 from indicators import COMBOS
+from legacy_account import legacy_balances
 from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST
 from search_checkpoint import verify_account
@@ -92,6 +93,7 @@ def read_series(root, key):
     else:
         expected = set(grid(spec))
         require(len(expected) == len(rows))
+    legacy = legacy_balances(report)
     variants = {}
     for row in rows:
         symbol, family, period = row["symbol"], row["family"], row["period"]
@@ -139,7 +141,7 @@ def read_series(root, key):
         for field, total in (("fills", fills), ("cycles", cycles)):
             require(type(row[field]) is int and type(metrics[field]) is int
                     and total == row[field] == metrics[field], "VIEW_COUNTS")
-        verify_account(row, detail, first, days, code="VIEW_ACCOUNT")
+        verify_account(row, detail, first, days, code="VIEW_ACCOUNT", legacy=legacy)
         variants[name] = raw
     return dict(digest=key, summary=original, variants=variants)
 
