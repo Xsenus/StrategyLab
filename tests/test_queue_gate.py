@@ -110,8 +110,64 @@ class QueueGate(unittest.TestCase):
         self.assertEqual(outcomes, ["strategylab_test STOPPED"] * 4)
         path = self.root / "strategylab_test.queue.local.lock"
         self.assertEqual(path.read_bytes(), b"\x01")
-        path.write_bytes(b"damaged")
-        self.assertEqual(self.cli("status"), "strategylab_test STOPPED")
+        for data in (b"damaged", b"\x00", b"\x01extra"):
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                self.assertEqual(self.cli("status"), "strategylab_test STOPPED")
+                for action in ("stop", "resume"):
+                    self.assertEqual(self.cli(action, code=3), "")
+                    self.assertEqual(path.read_bytes(), data)
+
+    def assert_unavailable(self, database="strategylab_test"):
+        for action in ("status", "stop", "resume"):
+            with self.subTest(action=action, database=database):
+                result = self.invoke(action, database)
+                self.assertEqual((result.returncode, result.stdout, result.stderr.strip()),
+                                 (3, "", "Queue state unavailable"))
+
+    def check_shared_state(self, *, symbolic):
+        self.assertEqual(self.cli("stop", "strategylab_dev"), "strategylab_dev STOPPED")
+        dev = self.root / "strategylab_dev.queue.local.lock"
+        test = self.root / "strategylab_test.queue.local.lock"
+        if symbolic:
+            self.symlink(test, dev)
+        else:
+            test.hardlink_to(dev)
+            self.assert_unavailable("strategylab_dev")
+        self.assert_unavailable()
+        self.assertEqual(dev.read_bytes(), b"\x01")
+        test.unlink()
+        self.assertEqual(self.cli("status", "strategylab_dev"), "strategylab_dev STOPPED")
+        self.assertEqual(self.cli("status"), "strategylab_test OPEN")
+        self.assertEqual(self.cli("stop"), "strategylab_test STOPPED")
+        self.assertEqual(self.cli("resume"), "strategylab_test OPEN")
+        self.assertEqual(self.cli("status", "strategylab_dev"), "strategylab_dev STOPPED")
+
+    @staticmethod
+    def symlink(link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                raise unittest.SkipTest("Windows symlink privilege unavailable") from error
+            raise
+
+    def test_hardlink_never_shares_queue_control(self):
+        self.check_shared_state(symbolic=False)
+
+    def test_symlink_never_shares_queue_control(self):
+        self.check_shared_state(symbolic=True)
+
+    def test_dangling_symlink_cannot_create_the_target(self):
+        target = self.root / "not-a-queue"
+        self.symlink(self.root / "strategylab_test.queue.local.lock", target)
+        self.assert_unavailable()
+        self.assertFalse(target.exists())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX named pipes")
+    def test_pipe_cannot_report_an_open_queue(self):
+        os.mkfifo(self.root / "strategylab_test.queue.local.lock")
+        self.assert_unavailable()
 
     def test_unavailable_state_is_never_reported_as_open(self):
         (self.root / "strategylab_test.queue.local.lock").mkdir()

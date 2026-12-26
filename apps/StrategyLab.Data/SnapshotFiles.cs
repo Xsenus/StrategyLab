@@ -4,7 +4,8 @@ using Microsoft.Win32.SafeHandles;
 namespace StrategyLab.Data;
 
 // Directory.Move on Unix can replace an empty directory created during the move.
-// FileInfo has no link count. Keep these two OS-specific checks local to import.
+// FileInfo has no link count. Both snapshot import and queue control use
+// the same handle-based check for a regular file with a single name.
 internal static class SnapshotFiles
 {
     public static void MoveNew(string source, string target)

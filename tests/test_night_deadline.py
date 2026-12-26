@@ -29,6 +29,7 @@ class NightDeadline(unittest.TestCase):
             raise AssertionError("Unexpected console budget")
         (cls.root / "Nightly.cs").write_text(source.replace(clock, "Probe.Timer"), encoding="utf-8")
         shutil.copyfile(WEB / "QueueGate.cs", cls.root / "QueueGate.cs")
+        shutil.copyfile(WEB.parent / "StrategyLab.Data/SnapshotFiles.cs", cls.root / "SnapshotFiles.cs")
         shutil.copyfile(Path(__file__).with_name("night_deadline.cs"), cls.root / "Program.cs")
         subprocess.run(["dotnet", "build", "-c", "Release"], cwd=cls.root, check=True,
                        stdout=subprocess.PIPE, timeout=90)

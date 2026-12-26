@@ -18,6 +18,9 @@ class RegistryDeadline(unittest.TestCase):
             for pattern in ("*.cs", "*.csproj", "*.sql", "packages.lock.json"):
                 for src in WEB.glob(pattern):
                     shutil.copyfile(src, folder / src.name)
+            files = folder.parent / "StrategyLab.Data/SnapshotFiles.cs"
+            files.parent.mkdir()
+            shutil.copyfile(WEB.parent / "StrategyLab.Data/SnapshotFiles.cs", files)
             (Path(work) / "protocol").mkdir()
             shutil.copyfile(ROOT / "protocol/search-v1.json", Path(work) / "protocol/search-v1.json")
             # Keep all production types and their dependencies in this disposable build.

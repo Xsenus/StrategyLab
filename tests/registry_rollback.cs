@@ -40,6 +40,27 @@ if (historyLease)
 using var host = new CancellationTokenSource();
 var pool = new NpgsqlDataSource(job, stage);
 var registry = new Registry(pool, new QueueGate("synthetic"));
+if (stage == "shared-queue")
+{
+    // An empty file normally allows work. A second name makes its state
+    // unsafe even before we get to the first database checkout.
+    foreach (Func<Task> attempt in new Func<Task>[] {
+        () => registry.Enqueue(new Request(job.Id, spec), args[3]),
+        () => registry.Claim(CancellationToken.None)
+    })
+    {
+        try
+        {
+            await attempt().WaitAsync(TimeSpan.FromSeconds(3));
+            throw new Exception("Shared control file accepted");
+        }
+        catch (IOException) { }
+        // Reopen inside the same process to catch a leaked exclusive handle.
+        using var available = File.Open("synthetic.queue.local.lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+    Console.WriteLine($"opens={pool.Opens} commands={pool.Commands}");
+    return;
+}
 if (stage == "service-stop")
 {
     var gate = new QueueGate("synthetic");
