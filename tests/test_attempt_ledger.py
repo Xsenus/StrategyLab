@@ -234,6 +234,11 @@ class AttemptLedgerTests(unittest.TestCase):
         with patch.dict(used, id=pick["id"], period=pick["period"]):
             self.reject_archive(self.repin_night(summary), "TRIAL_NIGHT")
 
+    def check_location(self, data, code, **location):
+        with self.assertRaisesRegex(vision.DataError, code) as problem:
+            backup.verify_registry(self.root, data, locate=True)
+        self.assertEqual(problem.exception.registry_location, dict(archive="current", **location))
+
     def test_history_reconciles_nights_even_when_archive_is_shuffled(self):
         first = self.jobs[1]
         history = ledger.published(self.root, self.results[1])
@@ -261,8 +266,14 @@ class AttemptLedgerTests(unittest.TestCase):
                     self.assertEqual((c["rows"], c["unpublishedJobs"]), (13, 3))
                     missing = vision.encode(dict(schema=1, jobs=[job], results=[result]))
                     self.reject_archive(missing, "TRIAL_HISTORY")
+                    self.check_location(missing, "TRIAL_HISTORY", job=1, result=1,
+                                        file=f"search/{digest}/summary.json", missingIdeas=0,
+                                        extraIdeas=len(previous))
                 else:
                     self.reject_archive(raw, "TRIAL_HISTORY")
+                    self.check_location(raw, "TRIAL_HISTORY", job=1, result=1,
+                                        file=f"search/{digest}/summary.json", missingIdeas=len(previous) - len(picks),
+                                        extraIdeas=0, sourceJob=5)
 
     def test_only_one_night_job_per_day_even_if_unpublished(self):
         night = self.jobs[1]
@@ -273,6 +284,7 @@ class AttemptLedgerTests(unittest.TestCase):
             with self.subTest(state=other["state"]):
                 raw = vision.encode(dict(schema=1, jobs=[*self.jobs, other], results=self.results))
                 self.reject_archive(raw, "TRIAL_DAY")
+                self.check_location(raw, "TRIAL_DAY", firstJob=2, job=5)
         raw = vision.encode(dict(schema=1, jobs=[self.jobs[0], failed, cancelled], results=self.results[:1]))
         self.reject_archive(raw, "TRIAL_DAY")
 
@@ -287,6 +299,17 @@ class AttemptLedgerTests(unittest.TestCase):
         raw = vision.encode(dict(schema=1, jobs=self.jobs + [job], results=self.results + [result]))
         record = ledger.build(self.root, raw)
         self.assertEqual(record["counts"]["rows"], 43)
+        bootstrap = self.root / "search" / digest / "bootstrap.json"
+        manifest = self.root / "validation" / "versions" / version / "manifest.json"
+        for file in (bootstrap, manifest):
+            original = file.read_bytes()
+            try:
+                file.write_bytes(original + b"bad")
+                fields = dict(result=3) if file == bootstrap else {}
+                self.check_location(raw, "DIGEST_MISMATCH", job=5,
+                                    file=file.relative_to(self.root).as_posix(), **fields)
+            finally:
+                file.write_bytes(original)
         for field in ("min", "max", "step"):
             altered = dict(FIXED, **{field: float(FIXED[field])})
             with self.subTest(field=field, source="report"):
