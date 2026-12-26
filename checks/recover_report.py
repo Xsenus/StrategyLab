@@ -11,14 +11,15 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 if __package__:
-    from . import replay_difference
+    from . import replay_difference, snapshot_copy
 else:
     # -I omits the script directory, including sibling recovery helpers.
     sys.path.insert(1, str(Path(__file__).resolve().parent))
     import replay_difference
+    import snapshot_copy
 
 from atomic_directory import publish_new  # noqa: E402
-from dataset import read_dataset, require_id, verified  # noqa: E402
+from dataset import require_id, verified  # noqa: E402
 from search import PLAN_SHA, compact, protocol, search  # noqa: E402
 from vision import DataError, sha  # noqa: E402
 
@@ -140,6 +141,14 @@ def copy_release(source, target, prefix, version):
         meta = json.loads(copy_input(source, target, pair / "manifest.json", entry["manifest_sha256"]))
         for name in ("source", "bars"):
             copy_input(source, target, pair / (name + ".csv"), meta[name + "_sha256"])
+    # Check the staged bytes before any replay, and the exported copy on readback.
+    location = {}
+    try:
+        snapshot_copy.check_copy(target or source, version, prefix == Path("validation"), location)
+    except DataError as exc:
+        if "file" in location:
+            raise MemberError(str(exc), Path(location["file"])) from exc
+        raise
 
 
 def verify_restored(root, digest):
@@ -153,7 +162,6 @@ def verify_restored(root, digest):
         check_directory(root, Path(), {"search", "versions", "snapshots"})
     check_directory(root, Path("search"), {digest})
     copy_release(root, None, prefix, version)
-    read_dataset(root / prefix, version, validation=mode == "validation")
 
     files = {"summary.json": digest}
     if mode == "validation":
