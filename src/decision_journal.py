@@ -67,6 +67,22 @@ def metadata(path, digest):
         raise DataError("DECISION_INVALID") from error
 
 
+def check_comparison(root, comparison, version, replay):
+    """Bind a pinned LEAN comparison to the full validation grid."""
+    path = root / "reports" / "comparison" / require_id(comparison) / "comparison.json"
+    check = metadata(path, comparison)
+    days = (VALIDATION_END - STOP).days
+    expected = [dict(symbol=symbol, rule=rule, bars=days, issues=[])
+                for symbol in SYMBOLS for rule in rules_for(symbol, True)]
+    if (check["status"] != "MATCH" or check["mode"] != "validation"
+            or check["dataset"] != version or check["replay"] != replay
+            or any(type(check[k]) is not int for k in ("differences", "scenarios", "bars"))
+            or check["differences"] != 0 or check["scenarios"] != len(expected)
+            or check["bars"] != days * len(expected) or encode(check["cases"]) != encode(expected)):
+        raise DataError("DECISION_COMPARISON")
+    return check
+
+
 def refusal(root, packet_id, scope):
     """Use only the three pinned metadata files. No price loader or latest pointer."""
     root = root.resolve()
@@ -88,22 +104,15 @@ def refusal(root, packet_id, scope):
     comparison = require_id(packet["comparison"])
     replay = require_id(packet["lean"])
     summary = metadata(root / "search" / search_id / "summary.json", search_id)
+    source = summary.get("source", "")
+    if not isinstance(source, str) or (scope != "demo" and source.startswith("DEMO")):
+        raise DataError("DECISION_SCOPE")
     # Numeric equality alone would allow 20.0 in place of a fixed integer.
     if (summary["protocol"] != PLAN_SHA or encode(summary["spec"]) != encode(FIXED)
             or summary["dataset"] != version or summary["first"] != plan["first_test"]
             or summary["last"] != str(VALIDATION_END - DAY) or candidates(summary)):
         raise DataError("DECISION_SELECTION")
-    path = root / "reports" / "comparison" / comparison / "comparison.json"
-    check = metadata(path, comparison)
-    days = (VALIDATION_END - STOP).days
-    expected = [dict(symbol=symbol, rule=rule, bars=days, issues=[])
-                for symbol in SYMBOLS for rule in rules_for(symbol, True)]
-    if (check["status"] != "MATCH" or check["mode"] != "validation"
-            or check["dataset"] != version or check["replay"] != replay
-            or any(type(check[k]) is not int for k in ("differences", "scenarios", "bars"))
-            or check["differences"] != 0 or check["scenarios"] != len(expected)
-            or check["bars"] != days * len(expected) or encode(check["cases"]) != encode(expected)):
-        raise DataError("DECISION_COMPARISON")
+    check_comparison(root, comparison, version, replay)
     rejected = [dict(id=r["id"], status=r["status"], reasons=r["reasons"])
                 for r in summary["rows"] if r["core"]]
     if len(rejected) != plan["eligible"] or any(
