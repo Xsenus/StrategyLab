@@ -34,13 +34,26 @@ def limit(name, default):
 
 
 @contextmanager
+def disk_errors():
+    """Report a full volume or exhausted filesystem quota at any storage stage."""
+    try:
+        yield
+    except OSError as exc:
+        if (exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
+                or getattr(exc, "winerror", None) in (39, 112)):
+            raise DataError("DISK_LIMIT") from exc
+        raise
+
+
+@contextmanager
 def publication_lock(path):
     """Serialize quota checks and renames across the CLI and the queue.
 
     Keep the lock file: unlinking it while another process waits would allow
     a third process to acquire a different lock. The OS releases it on exit.
     """
-    with path.open("a+b") as lock:
+    # Checkpoint loading also needs this file, even before a new write.
+    with disk_errors(), path.open("a+b") as lock:
         deadline = time.monotonic() + LOCK_TIMEOUT
         while time.monotonic() < deadline:
             try:
@@ -79,11 +92,6 @@ def capacity(root, budget, reserve):
     return min(budget - used_bytes(root), shutil.disk_usage(root).free - reserve)
 
 
-def no_space(error):
-    return (error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
-            or getattr(error, "winerror", None) in (39, 112))
-
-
 def save_block(path, body):
     """Best-effort scratch space. No new bytes if quota or reserve would be exceeded."""
     root = path.parent
@@ -92,7 +100,8 @@ def save_block(path, body):
     except DataError:
         # A previously published report can still be verified without a write.
         return False
-    root.mkdir(parents=True, exist_ok=True)
+    with disk_errors():
+        root.mkdir(parents=True, exist_ok=True)
     with publication_lock(root / ".publish.lock"):
         if path.is_symlink():
             raise DataError("CHECKPOINT_INVALID")
@@ -110,10 +119,6 @@ def save_block(path, body):
                 tmp.flush()
                 os.fsync(tmp.fileno())
             os.replace(name, path)
-        except OSError as exc:
-            if no_space(exc):
-                raise DataError("DISK_LIMIT") from exc
-            raise
         finally:
             if name is not None and os.path.exists(name):
                 os.unlink(name)
@@ -123,7 +128,7 @@ def save_block(path, body):
 def publish_report(directory, files, *, blocks=None):
     """Count staged and orphaned reports too. Existing results require no new bytes."""
     root = directory.parent
-    try:
+    with disk_errors():
         # A published directory is immutable. Re-read all bytes even at capacity.
         if directory.is_dir() and not blocks:
             return publish(directory, files)
@@ -156,7 +161,3 @@ def publish_report(directory, files, *, blocks=None):
             publish(directory, files)
             for path in owned:
                 path.unlink()
-    except OSError as exc:
-        if no_space(exc):
-            raise DataError("DISK_LIMIT") from exc
-        raise
