@@ -67,6 +67,15 @@ jobs:
       - name: Use the physical macOS temporary directory
         if: runner.os == 'macOS'
         run: echo "TMPDIR=$(cd "$TMPDIR" && pwd -P)" >> "$GITHUB_ENV"
+      - name: Reproduce the frozen control from local Windows wheels
+        if: matrix.rehearsal
+        shell: pwsh
+        run: |
+          $wheels = Join-Path $env:RUNNER_TEMP 'control-wheels'
+          python -I -m pip --isolated --disable-pip-version-check download --only-binary=:all: --require-hashes --dest $wheels -r checks/requirements-control-win311.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Missing or corrupt wheels' }
+          python -I -B checks/offline_control.py --wheels $wheels
+          if ($LASTEXITCODE -ne 0) { throw 'Offline control failed' }
       - run: python -m pip install -r requirements.txt
       - run: dotnet restore apps/StrategyLab.Data --locked-mode
       - run: dotnet build apps/StrategyLab.Data -c Release --no-restore
