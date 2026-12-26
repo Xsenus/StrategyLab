@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from io import StringIO
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -73,16 +74,17 @@ class PilotRegistryTests(unittest.TestCase):
     def export(self):
         return encode(dict(schema=1, jobs=self.jobs, results=self.results))
 
-    def review(self, failure=None, flags=None, *, snapshots=None, control_time=NOW):
+    def review(self, failure=None, flags=None, *, snapshots=None, control_time=NOW, scope="demo",
+               reports=None):
         data = self.export()
         self.path.write_bytes(data)
         book = dict(schema="morning-calendar-v1", firstDay=str(FIRST.date()),
-                    scope="demo", observations=self.entries)
+                    scope=scope, observations=self.entries)
         if snapshots is not None:
             book.update(schema="morning-calendar-v2", snapshots=snapshots)
         index = morning.compact(book)
         self.index.write_bytes(index)
-        args = ["--pilot", str(self.pilot), "--head", self.head, "--root", str(self.root),
+        args = ["--pilot", str(self.pilot), "--head", self.head, "--root", str(reports or self.root),
                 "--index", str(self.index), "--sha256", sha(index)]
         if flags is None:
             flags = ["--registry", str(self.path), "--registry-sha256", sha(data)]
@@ -96,6 +98,43 @@ class PilotRegistryTests(unittest.TestCase):
             return
         self.assertEqual((code, stderr.getvalue()), (1, ""))
         return json.loads(stdout.getvalue())
+
+    def test_separate_copies_use_only_their_own_files_and_match_the_combined_review(self):
+        self.add()
+        flags = self.event_flags([])
+        same_root = self.review(flags=flags)
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = Path(tmp) / "reports"
+            for name in ("morning", "morning-observations", "search"):
+                shutil.copytree(self.root / name, reports / name)
+            self.review("PILOT_INPUT", flags, reports=reports)
+            split = [*flags, "--registry-root", str(self.root)]
+            self.assertEqual(self.review(flags=split, reports=reports), same_root)
+            self.assertFalse((reports / "snapshots").exists())
+            self.assertFalse((reports / "versions").exists())
+            # Neither reader can borrow an intact result from its neighbour.
+            summary = Path("search") / self.result["digest"] / "summary.json"
+            (reports / summary).unlink()
+            self.review("PILOT_INPUT", split, reports=reports)
+            (reports / summary).write_bytes((self.root / summary).read_bytes())
+            partial = Path(tmp) / "registry"
+            for name in ("versions", "snapshots", "search"):
+                shutil.copytree(self.root / name, partial / name)
+            (partial / summary).unlink()
+            self.review("PILOT_INPUT", [*flags, "--registry-root", str(partial)], reports=reports)
+
+    def test_registry_folder_requires_pinned_export_and_cannot_relabel_demo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            registry = ["--registry", str(self.path), "--registry-sha256", sha(self.export())]
+            extra = ["--registry-root", tmp]
+            self.review("PILOT_REGISTRY_ARGUMENTS", extra)
+            self.review("PILOT_REGISTRY_ARGUMENTS", [*registry[:2], *extra])
+            self.review("PILOT_REGISTRY_ROOT", [*registry, "--registry-root", str(storage / "gone")])
+            self.review("PILOT_REGISTRY_ROOT", [*registry, "--registry-root", str(self.path)])
+            self.review("DIGEST_MISMATCH", [*registry[:-1], "0" * 64, *extra])
+            (storage / "SYNTHETIC-DEMO.txt").write_bytes(b"demo")
+            self.review("PILOT_REGISTRY_SCOPE", [*registry, *extra], scope="observation")
 
     def test_exact_terminal_repeat_restart_and_missing_dates(self):
         self.add(delay=1)
