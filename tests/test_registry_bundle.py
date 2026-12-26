@@ -176,6 +176,62 @@ class RegistryBundle(unittest.TestCase):
             self.create()
         self.assertEqual(list(self.target.parent.iterdir()), [self.root])
 
+    def test_failed_job_alone_retains_its_own_development_version(self):
+        with patch.object(vision.Client, "get", side_effect=lambda path: response(path, adjust=2)):
+            version = dataset.sync(self.root)
+        self.assertNotEqual(version, self.job["dataset"])
+        failed = dict(self.job, id=str(uuid.uuid4()), dataset=version, state="failed",
+                      attempts=3, progress=50, fingerprint=None, error="INTERRUPTED")
+        self.save([self.job, failed], [self.result])
+        pin = self.create()
+        info = bundle.verify(self.target, pin)
+        self.assertEqual((info["jobs"], info["results"], info["datasets"]), (2, 1, 2))
+        self.assertFalse((self.target / "validation").exists())
+        manifest = self.target / "versions" / version / "manifest.json"
+        series = json.loads(manifest.read_bytes())["series"]
+        self.assertEqual(len(series), 2)
+        inputs = [self.target / "snapshots" / item["id"] for item in series.values()]
+        for snapshot in inputs:
+            self.assertFalse((self.source / "snapshots" / snapshot.name).exists())
+            self.assertTrue((snapshot / "bars.csv").is_file())
+            self.assertTrue((snapshot / "source.csv").is_file())
+        (inputs[0] / "source.csv").unlink()
+        with self.assertRaises(FileNotFoundError):
+            bundle.verify(self.target, pin)
+
+    def test_disk_limit_partway_through_snapshot_write_cleans_up(self):
+        real_open = Path.open
+        partial = []
+
+        @contextlib.contextmanager
+        def open_file(path, mode="r", *args, **kwargs):
+            with real_open(path, mode, *args, **kwargs) as stream:
+                if mode != "xb" or path.name != "bars.csv":
+                    yield stream
+                    return
+                write = stream.write
+
+                def full(data):
+                    partial.append(write(data[:32]))
+                    stream.flush()
+                    raise OSError(errno.ENOSPC, "private path")
+
+                with patch.object(stream, "write", side_effect=full):
+                    yield stream
+
+        args = ["bundle", "create", "--root", str(self.root), "--sha256", self.pin,
+                "--file", str(self.file), "--destination", str(self.target)]
+        error = io.StringIO()
+        with patch.object(sys, "argv", args), contextlib.redirect_stderr(error), patch.object(
+                Path, "open", open_file), patch.object(bundle, "publish_new") as publish:
+            self.assertEqual(bundle.main(), 3)
+            publish.assert_not_called()
+        self.assertEqual(partial, [32])
+        self.assertEqual(json.loads(error.getvalue()), {"error": "DISK_LIMIT"})
+        self.assertEqual(list(self.target.parent.iterdir()), [self.root])
+        pin = self.create()
+        self.assertEqual(bundle.verify(self.target, pin)["status"], "BUNDLE_VERIFIED")
+
     def test_refuse_link_even_when_the_bytes_match(self):
         path = self.root / self.summary
         moved = path.rename(self.root / "outside.json")
