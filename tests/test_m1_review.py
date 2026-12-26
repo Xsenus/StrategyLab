@@ -90,6 +90,47 @@ class M1Review(unittest.TestCase):
         meta["quality_sha256"] = sha(encode(quality))
         return publish(directory, "manifest.json", meta, {"quality.json": encode(quality)})
 
+    def test_optional_lean_run_reproduces_both_original_journals_without_touching_inputs(self):
+        def inventory():
+            return {p: (sha(p.read_bytes()), p.stat().st_mtime_ns) for p in self.root.rglob("*") if p.is_file()}
+
+        before = inventory()
+        args = ["--root", str(self.root), "--dataset", self.version, "--report", self.report, "--rerun-lean"]
+        with redirect_stderr(StringIO()) as err:
+            self.assertEqual(audit.main(args), 2)
+        self.assertEqual(json.loads(err.getvalue()), {"error": "M1_LEAN_OPTIONS"})
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(audit.main(args + ["--comparison", self.comparison]), 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual(inventory(), before)
+        self.assertIs(result["lean"]["engineRerun"], True)
+        self.assertIs(result["lean"]["binariesVerified"], True)
+        self.assertEqual(result["lean"]["replay"], self.replay)
+        self.assertIs(result["accepted"], False)
+        self.assertIs(result["disclosureAuthorized"], False)
+
+    def test_optional_lean_requires_local_build_before_and_after_and_exact_journals(self):
+        engine = json.loads((self.root / "reports/lean" / self.replay / "manifest.json").read_bytes())
+        series = dataset.read_dataset(self.root, self.version)
+        for name in engine["binaries"]:
+            with self.subTest(file=name), patch.object(lean_replay, "invoke", side_effect=AssertionError("ran")), \
+                    self.assertRaisesRegex(vision.DataError, "^M1_LEAN_BUILD$"):
+                different = dict(engine, binaries={**engine["binaries"], name: "0" * 64})
+                audit.replay_lean(self.version, series, different)
+        with patch.object(lean_replay, "invoke", return_value=b"changed"), \
+                self.assertRaisesRegex(vision.DataError, "^M1_LEAN_REPLAY$"):
+            audit.replay_lean(self.version, series, engine)
+        def substitute(request, *, raw):
+            self.assertTrue(raw)
+            engine["binaries"]["StrategyLab.Lean.dll"] = "0" * 64
+            name = request["symbol"][:3] + ".json"
+            return (self.root / "reports/lean" / self.replay / name).read_bytes()
+
+        with patch.object(lean_replay, "invoke", side_effect=substitute) as run, \
+                self.assertRaisesRegex(vision.DataError, "^M1_LEAN_BUILD$"):
+            audit.replay_lean(self.version, series, engine)
+        self.assertEqual(run.call_count, 2)
+
     def test_read_only_demo_replay_and_lean_match(self):
         def inventory():
             return {p: (sha(p.read_bytes()), p.stat().st_mtime_ns) for p in self.root.rglob("*") if p.is_file()}
