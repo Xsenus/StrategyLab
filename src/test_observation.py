@@ -342,6 +342,24 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual((filled["action"], filled["simulated_close"], filled["difference"]),
                          ("BUY", filled["expected_close"], "0"))
 
+    def test_execution_audit_cutoff_leaves_window_and_evidence_unchanged(self):
+        self.move(28)
+        obs.observe(self.root)
+        self.move(29)
+        obs.observe(self.root)
+        plain = obs.report(self.root, execution_audit=True)
+        head = plain["report"]["head"]
+        anchored = obs.report(self.root, anchor=head, execution_audit=True)
+        self.assertNotIn("checked_utc", anchored["report"])
+        self.assertEqual(anchored["report"]["window_sha256"], plain["report"]["window_sha256"])
+        self.move(30)
+        self.time.reset_mock()
+        checked = obs.report(self.root, anchor=head, execution_audit=True, include_checked=True)
+        self.time.assert_called_once_with()
+        self.assertEqual(checked["report"].pop("checked_utc"), self.time.return_value.isoformat())
+        self.assertEqual(checked["report"]["verified_anchor"], head)
+        self.assertEqual(checked, anchored)
+
     def test_execution_audit_is_fixed_to_first_30_and_checks_the_full_chain(self):
         self.move(28)
         obs.observe(self.root)
