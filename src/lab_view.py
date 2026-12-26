@@ -290,7 +290,7 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
     else:
         output = Path(output).absolute()
         save_html(output, body, protected=(root,), code="VIEW_HTML")
-    return dict(html=str(output), series=len(ids),
+    return dict(html=str(output), sha256=sha(body), series=len(ids),
                 variants=sum(len(s["variants"]) for s in data["series"]), demo=demo)
 
 

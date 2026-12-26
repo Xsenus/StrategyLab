@@ -66,6 +66,11 @@ class PortableKit(unittest.TestCase):
             kit.execute(self.root, self.pin, output=self.output)
         self.assertFalse(self.output.exists())
 
+    def test_windows_conflicts_between_files_and_parent_folders(self):
+        for name in ("data", "DATA", "Data/other.txt", "data/.release.lock/other.txt"):
+            with self.subTest(name=name), self.assertRaisesRegex(DataError, "KIT_NAME"):
+                kit.checksums(self.pages, {kit.DATA: {**self.members[kit.DATA], name: self.pin}})
+
     def test_no_replacement_even_on_race_or_changed_file(self):
         for target in (self.root / "in-place.zip", self.output.with_suffix(".html")):
             with self.assertRaisesRegex(DataError, "KIT_DESTINATION"):

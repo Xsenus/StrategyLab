@@ -85,7 +85,15 @@ def checksums(pages, inventories):
             require(safe_name(name), "KIT_NAME")
             files[folder + "/" + name] = dataset.require_id(digest)
     names = sorted(files)
-    require(len({n.lower() for n in names}) == len(names), "KIT_NAME")
+    # Every component must have one spelling and one type after extraction.
+    # A file named DATA would otherwise shadow the directory data on Windows.
+    entries = {}
+    for name in names:
+        parts = name.split("/")
+        for count in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:count])
+            item = (prefix, count == len(parts))
+            require(entries.setdefault(prefix.lower(), item) == item, "KIT_NAME")
     return "".join(f"{files[n]}  {n}\n" for n in names).encode("ascii")
 
 

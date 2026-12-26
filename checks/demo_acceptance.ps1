@@ -10,6 +10,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
+$expectedFiles = @{}
 $paths = $ExecutionContext.SessionState.Path
 $out = $paths.GetUnresolvedProviderPathFromPSPath($Destination)
 $exe = if ($Python -in 'python', 'python3', 'python.exe') {
@@ -54,6 +55,12 @@ function Save-DemoReceipt([string]$Name, [string]$Raw) {
         $file.Write($bytes, 0, $bytes.Length)
     } finally {
         $file.Dispose()
+    }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $expectedFiles[$path] = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
     }
     [IO.File]::Move("$path.partial", $path)
 }
@@ -146,11 +153,11 @@ $null = Invoke-DemoStep 'validation-audit' @(
 }
 
 # lab_view imports siblings from src. Ignore environment overrides and user packages.
-$null = Invoke-DemoStep 'lab-view' @(
+$lab = Invoke-DemoStep 'lab-view' @(
     '-E', '-s', 'src/lab_view.py', '--root', $data, '--series', $run.search,
     '--decision', 'demo', $run.packet, $run.receipt, '--output', $labPage
 ) @{ demo = $true; series = 1; variants = 36; html = $labPage }
-$null = Get-DemoHash $labPage
+Assert-DemoFields $lab @{ demo = $true; series = 1; variants = 36; html = $labPage; sha256 = Get-DemoHash $labPage } 'lab HTML'
 
 $common = @{
     mode = 'DEMO'; playback = 'accelerated'; calendarDays = 0; accepted = $false
@@ -189,6 +196,16 @@ $verified = Invoke-DemoStep 'rehearsal-verify' @(
     status = 'DEMO_VERIFIED'; manifestSha256 = $pin; search = $run.search; receipt = $run.receipt; packet = $run.packet
 })
 
+# The two verified inventories do not cover the operator's loose reports.
+# Check them against the producer bytes again after the last replay.
+$expectedFiles[$m1Page] = $m1.view.sha256
+$expectedFiles[$labPage] = $lab.sha256
+$expectedFiles[$controlPage] = $review.view.sha256
+foreach ($path in $expectedFiles.Keys) {
+    if ((Get-DemoHash $path) -cne $expectedFiles[$path]) {
+        throw "Changed DEMO output $([IO.Path]::GetFileName($path))"
+    }
+}
 $summary = [ordered]@{
     status = 'DEMO_ACCEPTANCE_VERIFIED'; manifestSha256 = $pin; controlsSha256 = $controlPin
     decision = $verified.decision; calendarDays = $checked.calendarDays; accepted = $checked.accepted
