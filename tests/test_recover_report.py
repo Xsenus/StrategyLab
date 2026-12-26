@@ -18,6 +18,7 @@ from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 from recover_report import diagnostic_detail, restore, verify_restored  # noqa: E402
+from replay_sources import identify  # noqa: E402
 from replay_difference import locate  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
 from research import NIGHT  # noqa: E402
@@ -110,6 +111,10 @@ class RestoreReport(unittest.TestCase):
                 original = {x.name: x.read_bytes() for x in (backup / report).iterdir()}
                 for name in set(original) - {"summary.json"}:
                     (backup / report / name).unlink()
+                match = identify(backup, key, [Path(__file__).resolve().parents[1]])
+                self.assertEqual(match["status"], "FINGERPRINT_MATCH")
+                profile = "direct" if spec["mode"] == "research" else "grid"
+                self.assertEqual(match["candidates"][0]["profile"], profile)
                 result = restore(backup, key, out)
                 self.assertEqual((result["status"], result["digest"]), ("RESTORED", key))
                 self.assertEqual(verify_restored(out, key), dict(result, status="VERIFIED"))
