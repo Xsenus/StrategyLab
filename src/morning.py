@@ -21,7 +21,7 @@ from indicators import COMBOS
 from portfolio import INITIAL
 from research import BUDGET, NIGHT, TEST, candidate
 from search import PLAN_SHA, compact
-from search_checkpoint import verify_account
+from search_checkpoint import benchmark_units, verify_account
 from vision import DAY, STOP, SYMBOLS, DataError, sha
 
 NSK = timezone(timedelta(hours=7))
@@ -124,7 +124,7 @@ def verify_benchmark(row, detail, benchmarks):
     benchmark = np.full(len(prices), INITIAL, dtype=float)
     if entry is not None:
         require(entry < len(prices) - 1, code)
-        units = (INITIAL / (1 + 10 / 10_000)) / prices[entry]
+        units = benchmark_units(prices[entry])
         benchmark[entry:] = units * np.asarray(prices[entry:], dtype=float)
     require(benchmark.round(4).tolist() == published, code)
     require(row["hold"] == 100 * (benchmark[-1] / INITIAL - 1), code)

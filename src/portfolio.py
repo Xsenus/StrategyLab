@@ -1,7 +1,7 @@
 """Development-only spot portfolio with decimal close comparisons."""
 
 import math
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 from statistics import mean, stdev
 
 from lab import compare
@@ -43,9 +43,17 @@ def simulate(prices, targets, tradable, first, bps):
         1 <= first < len(prices) - 1 and len(prices) == len(targets) == len(tradable)
     ):
         raise ValueError("Portfolio calendar")
+    # Only the published ledger and metrics use binary floats. Carry the
+    # unrounded decimal balances across fills, independently of caller context.
+    with localcontext(Context(prec=50)):
+        return _simulate(prices, targets, tradable, first, bps)
+
+
+def _simulate(prices, targets, tradable, first, bps):
     fee = bps / 10_000
-    cash = peak = last = INITIAL
-    units = 0.0
+    rate = Decimal(str(bps)) / 10_000
+    peak = last = INITIAL
+    cash, units = Decimal(str(INITIAL)), Decimal(0)
     ledger, returns = [], []
     gross = 1.0
     changes = cycles = invested = underwater = longest = 0
@@ -75,14 +83,15 @@ def simulate(prices, targets, tradable, first, bps):
                 action = "BLOCKED"
             elif desired:
                 action = "BUY"
-                traded = cash / (1 + fee)
-                charge = traded * fee
-                units, cash = traded / price, 0.0
+                notional = cash / (1 + rate)
+                units, cash = notional / Decimal(str(price)), Decimal(0)
+                traded, charge = float(notional), float(notional * rate)
             else:
                 action = "SELL"
-                traded = units * price
-                charge = traded * fee
-                cash, units = traded - charge, 0.0
+                notional = units * Decimal(str(price))
+                cost = notional * rate
+                cash, units = notional - cost, Decimal(0)
+                traded, charge = float(notional), float(cost)
                 cycles += 1
 
         if i < len(prices) - 1:
@@ -91,7 +100,10 @@ def simulate(prices, targets, tradable, first, bps):
                 check *= 1 / (1 + fee) if next_weight else 1 - fee
             if next_weight != int(units > 0):
                 raise ArithmeticError(f"Position mismatch on bar {i}")
-        equity = cash + units * price
+        # A reader can reconstruct every mark from the last published
+        # fill and today's price. Never feed that mark into the next order.
+        balance, quantity = float(cash), float(units)
+        equity = balance + quantity * price
         if weight != held or not math.isclose(check, equity, rel_tol=1e-10):
             raise ArithmeticError(f"Equity mismatch on bar {i}")
         peak = max(peak, equity)
@@ -108,10 +120,10 @@ def simulate(prices, targets, tradable, first, bps):
                 signal=desired,
                 held=held,
                 action=action,
-                quantity=units,
+                quantity=quantity,
                 notional=traded,
                 cost=charge,
-                cash=cash,
+                cash=balance,
                 equity=equity,
                 drawdown_pct=100 * drawdown,
             )
