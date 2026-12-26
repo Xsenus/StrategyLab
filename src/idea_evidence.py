@@ -2,12 +2,32 @@
 
 import re
 
-from vision import DataError, encode, sha
+from vision import SYMBOLS, DataError, encode, sha
 
 
 def require(condition, code):
     if not condition:
         raise DataError(code)
+
+
+def release_demo(manifest, code):
+    """Check the pinned release itself, independently of any directory markers."""
+    require(isinstance(manifest, dict) and isinstance(manifest.get("series"), dict)
+            and set(manifest["series"]) == set(SYMBOLS), code)
+    demo = manifest.get("demo", False)
+    usage = manifest.get("usage")
+    require(type(demo) is bool and (usage is None or isinstance(usage, str)), code)
+    label = (usage or "").strip().upper()
+    if (label.startswith("DEMO") or "(DEMO)" in label
+            or manifest.get("available_utc") == "Artificial daily candles for offline exercises only"):
+        require(demo, code)
+    for item in manifest["series"].values():
+        require(isinstance(item, dict) and item.get("demo", demo) is demo, code)
+        pages = item.get("pages", [])
+        require(isinstance(pages, list) and all(
+            isinstance(page, dict) and page.get("demo", False) is demo for page in pages
+        ), code)
+    return demo
 
 
 def report_demo(summary, code):
@@ -28,6 +48,13 @@ def report_demo(summary, code):
             proposal = row["proposal"]
             require(isinstance(proposal, dict) and labelled(proposal) is demo, code)
     return demo
+
+
+def check_report_scope(summary, demo, code):
+    """Bind the header and every recorded proposal to the verified release."""
+    require(report_demo(summary, code) is demo, code)
+    if demo and summary["spec"]["mode"] == "research":
+        require(all("proposal" in row for row in summary["rows"]), code)
 
 
 def semantic_rule(symbol, family, period):
