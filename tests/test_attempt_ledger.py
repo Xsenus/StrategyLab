@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -29,6 +30,8 @@ class AttemptLedgerTests(unittest.TestCase):
         cls.root = Path(tmp.name)
         with patch.object(vision.Client, "get", side_effect=response):
             cls.version = dataset.sync(cls.root)
+            cls.validation = dataset.sync(cls.root / "validation", validation=True)
+        cls.fixed = cls.root / "search" / search(cls.root, FIXED, cls.validation)
         cls.jobs, cls.results = [], []
         for i, spec in enumerate([
             dict(FIXED, mode="explore", family="sma", symbol="BTC", max=20),
@@ -312,10 +315,43 @@ class AttemptLedgerTests(unittest.TestCase):
                     backup.verify_registry(self.root, self.archive, previous=data, locate=True)
                 self.assertEqual(problem.exception.registry_location, dict(archive="previous", job=2))
 
+    def test_rehashed_validation_must_support_every_decision_without_a_freeze(self):
+        original = json.loads((self.fixed / "summary.json").read_bytes())
+        key = original["fingerprint"]
+        job = dict(self.jobs[0], spec=FIXED, dataset=self.validation, fingerprint=key)
+        for change, code in (("status", "REVIEW_CLASSIFICATION"), ("reasons", "REVIEW_CLASSIFICATION"),
+                             ("neighbour", "REVIEW_CLASSIFICATION"), ("p", "REVIEW_BOOTSTRAP"),
+                             ("windows", "REVIEW_WINDOWS")):
+            with self.subTest(change=change):
+                report = deepcopy(original)
+                core = next(r for r in report["rows"] if r["core"] and r["status"] == "REJECTED")
+                neighbour = next(r for r in report["rows"] if not r["core"])
+                if change == "status":
+                    core.update(status="REVIEW", reasons=[])
+                elif change == "reasons":
+                    core["reasons"].pop()
+                elif change == "neighbour":
+                    neighbour["reasons"] = []
+                elif change == "p":
+                    # Still on the 1/2000 grid, but inconsistent with saved samples.
+                    neighbour["p"]["28"] = .5 if neighbour["p"]["28"] != .5 else .75
+                else:
+                    core["windows"][0] *= 2
+                body = vision.encode(report)
+                digest = vision.sha(body)
+                folder = self.fixed.with_name(digest)
+                shutil.copytree(self.fixed, folder)
+                (folder / "summary.json").write_bytes(body)
+                result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)
+                raw = vision.encode(dict(schema=1, jobs=[job], results=[result]))
+                self.reject_archive(raw, code)
+                with self.assertRaisesRegex(vision.DataError, code) as problem:
+                    ledger.build(self.root, self.archive, previous=raw)
+                self.assertEqual(problem.exception.registry_location, dict(
+                    archive="previous", job=1, result=1, file=f"search/{digest}/summary.json"))
+
     def test_full_registry_includes_preregistered_long_neighbors(self):
-        with patch.object(vision.Client, "get", side_effect=response):
-            version = dataset.sync(self.root / "validation", validation=True)
-        digest = search(self.root, FIXED, version)
+        version, digest = self.validation, self.fixed.name
         report = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
         key = report["fingerprint"]
         result = dict(digest=digest, fingerprint=key, variants=36, created_at=TIME)
