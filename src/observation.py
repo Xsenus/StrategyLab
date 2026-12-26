@@ -521,8 +521,9 @@ def execution_summary(calendar, by_date):
                 max_abs_difference=None if maximum is None else str(maximum))
 
 
-def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False, include_checked=False):
-    first_30 = first_30 or execution_audit
+def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False, include_checked=False,
+           daily_shadow=False):
+    first_30 = first_30 or execution_audit or daily_shadow
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
@@ -612,6 +613,9 @@ def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=Fa
     )
     # The full journal head can advance independently of this report.
     result = dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    if daily_shadow:
+        from observation_shadow import compare
+        result["daily_shadow"] = compare(events, first)
     if execution_audit:
         # Keep the existing report and its hash intact. Both views use one
         # SQLite read snapshot, including during a concurrent append.
@@ -631,6 +635,8 @@ def main():
     scope = review.add_mutually_exclusive_group()
     scope.add_argument("--day", type=date.fromisoformat)
     scope.add_argument("--first-30", action="store_true", help="Limit metrics to the original 30 report dates")
+    scope.add_argument("--daily-shadow", action="store_true",
+                       help="Rebuild the first 30 days independently with exact balances")
     scope.add_argument("--execution-audit", action="store_true",
                        help="Compare simulated fills on the first 30 dates")
     review.add_argument("--anchor", help="Require a separately retained previous head in the verified chain")
@@ -642,7 +648,7 @@ def main():
             result = observe(args.root)
         else:
             result = report(args.root, args.day, args.anchor, first_30=args.first_30,
-                            execution_audit=args.execution_audit)
+                            execution_audit=args.execution_audit, daily_shadow=args.daily_shadow)
         print(json.dumps(result, allow_nan=False))
         if args.action == "observe" and result["status"] != "READY":
             return 4

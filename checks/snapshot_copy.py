@@ -58,10 +58,17 @@ def check_source(raw, bars):
         bar = seen[day]
         if None in bar or parts[:2] != [bar["venue"], bar["symbol"]]:
             raise DataError("SNAPSHOT_SOURCE")
-        for key, value in zip(fields[3:], parts[3:], strict=True):
-            if not (NUMBER.fullmatch(value) and NUMBER.fullmatch(bar[key])
-                    and Decimal(value) == Decimal(bar[key])):
-                raise DataError("SNAPSHOT_SOURCE")
+        stored = [bar[key] for key in fields[3:]]
+        if not all(isinstance(v, str) and NUMBER.fullmatch(v) for v in stored + parts[3:]):
+            raise DataError("SNAPSHOT_SOURCE")
+        values = tuple(map(Decimal, stored))
+        if values != tuple(map(Decimal, parts[3:])):
+            raise DataError("SNAPSHOT_SOURCE")
+        # Two reissued files can agree on an impossible candle. Apply the
+        # daily-v1 bounds exactly, including when a strategy uses only closes.
+        opening, high, low, close, _ = values
+        if not (0 < low <= opening <= high and low <= close <= high):
+            raise DataError("SNAPSHOT_SOURCE")
     if len(seen) != len(bars):
         raise DataError("SNAPSHOT_SOURCE")
 
