@@ -38,5 +38,6 @@ jobs:
       - run: node --check src/control_view.js
       - run: node --check src/review_sheet.js
       - run: node --check src/methods_view.js
+      - run: node --check src/validation_view.js
       - run: python -B -m unittest discover -s tests -v
       - run: git diff --exit-code
