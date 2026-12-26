@@ -65,9 +65,16 @@ if (stage == "lease" || stage == "exit")
     Console.WriteLine($"{pool.State} {Probe.Started} {Probe.Sent}");
     return;
 }
-if (stage == "snapshot")
+if (stage is "snapshot" or "collision")
 {
     await execution.WaitAsync(TimeSpan.FromSeconds(15));
+    if (stage == "collision")
+    {
+        if (!Probe.Invalid || pool.Inserts != 0 || pool.Commits != 0 || pool.Results != 0)
+            throw new Exception("Invalid reply was not rejected before publication");
+        if (cause == "lost" && (pool.Lease != Probe.Successor || pool.Failures != 0))
+            throw new Exception("Stale failure affected the new attempt");
+    }
     writer?.Dispose();
     CheckReleased();
     Console.WriteLine($"{pool.State} {pool.Error ?? "-"} {pool.Inserts} {pool.Results}");
@@ -117,6 +124,22 @@ static class Probe
     internal static CancellationToken Reading;
     internal static int Renewals;
     internal static volatile bool Waiting, Ready, Started, Sent, Waited, TimedOut;
+
+    internal static bool Invalid;
+
+    internal static void Rejected()
+    {
+        Invalid = true;
+        if (Stage == "collision" && Cause == "deadline") CaptureDeadline.Attempt.Cancel();
+    }
+
+    internal static void AfterStop()
+    {
+        // Inject cleanup failures after the real child has been stopped.
+        if (Stage != "collision" || !Invalid) return;
+        if (Cause == "stop-win32") throw new System.ComponentModel.Win32Exception(5);
+        if (Cause == "stop-io") throw new IOException("Exit check failed");
+    }
 
     internal static async Task Snapshot(CancellationToken token)
     {
@@ -294,6 +317,14 @@ namespace Npgsql
                     return 0;
                 }
                 if (!sql.Contains("state='failed'") || pool.Active) throw new Exception("Unexpected write");
+                if (Probe.Stage == "collision" && Probe.Invalid && Probe.Cause == "lost")
+                {
+                    if (!sql.Contains("where id=$1 and lease=$2 and state='running'"))
+                        throw new Exception("Unguarded failure");
+                    // Replacement between dispatch and execution of the guarded UPDATE.
+                    pool.Lease = Probe.Successor;
+                    return 0;
+                }
                 pool.Failures++;
                 pool.State = "failed";
                 pool.Lease = null;
