@@ -7,8 +7,9 @@ import sys
 
 import compare_methods as methods
 from dataset import require_id, verified
+from research import calibration_ideas, candidate_pool
 from search import compact
-from vision import DataError
+from vision import DataError, SYMBOLS
 
 
 def require(condition, code):
@@ -38,6 +39,70 @@ def check_timings(timings):
                     and all(duration(t) for t in group.values()), "METHODS_TIMINGS")
 
 
+def check_budget(saved):
+    """Two identical runs can share a scheduling error. Check the pinned plan separately."""
+    plan = methods.protocol()
+    seeds, size = plan["seeds"], plan["slotsPerArmPerSeed"]
+    schedule = [seed for seed in seeds for _ in range(size)]
+    cases = len(plan["checks"])
+    pool = {idea["id"]: idea for idea in candidate_pool()}
+
+    def check_seeds(rows, expected):
+        require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+                and compact([row.get("seed") for row in rows]) == compact(expected), "METHODS_SEEDS")
+
+    def check_ledgers(digests, count):
+        # Different scenarios may legitimately coincide, e.g. with zero trades.
+        require(isinstance(digests, list) and len(digests) == count, "METHODS_SCENARIOS")
+        for digest in digests:
+            require_id(digest)
+
+    benchmarks = saved["benchmarks"]
+    require(isinstance(benchmarks, dict) and set(benchmarks) == set(SYMBOLS), "METHODS_SCENARIOS")
+    for digests in benchmarks.values():
+        check_ledgers(digests, 2)
+    for arm in methods.ARMS:
+        check_seeds(saved[arm], schedule)
+        for row in saved[arm]:
+            idea = pool.get(row["id"])
+            require(idea is not None and type(row["period"]) is int
+                    and all(row[k] == v for k, v in idea.items()), "METHODS_RULE")
+            check_ledgers(row["ledgers"], cases)
+            require_id(row["targets"])
+
+    training = saved["training"]
+    check_seeds(training, seeds)
+    prior = set()
+    for i, (batch, grid) in enumerate(zip(training, plan["planned"], strict=True)):
+        start = i * size
+        planned = [r["id"] for r in saved["planned"][start:start + size]]
+        require(planned == grid, "METHODS_GRID")
+        excluded = {idea["id"] for idea in calibration_ideas(batch["seed"])}
+        require(type(batch["rows"]) is int and batch["rows"] == len(excluded)
+                and excluded.isdisjoint(planned), "METHODS_CALIBRATION")
+        require_id(batch["digest"])
+        reserved = batch["reserved"]
+        picks = {r["id"] for r in saved["researcher"][start:start + size]}
+        require(isinstance(reserved, list) and len(reserved) == size
+                and all(isinstance(key, str) and key in pool for key in reserved), "METHODS_SELECTION")
+        selected = picks.union(reserved)
+        require(len(selected) == size * 2 and (prior | excluded).isdisjoint(selected), "METHODS_SELECTION")
+        prior.update(picks)
+    return dict(seeds=seeds, slotsPerArmPerSeed=size, checksPerArmPerSeed=size * cases,
+                calibrationRows=sum(b["rows"] for b in training),
+                reserved=sum(len(b["reserved"]) for b in training),
+                benchmarkChecks=sum(map(len, benchmarks.values())))
+
+
+def costs(timings, slots):
+    result = {}
+    for name, run in zip(("primary", "repeat"), timings, strict=True):
+        arms = {arm: dict(selectionNs=run["selectionNs"][arm], checksNs=run["checksNs"][arm],
+                          checksNsPerSlot=run["checksNs"][arm] / slots) for arm in methods.ARMS}
+        result[name] = dict(benchmarkNs=run["benchmarkNs"], arms=arms)
+    return result
+
+
 def verify(root, version, reports, digest):
     directory = reports.resolve() / require_id(digest)
     raw = artifact(directory, "summary.json", digest)
@@ -55,6 +120,7 @@ def verify(root, version, reports, digest):
     saved = json.loads(primary)
     require(isinstance(saved, dict) and saved["environment"] == methods.environment(),
             "METHODS_ENVIRONMENT")
+    budget = check_budget(saved)
 
     # Read the pinned dataset again, select from training data and replay
     # all diagnostics. The report never supplies the replay's proposals.
@@ -63,8 +129,16 @@ def verify(root, version, reports, digest):
     result = methods.compare(saved, fresh)
     expected = dict(**result, dataset=version, protocol=methods.PLAN_SHA, timings=summary["timings"])
     require(compact(expected) == raw, "METHODS_SUMMARY")
-    return dict(status="VERIFIED", summarySha256=digest, dataset=version,
-                evidenceSha256=result["primarySha256"], arms=result["arms"], overlap=result["overlap"])
+    signals = [{(r["symbol"], r["targets"]) for r in saved[arm]} for arm in methods.ARMS]
+    receipt = dict(status="VERIFIED", summarySha256=digest, dataset=version,
+                   evidenceSha256=result["primarySha256"], arms=result["arms"], overlap=result["overlap"],
+                   signalOverlap=len(set.intersection(*signals)), budget=budget,
+                   costs=costs(summary["timings"], len(saved["planned"])))
+    # The original format pins the release but has no scope flag of its own.
+    manifest = json.loads(verified(root / "versions" / version / "manifest.json", version))
+    if manifest.get("demo") is True:
+        receipt["demo"] = True
+    return receipt
 
 
 def main(argv=None):

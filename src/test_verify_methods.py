@@ -18,9 +18,10 @@ from vision import DataError, sha
 class SavedComparisonTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.version = sha(b"synthetic-methods")
+        cls.manifest = cm.compact(dict(demo=True))
+        cls.version = sha(cls.manifest)
         plan = cm.protocol()
-        cls.small = dict(plan, seeds=plan["seeds"][:1], planned=plan["planned"][:1])
+        cls.small = dict(plan, seeds=plan["seeds"][:2], planned=plan["planned"][:2])
         cls.series = candles()
         with patch.object(cm, "protocol", return_value=cls.small), \
                 patch.object(cm, "read_dataset", return_value=cls.series):
@@ -32,6 +33,9 @@ class SavedComparisonTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        release = self.root / "versions" / self.version
+        release.mkdir(parents=True)
+        (release / "manifest.json").write_bytes(self.manifest)
         self.enterContext(patch.object(cm, "protocol", return_value=self.small))
         self.read = self.enterContext(patch.object(cm, "read_dataset", return_value=self.series))
         self.enterContext(patch.object(cm, "publish", side_effect=AssertionError("not read-only")))
@@ -64,7 +68,13 @@ class SavedComparisonTests(unittest.TestCase):
         before = inventory()
         with redirect_stdout(StringIO()) as out, patch.object(cm, "trial", wraps=cm.trial) as trial:
             self.assertEqual(vm.main(args), 0)
-        self.assertEqual(json.loads(out.getvalue())["status"], "VERIFIED")
+        receipt = json.loads(out.getvalue())
+        self.assertEqual(receipt["status"], "VERIFIED")
+        self.assertIs(receipt["demo"], True)
+        self.assertEqual(receipt["budget"], dict(
+            seeds=self.small["seeds"], slotsPerArmPerSeed=3, checksPerArmPerSeed=9,
+            calibrationRows=112, reserved=6, benchmarkChecks=4,
+        ))
         self.read.assert_called_once_with(self.root, self.version, validation=False)
         trial.assert_called_once_with(self.root, self.version, reverse=True)
         self.assertEqual(inventory(), before)
@@ -74,6 +84,80 @@ class SavedComparisonTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertFalse((folder / "repeat.json").exists())
         self.read.assert_called_once()
+
+    def test_demo_flag_requires_the_original_manifest_even_when_replay_is_cached(self):
+        key = self.save()
+        (self.root / "versions" / self.version / "manifest.json").write_bytes(b"{}")
+        with patch.object(cm, "trial", return_value=(self.first, {})):
+            with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+                self.check(key)
+
+    def test_equal_totals_cannot_hide_work_shifted_to_another_seed_or_slot(self):
+        for arm in cm.ARMS:
+            shifted = deepcopy(self.first)
+            shifted[arm][2]["seed"] = self.small["seeds"][1]
+            with self.subTest(arm=arm), self.assertRaisesRegex(DataError, "METHODS_SEEDS"):
+                self.check(self.save(first=shifted))
+            shifted = deepcopy(self.first)
+            rows = shifted[arm]
+            rows[1]["ledgers"].append(rows[0]["ledgers"].pop())
+            with self.subTest(arm=arm), self.assertRaisesRegex(DataError, "METHODS_SCENARIOS"):
+                self.check(self.save(first=shifted))
+        shifted = deepcopy(self.first)
+        shifted["training"].reverse()
+        with self.assertRaisesRegex(DataError, "METHODS_SEEDS"):
+            self.check(self.save(first=shifted))
+        shifted = deepcopy(self.first)
+        shifted["benchmarks"][cm.SYMBOLS[0]].pop()
+        with self.assertRaisesRegex(DataError, "METHODS_SCENARIOS"):
+            self.check(self.save(first=shifted))
+        self.read.assert_not_called()
+
+    def test_grid_reservations_and_calibration_are_bound_to_each_round(self):
+        def reject(code, change):
+            altered = deepcopy(self.first)
+            change(altered)
+            with self.assertRaisesRegex(DataError, "METHODS_" + code):
+                self.check(self.save(first=altered))
+
+        def swap_grid(a):
+            rows = a["planned"]
+            rows[0], rows[1] = rows[1], rows[0]
+
+        reject("GRID", swap_grid)
+        reject("RULE", lambda a: a["planned"][0].update(period=12.0))
+        reject("CALIBRATION", lambda a: a["training"][0].update(rows=56.0))
+        reject("SEEDS", lambda a: a["researcher"][0].update(seed=float(self.small["seeds"][0])))
+        reject("SELECTION", lambda a: a["training"][0]["reserved"].pop())
+        reject("SELECTION", lambda a: a["training"][0].update(reserved=["unknown"] * 3))
+        for round_index in (0, 1):
+            # A selected rule is unavailable to both its own and subsequent reserves.
+            altered = deepcopy(self.first)
+            altered["training"][round_index]["reserved"][0] = altered["researcher"][0]["id"]
+            with self.assertRaisesRegex(DataError, "METHODS_SELECTION"):
+                self.check(self.save(first=altered))
+        self.read.assert_not_called()
+
+    def test_overlap_counts_unique_signals_per_pair_and_costs_use_all_slots_per_pass(self):
+        first = deepcopy(self.first)
+        for arm in cm.ARMS:
+            for row in first[arm]:
+                row["targets"] = sha(b"identical")
+                row["ledgers"] = [sha(b"flat")] * 3
+                row.update(executable=False, blocked=0, buys=0)
+        summary = dict(self.summary, **cm.compare(first, first))
+        summary["timings"] = [
+            dict(benchmarkNs=35, selectionNs=dict(researcher=50, planned=1),
+                 checksNs=dict(researcher=n, planned=n * 2)) for n in (39, 60)
+        ]
+        with patch.object(cm, "trial", return_value=(first, {})):
+            receipt = self.check(self.save(first=first, summary=summary))
+        self.assertEqual(receipt["signalOverlap"], 2)
+        self.assertEqual(receipt["arms"]["researcher"]["repeatedSignals"], 4)
+        self.assertEqual(receipt["costs"]["primary"]["benchmarkNs"], 35)
+        self.assertEqual(receipt["costs"]["primary"]["arms"]["researcher"],
+                         dict(selectionNs=50, checksNs=39, checksNsPerSlot=6.5))
+        self.assertEqual(receipt["costs"]["repeat"]["arms"]["planned"]["checksNsPerSlot"], 20)
 
     def test_rehashed_identical_edits_in_both_runs_do_not_verify(self):
         forged = deepcopy(self.first)
