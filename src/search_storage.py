@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import stat
 import time
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
@@ -34,13 +35,26 @@ def limit(name, default):
 
 
 @contextmanager
+def disk_errors():
+    """Report a full volume or exhausted filesystem quota at any storage stage."""
+    try:
+        yield
+    except OSError as exc:
+        if (exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
+                or getattr(exc, "winerror", None) in (39, 112)):
+            raise DataError("DISK_LIMIT") from exc
+        raise
+
+
+@contextmanager
 def publication_lock(path):
     """Serialize quota checks and renames across the CLI and the queue.
 
     Keep the lock file: unlinking it while another process waits would allow
     a third process to acquire a different lock. The OS releases it on exit.
     """
-    with path.open("a+b") as lock:
+    # Checkpoint loading also needs this file, even before a new write.
+    with disk_errors(), path.open("a+b") as lock:
         deadline = time.monotonic() + LOCK_TIMEOUT
         while time.monotonic() < deadline:
             try:
@@ -79,11 +93,6 @@ def capacity(root, budget, reserve):
     return min(budget - used_bytes(root), shutil.disk_usage(root).free - reserve)
 
 
-def no_space(error):
-    return (error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
-            or getattr(error, "winerror", None) in (39, 112))
-
-
 def save_block(path, body):
     """Best-effort scratch space. No new bytes if quota or reserve would be exceeded."""
     root = path.parent
@@ -92,7 +101,8 @@ def save_block(path, body):
     except DataError:
         # A previously published report can still be verified without a write.
         return False
-    root.mkdir(parents=True, exist_ok=True)
+    with disk_errors():
+        root.mkdir(parents=True, exist_ok=True)
     with publication_lock(root / ".publish.lock"):
         if path.is_symlink():
             raise DataError("CHECKPOINT_INVALID")
@@ -102,61 +112,110 @@ def save_block(path, body):
             return True
         if len(body) > capacity(root, budget, reserve):
             return False
-        name = None
-        try:
-            with NamedTemporaryFile(dir=root, prefix=".pending-block-", delete=False) as tmp:
-                name = tmp.name
-                tmp.write(body)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(name, path)
-        except OSError as exc:
-            if no_space(exc):
-                raise DataError("DISK_LIMIT") from exc
-            raise
-        finally:
-            if name is not None and os.path.exists(name):
-                os.unlink(name)
+        _write_block(path, body)
     return True
+
+
+def _write_block(path, body, *, restore=False):
+    """Caller holds the publication lock and has checked capacity."""
+    name = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix=".pending-block-", delete=False) as tmp:
+            name = tmp.name
+            tmp.write(body)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if restore:
+            # Only the publishing host has this module. The isolated grid
+            # calculator imports search_storage but never writes checkpoints.
+            from atomic_directory import publish_new
+
+            publish_new(name, path, "CHECKPOINT_INVALID")
+        else:
+            os.replace(name, path)
+    finally:
+        if name is not None and os.path.exists(name):
+            os.unlink(name)
+
+
+def _restore_blocks(retired, quota):
+    """Try each verified block once, without masking the publication failure."""
+    for path, body in retired.items():
+        try:
+            if not os.path.lexists(path) and len(body) <= capacity(path.parent, *quota):
+                _write_block(path, body, restore=True)
+        except (OSError, DataError, ImportError):
+            # A second failure can leave fewer blocks for the next run.
+            continue
+
+
+def _verified_block(path, digest, *, missing_ok=False):
+    """Check under the publication lock, including just before each removal."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        if missing_ok:
+            return None  # Another publisher may have retired it before we took the lock.
+        raise
+    if not stat.S_ISREG(mode):
+        raise DataError("CHECKPOINT_INVALID")
+    body = path.read_bytes()
+    if sha(body) != digest:
+        raise DataError("CHECKPOINT_INVALID")
+    return body
+
+
+def _publish_new_report(directory, files, blocks, owned, quota):
+    """Release the fewest blocks needed, keeping their verified bytes until publication."""
+    size = sum(map(len, files.values()))
+    available = capacity(directory.parent, *quota)
+    if size <= available:
+        return publish(directory, files)
+    if size > available + sum(owned.values()):
+        raise DataError("DISK_LIMIT")
+    retired = {}
+    try:
+        for path in sorted(owned, key=owned.get, reverse=True):
+            body = _verified_block(path, blocks[path])
+            retired[path] = body
+            path.unlink()
+            del owned[path]
+            available += len(body)
+            if available >= size:
+                break
+        # Quota counts file lengths. The volume may not have reclaimed them.
+        if size > capacity(directory.parent, *quota):
+            raise DataError("DISK_LIMIT")
+        publish(directory, files)
+    except (OSError, DataError):
+        # A read-back error can occur after the final rename.
+        if not os.path.lexists(directory):
+            _restore_blocks(retired, quota)
+        raise
 
 
 def publish_report(directory, files, *, blocks=None):
     """Count staged and orphaned reports too. Existing results require no new bytes."""
     root = directory.parent
-    try:
+    with disk_errors():
         # A published directory is immutable. Re-read all bytes even at capacity.
         if directory.is_dir() and not blocks:
             return publish(directory, files)
         quota = None if directory.is_dir() else limits()
-        size = sum(map(len, files.values()))
         root.mkdir(parents=True, exist_ok=True)
         with publication_lock(root / ".publish.lock"):
             # Only retire blocks whose entire contents still match this search.
-            owned = []
+            owned = {}
             for path, digest in (blocks or {}).items():
-                if path.parent != root or not path.name.startswith(".resume-") or path.is_symlink():
+                if path.parent != root or not path.name.startswith(".resume-"):
                     raise DataError("CHECKPOINT_INVALID")
-                if path.exists():
-                    if sha(path.read_bytes()) != digest:
-                        raise DataError("CHECKPOINT_INVALID")
-                    owned.append(path)
-            if not directory.is_dir():
-                quota = quota or limits()
-                available = capacity(root, *quota)
-                if size > available:
-                    if size > available + sum(path.stat().st_size for path in owned):
-                        raise DataError("DISK_LIMIT")
-                    # Permit publication when only the final report fits. Check
-                    # free space again in case the volume did not reclaim bytes.
-                    for path in owned:
-                        path.unlink()
-                    owned.clear()
-                    if size > capacity(root, *quota):
-                        raise DataError("DISK_LIMIT")
-            publish(directory, files)
+                body = _verified_block(path, digest, missing_ok=True)
+                if body is not None:
+                    owned[path] = len(body)
+            if directory.is_dir():
+                publish(directory, files)
+            else:
+                _publish_new_report(directory, files, blocks, owned, quota or limits())
             for path in owned:
+                _verified_block(path, blocks[path])
                 path.unlink()
-    except OSError as exc:
-        if no_space(exc):
-            raise DataError("DISK_LIMIT") from exc
-        raise
