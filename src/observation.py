@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import closing, contextmanager
@@ -14,8 +15,10 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 
-from dataset import DLL, require_id, verified
+import dataset
+from dataset import DLL, require_id
 from lab import series
 from paper import INITIAL, RULES, account, check_journal_writes, journal_write
 from vision import DAY, NUMBER, DataError, encode, sha
@@ -83,13 +86,47 @@ def publication_time(value):
     return when
 
 
+def local_bytes(path):
+    """Open only a single, ordinary file below a path without redirects."""
+    try:
+        dataset._release_parents(path)
+        info = dataset._release_entry(path)
+    except DataError as exc:
+        raise DataError("OBS_SNAPSHOT") from exc
+    # StrategyLab.Data also rejects sources above 8 MiB. Bound the read even
+    # if the file grows, and reject a replacement before consuming its bytes.
+    ensure(info.st_size <= 8 * 1024 * 1024, "OBS_SNAPSHOT")
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=opener) as stream:
+        actual = os.fstat(stream.fileno())
+        ensure(os.path.samestat(info, actual) and stat.S_ISREG(actual.st_mode)
+               and actual.st_nlink == 1 and info.st_size == actual.st_size, "OBS_SNAPSHOT")
+        data = stream.read(info.st_size + 1)
+    ensure(len(data) == info.st_size, "OBS_SNAPSHOT")
+    return data
+
+
+def verified(path, digest):
+    data = local_bytes(path)
+    ensure(sha(data) == digest, "DIGEST_MISMATCH")
+    return data
+
+
 def local_profile(folder, symbol, entry, now):
     ensure(isinstance(entry, dict) and "snapshot" in entry and "available_utc" in entry, "OBS_PROFILE")
     day = now.date()
     available = publication_time(entry["available_utc"]).astimezone(UTC)
     ensure(available <= now and available.date() == day, "OBS_AVAILABILITY")
     snapshot = folder / require_id(entry["snapshot"])
-    meta = parse_object((snapshot / "manifest.json").read_bytes(), "OBS_PROFILE")
+    try:
+        dataset._check_release(snapshot, {"manifest.json", "source.csv", "bars.csv"})
+    except (DataError, FileNotFoundError) as exc:
+        raise DataError("OBS_SNAPSHOT") from exc
+    manifest = local_bytes(snapshot / "manifest.json")
+    meta = parse_object(manifest, "OBS_PROFILE")
     ensure(set(meta) == {"schema", "venue", "symbol", "timeframe", "as_of_utc", "first", "last",
                          "rows", "duplicates", "zero_volume_days", "source_sha256", "bars_sha256", "id"}
            and meta["schema"] == "daily-v1" and meta["venue"] == "BINANCE"
@@ -104,7 +141,7 @@ def local_profile(folder, symbol, entry, now):
     require_id(meta["bars_sha256"])
     expected = sha(f"StrategyLab/daily-v1/{day}/{source}".encode())
     ensure(expected == meta["id"] == entry["snapshot"], "OBS_SNAPSHOT")
-    return snapshot, meta, available
+    return snapshot, meta, available, manifest
 
 
 def validate_tradability(history, symbol, rows):
@@ -132,25 +169,43 @@ def inputs(root, source, first, now, *, history=()):
 
     ensure(source == "local", "OBS_SOURCE")
     path = root / "inbox" / (str(day - DAY) + ".json")
-    ensure(path.is_file(), "OBS_MISSING")
-    files = parse_object(path.read_bytes(), "OBS_PROFILE")
+    try:
+        inbox = local_bytes(path)
+    except FileNotFoundError as exc:
+        raise DataError("OBS_MISSING") from exc
+    files = parse_object(inbox, "OBS_PROFILE")
     ensure(set(files) == set(PAIRS), "OBS_PROFILE")
     folder = root / "snapshots"
     # Both profiles must pass before reading either CSV or starting the importer.
     profiles = [local_profile(folder, symbol, files[symbol], now) for symbol in PAIRS]
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR",
            "DOTNET_ROOT", "DOTNET_ROOT_X64", "LD_LIBRARY_PATH") if k in os.environ}
-    for snapshot, meta, available in profiles:
-        verified(snapshot / "source.csv", meta["source_sha256"])
-        run = subprocess.run(["dotnet", str(DLL), "import", str(snapshot / "source.csv"),
-                              str(day), str(folder)], env=env, timeout=60, capture_output=True)
-        ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
-        data = verified(snapshot / "bars.csv", meta["bars_sha256"])
-        rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
-        validate_tradability(history, meta["symbol"], rows)
-        batch[meta["symbol"]] = dict(closes=[r["close"] for r in rows],
-                                     tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
-                                     available_utc=available.isoformat())
+    # The importer can publish a new snapshot. Give it only private copies of
+    # the exact bytes checked here, never the operator's input or output paths.
+    temporary = Path(gettempdir()).resolve()
+    ensure(not any(temporary.is_relative_to(p.resolve()) for p in (path.parent, folder)), "OBS_SNAPSHOT")
+    with TemporaryDirectory(dir=temporary) as tmp:
+        stage = Path(tmp)
+        captured = []
+        for snapshot, meta, available, manifest in profiles:
+            copy = stage / snapshot.name
+            copy.mkdir()
+            (copy / "manifest.json").write_bytes(manifest)
+            (copy / "source.csv").write_bytes(verified(snapshot / "source.csv", meta["source_sha256"]))
+            data = verified(snapshot / "bars.csv", meta["bars_sha256"])
+            (copy / "bars.csv").write_bytes(data)
+            captured.append((copy, meta, available, data))
+        # .NET re-parses both CSV sources and compares each complete snapshot
+        # byte-for-byte, including the original manifest formatting.
+        for copy, meta, available, data in captured:
+            run = subprocess.run(["dotnet", str(DLL), "import", str(copy / "source.csv"),
+                                  str(day), str(stage)], env=env, timeout=60, capture_output=True)
+            ensure(run.returncode == 0 and json.loads(run.stdout) == meta, "OBS_IMPORT")
+            rows = list(csv.DictReader(io.StringIO(data.decode("ascii"))))
+            validate_tradability(history, meta["symbol"], rows)
+            batch[meta["symbol"]] = dict(closes=[r["close"] for r in rows],
+                                         tradable=rows[-1]["tradable"] == "true", snapshot=meta["id"],
+                                         available_utc=available.isoformat())
     return batch
 
 
