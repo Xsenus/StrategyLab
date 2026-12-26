@@ -219,7 +219,8 @@ def propose(options, training, seed, budget):
         from concurrent.futures import ThreadPoolExecutor
         import uuid
 
-        root = self.home / "sl-model-offer"
+        # Match the owner, which expands short TMP aliases in the offer.
+        root = self.home.resolve(strict=True) / "sl-model-offer"
         root.mkdir()
         profile = "StrategyLab." + uuid.uuid4().hex
         line = json.dumps([profile, str(root)]).encode() + b"\n"
@@ -335,7 +336,7 @@ original = model._workspace
 @contextmanager
 def observe():
     with original() as (root, profile):
-        assert profile and root.parent == Path.cwd()
+        assert profile and root.parent == Path.cwd().resolve(strict=True)
         with open("allocated.jsonl", "a", encoding="utf-8") as file:
             print(json.dumps([str(root), profile]), file=file)
         if mode == "early":

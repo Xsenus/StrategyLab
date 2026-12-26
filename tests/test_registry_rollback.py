@@ -92,7 +92,8 @@ class RegistryRollback(unittest.TestCase):
 </Project>""", encoding="ascii")
         shutil.copyfile(ROOT / "protocol/search-v1.json", cls.work / "search-v1.json")
         for name in ("Contracts", "ModelProfiles", "Nightly", "NightOrigin", "QueueGate", "Registry", "WorkerBudget",
-                     "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence"):
+                     "WorkerError", "WorkerPipe", "WorkerProcess", "StudyApi", "StudyFreeze", "ReviewEvidence",
+                     "DisclosureDenials"):
             shutil.copyfile(WEB / f"{name}.cs", cls.work / f"{name}.cs")
         # Instrument the temporary copy only. Keep the actual process, pipes,
         # file sharing, cancellation tokens and SQL calls in the path under test.

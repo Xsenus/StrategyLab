@@ -6,9 +6,10 @@ from math import isfinite
 
 import numpy as np
 
-from portfolio import INITIAL
+from indicators import strategy
+from portfolio import INITIAL, signals, simulate
 from search_storage import publication_lock, save_block
-from vision import DAY, START, DataError, sha
+from vision import DAY, START, STOP, DataError, sha
 
 BLOCK = 8
 ROW_FIELDS = frozenset(
@@ -200,6 +201,63 @@ def _account(row, detail, begin, days, bars, delta, windows, legacy):
         edges = [float(excess[(b - begin).days:(c - begin).days].mean() * 10_000) for _, b, c in windows]
         series(row["windows"], edges)
         require(type(row["wins"]) is int and row["wins"] == sum(x > 0 for x in edges))
+
+
+def validation_targets(prices, family, period, windows, signal_fn):
+    # Each pass sees two preceding years and the new half-year. No learned
+    # state or parameter choice is carried from a later fold into an earlier one.
+    result = [0] * len(prices)
+    for train, begin, end in windows:
+        a, b, c = [(t - START).days for t in (train, begin, end)]
+        if len(prices) < c:
+            raise DataError("INSUFFICIENT")
+        part = signal_fn(prices[a:c], family, period)
+        if part[: b - a] != signal_fn(prices[a:b], family, period):
+            raise DataError("LOOKAHEAD")
+        start = b - 2 if begin == STOP else b
+        result[start:c] = part[start - a :]
+    return result
+
+
+def replay(prices, weights, tradable, first, fee):
+    metrics, ledger = simulate(prices, weights, tradable, first, fee)
+    equity = np.array([r["equity"] for r in ledger])
+    returns = equity / np.r_[INITIAL, equity[:-1]] - 1
+    return metrics, ledger, equity, returns
+
+
+def verify_scenarios(choice, row, detail, bars, days, windows, benchmarks, *, code="CHECKPOINT_INVALID"):
+    """A checksum alone cannot validate the rule, its cost or the delayed signal."""
+    def require(ok):
+        if not ok:
+            raise DataError(code)
+
+    # Use the pinned calendar and the requested rule, never the worker's
+    # operation dates or rounded chart. A delayed signal can even change
+    # which orders are blocked on non-tradable days.
+    symbol, family, period, _ = choice
+    closes = [bar["close"] for bar in bars]
+    prices = list(map(float, closes))
+    tradable = [bar["tradable"] == "true" for bar in bars]
+    first = len(bars) - days
+    weights = (validation_targets(closes, family, period, windows, signals) if windows
+               else strategy(bars, family, period))
+    if symbol not in benchmarks:
+        benchmarks[symbol] = {
+            fee: replay(prices, [1] * len(bars), tradable, first, fee)[3] for fee in (10, 20)
+        }
+
+    metrics, ledger, _, _ = replay(prices, weights, tradable, first, 10)
+    require(compact(metrics) == compact(detail["metrics"]))
+    expected = [(bars[i]["day_utc"], event["action"]) for i, event in enumerate(ledger, first)
+                if event["action"] in ("BUY", "SELL", "BLOCKED")]
+    require(expected == [(trade["day"], trade["action"]) for trade in detail["trades"]])
+
+    for key, targets, fee in (("stress", weights, 20), ("late", [0] + weights[:-1], 10)):
+        metrics, _, _, returns = replay(prices, targets, tradable, first, fee)
+        require(compact(metrics) == compact(detail[key]))
+        excess = returns - benchmarks[symbol][fee]
+        require(row[key] == float(excess.mean() * 10_000))
 
 
 class Checkpoints:

@@ -37,6 +37,11 @@ SELECT CASE
         AND NOT has_any_column_privilege(actor.oid, 'public.search_result',
             'UPDATE, REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')) IS NOT TRUE
         THEN 'REGISTRY_RESULT_ACCESS'
+    -- SELECT alone can silently omit jobs and even entire linked results.
+    -- Check the effective login, including the read-only export path.
+    WHEN row_security_active(to_regclass('public.search_job')) IS NOT FALSE
+        OR row_security_active(to_regclass('public.search_result')) IS NOT FALSE
+        THEN 'REGISTRY_ROW_VISIBILITY'
     WHEN $6 AND has_database_privilege(current_database(), 'TEMP') IS NOT TRUE
         THEN 'REGISTRY_DRILL_ACCESS'
     ELSE 'REGISTRY_OK'

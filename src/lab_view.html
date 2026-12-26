@@ -14,14 +14,59 @@
     <div class="meta"><strong id="demo" hidden>DEMO · искусственные данные</strong><span>Автономный отчёт</span></div>
   </div></header>
   <main class="shell" id="main">
-    <div class="flex title"><div><h1>Серии экспериментов</h1>
+    <div class="flex title"><div><h1 id="title">Серии экспериментов</h1>
       <p class="muted" id="scope"></p></div><button id="protocol">Скачать протокол</button>
     </div>
     <nav id="sections" aria-label="Разделы отчёта" hidden>
+      <button aria-controls="morning" aria-pressed="false" hidden>Утро</button>
+      <button aria-controls="ideas" aria-pressed="false" hidden>Гипотезы</button>
       <button aria-controls="overview" aria-pressed="true">Серии</button>
       <button aria-controls="comparison" aria-pressed="false">Сравнение</button>
       <button aria-controls="decision" aria-pressed="false" hidden>Решение</button>
     </nav>
+    <section id="morning" hidden aria-labelledby="morningTitle">
+      <div class="panel content">
+        <p class="muted" id="day"></p>
+        <div class="flex"><h2 id="morningTitle"></h2><button id="morningReceipt">Скачать квитанцию</button></div>
+        <p class="muted" id="nightRange"></p>
+        <dl id="jobStats"></dl>
+        <p id="nightAction"></p>
+        <details><summary>Задание и контрольные суммы</summary><dl id="jobPins"></dl></details>
+      </div>
+      <div id="nightResults" class="panel content">
+        <h2>Результаты за ночь</h2>
+        <p class="muted">Комиссии указаны для каждого виртуального счёта отдельно.</p>
+        <div id="nightRows"></div>
+      </div>
+    </section>
+    <section id="ideas" hidden aria-labelledby="ideaTitle">
+      <div class="panel content">
+        <h2 id="ideaTitle">Паспорта гипотез</h2>
+        <div class="choices">
+          <label>Группа<select id="ideaArm"><option value="">Все группы</option><option value="researcher">Модель</option><option value="baseline">Контроль</option></select></label>
+          <label>Результат<select id="ideaStatus"><option value="">Все решения</option><option value="REJECT">Отклонено</option><option value="INSUFFICIENT">Мало данных</option><option value="INVESTIGATE">На разбор</option></select></label>
+        </div>
+        <p id="ideaCount" role="status"></p>
+        <div id="ideaRows"></div>
+      </div>
+      <div class="panel content" id="ideaCard">
+        <p id="ideaMeta" class="muted"></p>
+        <h2 id="ideaName" tabindex="-1"></h2>
+        <p id="ideaMechanism"></p>
+        <div id="components"></div>
+        <h3>Условие опровержения</h3>
+        <p id="ideaRefute"></p>
+        <p id="ideaLimit" class="muted"></p>
+        <h3>Предыдущие проверки</h3>
+        <p id="ideaPast"></p>
+        <div id="pastRuns"></div>
+        <h3>Решение и ограничения</h3>
+        <p id="ideaReasons"></p>
+        <p class="muted">Это поисковая гипотеза. Для заморозки требуется отдельная последовательная проверка по протоколу.</p>
+        <details><summary>Источник и версии</summary><dl id="ideaPins"></dl></details>
+        <div id="ideaAction"></div>
+      </div>
+    </section>
     <div id="overview">
     <form class="filters" id="filters">
       <label>Серия<select id="series" name="series"><option value="">Все серии</option></select></label>
@@ -120,6 +165,7 @@
   <p id="error" role="alert" hidden>Не удалось прочитать отчёт. Соберите его заново из проверенных файлов.</p>
   <script type="application/json" id="data">SERIES_DATA</script>
   <script>/* COMPARISON */</script>
+  <script>/* NIGHT */</script>
   <script>/* SCRIPT */</script>
 </body>
 </html>

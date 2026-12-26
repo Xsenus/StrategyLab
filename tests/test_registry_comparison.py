@@ -1,4 +1,4 @@
-"""Run the drill's comparison projection on synthetic archives without a database."""
+"""Exercise export and drill comparison against synthetic inputs without PostgreSQL."""
 
 import json
 from pathlib import Path
@@ -14,7 +14,9 @@ class RegistryComparison(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        shutil.copyfile(WEB / "RegistryComparison.cs", work / "RegistryComparison.cs")
+        for name in ("RegistryComparison.cs", "RegistryCopy.cs", "RegistryAccess.cs", "registry-access.sql"):
+            shutil.copyfile(WEB / name, work / name)
+        shutil.copyfile(Path(__file__).with_name("registry_copy_probe.cs"), work / "Probe.cs")
         (work / "Probe.csproj").write_text("""
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -24,9 +26,13 @@ class RegistryComparison(unittest.TestCase):
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="registry-access.sql" LogicalName="registry-access.sql" />
+  </ItemGroup>
 </Project>""", encoding="ascii")
         (work / "Program.cs").write_text("""
 using System.Text.Json;
+if (args.Length == 1) return await RegistryCopy.Run(new Npgsql.NpgsqlConnectionStringBuilder(args[0]), false);
 using var doc = JsonDocument.Parse(Console.In.ReadToEnd());
 try { Console.Write(RegistryComparison.Ordered(doc.RootElement)); }
 catch (JsonException) { return 3; }
@@ -35,6 +41,14 @@ return 0;
         subprocess.run(["dotnet", "build", "-c", "Release", "-p:NuGetAudit=false"], cwd=work,
                        check=True, stdout=subprocess.PIPE, timeout=90)
         cls.dll = work / "bin" / "Release" / "net10.0" / "Probe.dll"
+
+    def test_export_never_returns_rows_filtered_before_or_after_access_checks(self):
+        for policy, expected in (("none", (0, b"complete", b"")),
+                                 ("active", (3, b"", b"REGISTRY_ROW_VISIBILITY")),
+                                 ("changed", (3, b"", b"REGISTRY_COPY_FAILED"))):
+            with self.subTest(policy=policy):
+                run = subprocess.run(["dotnet", self.dll, policy], input=b"", capture_output=True, timeout=15)
+                self.assertEqual((run.returncode, run.stdout, run.stderr.strip()), expected)
 
     def project(self, archive, code=0):
         result = subprocess.run(["dotnet", self.dll], input=json.dumps(archive).encode(),

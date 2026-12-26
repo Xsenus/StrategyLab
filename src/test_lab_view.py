@@ -61,6 +61,18 @@ class LabView(unittest.TestCase):
         (self.root / "SYNTHETIC-DEMO.txt").touch()
         self.assertTrue(render(self.root, [self.key])["demo"])
 
+    def test_missing_morning_job_cannot_relabel_unrelated_reports(self):
+        state = self.root / "state.json"
+        demo = self.modified(dict(self.report, source="DEMO · StrategyLab"))
+        for test, accepted, rejected in ((True, demo, self.key), (False, self.key, demo)):
+            state.write_bytes(compact(dict(test=test, jobs=[])))
+            morning = ("2026-12-23", state, sha(state.read_bytes()))
+            with self.subTest(test=test):
+                with self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+                    render(self.root, [rejected], morning=morning)
+                self.assertIs(render(self.root, [accepted], morning=morning)["demo"], test)
+                self.assertIs(render(self.root, [], morning=morning)["demo"], test)
+
     def test_output_never_writes_inside_or_over_inputs(self):
         target = self.root.parent / (self.root.name + ".html")
         self.addCleanup(target.unlink, missing_ok=True)

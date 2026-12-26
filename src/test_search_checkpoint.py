@@ -137,6 +137,35 @@ with patch("search.read_dataset", return_value=candles()):
             self.assertEqual(block.read_bytes(), invalid)
         self.assertFalse(any(x.is_dir() for x in self.reports.iterdir()))
 
+    def test_rehashed_stress_delay_and_metrics_do_not_pass_direct_resume(self):
+        block = self.crash()
+        original = block.read_bytes()
+        for field in ("stress", "late", "metrics"):
+            with self.subTest(field=field):
+                payload = json.loads(original.split(b"\n", 1)[1])
+                row, body, _ = record = payload[2][0]
+                detail = json.loads(body)
+                detail[field]["gross_pct"] += 1
+                if field != "metrics":
+                    row[field] += 1
+                record[1] = search.compact(detail).decode()
+                row["hash"] = sha(record[1].encode())
+                raw = search.compact(payload)
+                changed = sha(raw).encode() + b"\n" + raw
+                block.write_bytes(changed)
+                with self.assertRaisesRegex(DataError, "CHECKPOINT_INVALID"):
+                    search.search(self.root, EXPLORE, VERSION, resume=True)
+                self.assertEqual(block.read_bytes(), changed)
+                self.assertFalse(list(self.reports.glob("*/summary.json")))
+
+    def test_internally_balanced_but_wrong_rule_blocks_direct_resume(self):
+        with patch("search.strategy", return_value=[0] * (STOP - START).days):
+            block = self.crash()
+        with self.assertRaisesRegex(DataError, "CHECKPOINT_INVALID"):
+            search.search(self.root, EXPLORE, VERSION, resume=True)
+        self.assertTrue(block.is_file())
+        self.assertFalse(list(self.reports.glob("*/summary.json")))
+
     def test_exact_capacity_reclaims_only_owned_scratch(self):
         block = self.crash()
         clean = self.root / "independent"

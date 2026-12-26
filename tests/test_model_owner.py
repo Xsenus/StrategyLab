@@ -29,6 +29,8 @@ class ProfileOwner(unittest.TestCase):
                            check=True, stdout=subprocess.PIPE, timeout=90)
 
     def setUp(self):
+        # Keep the supplied TMP spelling (it can be an 8.3 alias). The owner
+        # must return the exact physical directory, as required by the worker.
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
         self.env.update(TEMP=str(self.home), TMP=str(self.home))
@@ -57,7 +59,7 @@ class ProfileOwner(unittest.TestCase):
                                             input=b"\x01\x02", capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     name, path = json.loads(result.stdout)
-                    self.assertEqual(Path(path).parent, long_path)
+                    self.assertEqual(Path(path).parent, long_path.resolve(strict=True))
                     self.assertFalse((self.packages / name).exists())
                     self.assertEqual(list(long_path.iterdir()), [])
 
@@ -90,7 +92,7 @@ class ProfileOwner(unittest.TestCase):
                 else:
                     name, path = json.loads(result.stdout)
                     self.assertRegex(name, r"^StrategyLab\.[0-9a-f]{32}$")
-                    self.assertEqual(Path(path).parent, self.home)
+                    self.assertEqual(Path(path).parent, self.home.resolve(strict=True))
                     self.assertFalse(Path(path).exists())
                     self.assertFalse((self.packages / name).exists())
                 self.assertTrue((sentinel / "keep").is_file())
@@ -137,7 +139,7 @@ class ProfileOwner(unittest.TestCase):
                         name, path = json.loads(owner.stdout.readline())
                         self.assertRegex(name, r"^StrategyLab\.[0-9a-f]{32}$")
                         workspace, package = Path(path), self.packages / name
-                        self.assertEqual(workspace.parent, self.home)
+                        self.assertEqual(workspace.parent, self.home.resolve(strict=True))
                         self.assertTrue(workspace.is_dir() and package.is_dir())
                         self.inventory("BUSY")
                         self.recheck("BUSY", readable=False)
@@ -247,7 +249,7 @@ with model._workspace() as (root, name):
                 self.assertTrue(ready.exists())
                 path, name = json.loads((workspace / "lease.json").read_bytes())
                 lease, package = Path(path), self.packages / name
-                self.assertEqual(lease.parent, self.home)
+                self.assertEqual(lease.parent, self.home.resolve(strict=True))
                 with (lease / "held").open("xb"):
                     host.kill()
                     host.wait(timeout=10)

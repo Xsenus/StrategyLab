@@ -375,6 +375,7 @@ static partial class StudyApi
 
     public static void MapStudyApi(this WebApplication app, Storage storage, Registry db)
     {
+        DisclosureDenials.Map(app, storage);
         app.MapGet("/api/jobs/{id:guid}", (Guid id, CancellationToken token) =>
             JobFile(id, null, db, storage, token));
         app.MapGet("/api/jobs/{id:guid}/variants/{key}", (Guid id, string key, CancellationToken token) =>

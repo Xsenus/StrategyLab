@@ -16,6 +16,8 @@ appsettings.*.json
 **/archives/
 **/snapshots/
 **/quarantine/
+**/disclosure-denials/
+.release.lock
 **/reports/
 **/search/
 **/validation/

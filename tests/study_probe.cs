@@ -24,7 +24,7 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
 {
     var ctx = new DefaultHttpContext { RequestServices = app.Services };
     var req = ctx.Request;
-    req.Method = route.StartsWith("/runs/") || route.StartsWith("/api/jobs/") ||
+    req.Method = route.StartsWith("/disclosures/denials/") || route.StartsWith("/runs/") || route.StartsWith("/api/jobs/") ||
         route == "/studies/{id}" || route.StartsWith("GET ") ? "GET" : "POST";
     req.ContentType = "application/json";
     req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
@@ -44,6 +44,53 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
     return output.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(output.ToArray());
 }
 static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+const string deny = "/disclosures", readDenial = "/disclosures/denials/{id}";
+if (args is [_, "denial-unavailable"])
+{
+    await Call(deny, 503);
+    Console.WriteLine("DENIAL_BLOCKED");
+    return;
+}
+if (args is [_, "read-denial", var prior])
+{
+    var restored = await Call(readDenial, 200, prior);
+    Check(restored.GetProperty("error").GetString() == "HOLDOUT_DISABLED");
+    Console.WriteLine("DENIAL_READ_PASS");
+    return;
+}
+if (args is [_, "denials"])
+{
+    // No registry or files need to exist before this call. The route cannot
+    // interpret a client-supplied confirmation as trusted owner approval.
+    await Call(readDenial, 404, new string('a', 64));
+    await Call(readDenial, 404, "../PRIVATE");
+    const string payload = """{"ownerConfirmed":true,"path":"PRIVATE","disclosureAuthorized":true}""";
+    var replies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+        Task.Run(() => Call(deny, 403, body: payload, key: "PRIVATE"))));
+    var attempts = replies.Append(await Call(deny, 403, body: payload))
+        .Append(await Call(deny, 403, body: "{"));
+    var seen = new HashSet<string>();
+    foreach (var response in attempts)
+    {
+        var pin = response.GetProperty("receipt").GetString()!;
+        Check(Storage.IsDigest(pin) && seen.Add(pin) && response.GetProperty("error").GetString() == "HOLDOUT_DISABLED");
+        var original = await Call(readDenial, 200, pin);
+        Check(original.GetProperty("protocol").GetString() == args[0] && !original.GetProperty("holdoutRead").GetBoolean());
+    }
+    var directory = Path.Combine(storage.Root, "disclosure-denials");
+    var target = Path.Combine(directory, seen.First() + ".json");
+    var denialBytes = File.ReadAllBytes(target);
+    var invalid = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(denialBytes).Replace("\"holdoutRead\":false", "\"holdoutRead\":true"));
+    var invalidPath = Path.Combine(directory, Hash(invalid) + ".json");
+    File.WriteAllBytes(invalidPath, invalid);
+    await Call(readDenial, 503, Hash(invalid));
+    File.Delete(invalidPath);
+    File.WriteAllBytes(target, invalid);
+    await Call(readDenial, 503, seen.First());
+    File.WriteAllBytes(target, denialBytes);
+    Console.WriteLine("DENIALS_PASS");
+    return;
+}
 if (args.Length == 3 && args[1] == "launch-study")
 {
     var definition = await Call("/studies", 200, body: args[2]);

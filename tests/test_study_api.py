@@ -28,7 +28,7 @@ def build_probe(root):
 </Project>""", encoding="ascii")
     (root / "search-v1.json").write_bytes(PLAN)
     for src in [WEB / "StudyApi.cs", WEB / "Contracts.cs", WEB / "StudyFreeze.cs",
-                WEB / "ReviewEvidence.cs", TESTS / "study_probe.cs"]:
+                WEB / "ReviewEvidence.cs", WEB / "DisclosureDenials.cs", TESTS / "study_probe.cs"]:
         (root / src.name).write_bytes(src.read_bytes())
     build = subprocess.run(["dotnet", "build", "-c", "Release", "--nologo"], cwd=root,
                            text=True, capture_output=True, timeout=90)
@@ -112,6 +112,39 @@ class StudyApi(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.dll = build_probe(Path(temp.name))
+
+    def test_repeated_disclosure_requests_only_write_sanitized_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "synthetic"
+            self.assertIn("DENIALS_PASS", run_probe(self.dll, tmp, "denials"))
+            self.assertEqual(list(root.iterdir()), [root / "disclosure-denials"])
+            records = list((root / "disclosure-denials").iterdir())
+            self.assertEqual(len(records), 10)
+            attempts = set()
+            for path in records:
+                raw = path.read_bytes()
+                self.assertEqual(path.name, sha256(raw).hexdigest() + ".json")
+                entry = json.loads(raw)
+                self.assertEqual(entry["protocol"], PROTOCOL)
+                self.assertIs(entry["disclosureAuthorized"], False)
+                self.assertIs(entry["holdoutRead"], False)
+                self.assertNotIn(b"PRIVATE", raw)
+                attempts.add(entry["attempt"])
+            self.assertEqual(len(attempts), len(records))
+            self.assertIn("DENIAL_READ_PASS", run_probe(self.dll, tmp, "read-denial", records[0].stem))
+
+    def test_redirected_denial_folder_fails_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "synthetic"
+            root.mkdir()
+            other = Path(tmp) / "other"
+            other.mkdir()
+            try:
+                (root / "disclosure-denials").symlink_to(other, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Directory links unavailable: {error.errno}")
+            self.assertIn("DENIAL_BLOCKED", run_probe(self.dll, tmp, "denial-unavailable"))
+            self.assertFalse(list(other.iterdir()))
 
     def test_routes_and_pinned_snapshot(self):
         generator = (TESTS.parent / "src/search.py").read_text(encoding="utf-8")

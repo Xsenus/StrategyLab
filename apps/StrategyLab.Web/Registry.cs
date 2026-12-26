@@ -80,7 +80,7 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
     public async Task<bool> Cancel(Guid id)
     {
         await using var cmd = pool.CreateCommand("""
-            update search_job set state='cancelled',updated_at=now(),lease=null
+            update search_job set state='cancelled',updated_at=clock_timestamp(),lease=null
             where id=$1 and state in ('queued','running')
             """);
         cmd.Parameters.AddWithValue(id);
@@ -137,6 +137,14 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         return ReportFiles.Previous(storage, runs, day, cancellation);
     }
 
+    // now() is the start of the transaction. A result insert can wait until
+    // the lease expires, so check the database clock at the guarded update.
+    // Exactly 30 seconds still belongs to the original worker.
+    const string ActiveLease = """
+        where id=$1 and lease=$2 and state='running'
+        and updated_at>=clock_timestamp()-interval '30 seconds'
+        """;
+
     public async Task<Work?> Claim(CancellationToken token)
     {
         using var admission = await gate.Enter(token);
@@ -145,13 +153,13 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         await using var tx = await db.BeginTransactionAsync(token);
         await using var recover = new NpgsqlCommand("""
             update search_job set state=case when attempts>=3 then 'failed' else 'queued' end,
-            updated_at=now(),lease=null,error=case when attempts>=3 then 'INTERRUPTED' end
-            where state='running' and updated_at<now()-interval '30 seconds'
+            updated_at=clock_timestamp(),lease=null,error=case when attempts>=3 then 'INTERRUPTED' end
+            where state='running' and updated_at<clock_timestamp()-interval '30 seconds'
             """, db, tx);
         await recover.ExecuteNonQueryAsync(token);
         var lease = Guid.NewGuid();
         await using var cmd = new NpgsqlCommand("""
-            update search_job set state='running',lease=$1,attempts=attempts+1,progress=1,updated_at=now()
+            update search_job set state='running',lease=$1,attempts=attempts+1,progress=1,updated_at=clock_timestamp()
             where state='queued' returning id,spec::text,dataset
             """, db, tx);
         cmd.Parameters.AddWithValue(lease);
@@ -177,15 +185,16 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
     }
 
     public async Task<bool> Pulse(Work job, int progress, CancellationToken cancellation) =>
-        await UpdateAttempt(job, """
-            update search_job set progress=$3,updated_at=now() where id=$1 and lease=$2 and state='running'
+        await UpdateAttempt(job, $"""
+            update search_job set progress=$3,updated_at=clock_timestamp()
+            {ActiveLease}
             """, progress, cancellation) == 1;
 
     public async Task Fail(Work job, string code, CancellationToken cancellation)
     {
-        await UpdateAttempt(job, """
-            update search_job set state='failed',updated_at=now(),error=$3,lease=null
-            where id=$1 and lease=$2 and state='running'
+        await UpdateAttempt(job, $"""
+            update search_job set state='failed',updated_at=clock_timestamp(),error=$3,lease=null
+            {ActiveLease}
             """, code, cancellation);
     }
 
@@ -200,9 +209,9 @@ sealed class Registry(NpgsqlDataSource pool, QueueGate gate)
         result.Parameters.AddWithValue(digest);
         result.Parameters.AddWithValue(count);
         await result.ExecuteNonQueryAsync(cancellation);
-        await using var finish = new NpgsqlCommand("""
-            update search_job set state='completed',fingerprint=$3,progress=100,updated_at=now(),lease=null
-            where id=$1 and lease=$2 and state='running'
+        await using var finish = new NpgsqlCommand($"""
+            update search_job set state='completed',fingerprint=$3,progress=100,updated_at=clock_timestamp(),lease=null
+            {ActiveLease}
             and exists(select 1 from search_result where fingerprint=$3 and digest=$4 and variants=$5)
             """, db, tx);
         foreach (var value in new object[] { job.Id, job.Lease, fingerprint, digest, count })
