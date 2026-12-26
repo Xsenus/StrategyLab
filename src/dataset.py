@@ -214,10 +214,25 @@ def sync(root, refresh=False, *, validation=False, demo_inputs=None):
     if demo and refresh:
         raise DataError("DEMO_SCOPE")
     _scope(root, validation, demo)
-    stop = VALIDATION_END if validation else STOP
     root.mkdir(parents=True, exist_ok=True)
     if not DLL.is_file():
         raise DataError("Build StrategyLab.slnx -c Release first")
+    # Holding the per-profile lock across the cache read and every refresh
+    # prevents a delayed reader from publishing superseded candles. An OS
+    # lock is released on exit, including after an interrupted download.
+    lock = root / ".release.lock"
+    _release_parents(lock)
+    if os.path.lexists(lock):
+        _release_entry(lock)
+    with publication_lock(lock):
+        _release_entry(lock)
+        previous, old = _current_release(root, demo)
+        return _sync_locked(root, refresh, validation, demo_inputs, previous, old)
+
+
+def _sync_locked(root, refresh, validation, demo_inputs, previous, old):
+    stop = VALIDATION_END if validation else STOP
+    demo = demo_inputs is not None
     inputs = demo_inputs if demo else download(root, refresh, validation)
     series, quality = {}, {}
     for symbol in SYMBOLS:
@@ -254,24 +269,15 @@ def sync(root, refresh=False, *, validation=False, demo_inputs=None):
     if demo:
         manifest.update(demo=True, usage="StrategyLab synthetic data (DEMO)", terms=None, license=None,
                         available_utc="Artificial daily candles for offline exercises only")
-    # HTTP and parsing stay outside the critical section. Re-read the
-    # current head under the same interprocess lock as its replacement.
-    lock = root / ".release.lock"
-    _release_parents(lock)
-    if os.path.lexists(lock):
-        _release_entry(lock)
-    with publication_lock(lock):
-        _release_entry(lock)
-        previous, old = _current_release(root, demo)
-        if previous and {k: old.get(k) for k in manifest} == manifest:
-            read_dataset(root, previous, validation=validation)
-            return previous
-        body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
-        version = sha(body)
-        publish(root / "versions" / version, {"manifest.json": body, "quality.json": report})
-        read_dataset(root, version, validation=validation)
-        replace(root / "latest", (version + "\n").encode())
-        return version
+    if previous and {k: old.get(k) for k in manifest} == manifest:
+        read_dataset(root, previous, validation=validation)
+        return previous
+    body = encode(dict(**manifest, parent=previous, created_utc=utc_now()))
+    version = sha(body)
+    publish(root / "versions" / version, {"manifest.json": body, "quality.json": report})
+    read_dataset(root, version, validation=validation)
+    replace(root / "latest", (version + "\n").encode())
+    return version
 
 
 def read_dataset(root, version, *, validation=False):
