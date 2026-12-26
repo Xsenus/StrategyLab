@@ -272,8 +272,10 @@ class RegistryBackup(unittest.TestCase):
             raw = changed_detail if changed_detail is not None else (self.report / detail).read_bytes()
             self.assertEqual(vision.sha(raw), row["hash"])
             (folder / detail).write_bytes(raw)
+        spec = summary["spec"]
+        job_id = backup.night_id(spec["day"]) if spec["mode"] == "research" else self.job["id"]
         with patch.dict(self.result, digest=digest, variants=len(summary["rows"])), \
-                patch.dict(self.job, spec=summary["spec"]):
+                patch.dict(self.job, spec=spec, id=job_id):
             target = self.root / "rewritten.registry.local.json"
             data = self.data()
             target.write_bytes(data)

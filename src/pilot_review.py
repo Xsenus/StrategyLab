@@ -55,13 +55,22 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     """Run L21 on the full export, then project just the pilot's research jobs."""
     raw = verified(path, require_id(digest))
     earlier = verified(previous, require_id(prior_digest)) if previous is not None else None
-    ledger = ledger_tools().build(root, raw, declarations, previous=earlier)
+    tools = ledger_tools()
+    from registry_backup import NightIdentityError
+
+    by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
+    days = set(by_id.values())
+    try:
+        ledger = tools.build(root, raw, declarations, previous=earlier)
+    except NightIdentityError as exc:
+        day = by_id.get(exc.job_id, exc.day)
+        if exc.registry_location["archive"] == "current" and day in days:
+            raise DataError(f"PILOT_REGISTRY_MISMATCH {day}") from exc
+        raise
     # L21 omits progress (including failed and cancelled jobs). Read it from
     # the same verified bytes, never by reopening the mutable export path.
     archive = json.loads(raw, object_pairs_hook=morning.unique)
     published = {r["fingerprint"]: r["created_at"] for r in archive["results"]}
-    by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
-    days = set(by_id.values())
     selected = {}
     now = morning.timestamp(reports["checkedUtc"])
     for row in archive["jobs"]:
