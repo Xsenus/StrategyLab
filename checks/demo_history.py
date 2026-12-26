@@ -20,11 +20,15 @@ from atomic_directory import publish_new  # noqa: E402
 from bundle_files import DEMO, LABEL  # noqa: E402
 
 
-def archive(symbol, first, validation):
+def archive(symbol, first, validation, *, review_case=False):
     # Always check the frozen window before generating even the first candle.
     path = vision.endpoint(symbol, first, validation)
     filename = path.rsplit("/", 1)[1]
     base, step, period, offset = (800, 3, 94, 0) if symbol == "BTC/USDT" else (240, 2, 82, 19)
+    if review_case and symbol == "BTC/USDT":
+        # Deliberate 28-day periodicity for testing the *positive* route to a
+        # human reviewer. A 60-day lookback on this fixture is just four days.
+        step, period = 6, 28
 
     def close(tick):
         phase = tick % period
@@ -52,7 +56,7 @@ def archive(symbol, first, validation):
     return {path: body, path + ".CHECKSUM": f"{vision.sha(body)}  {filename}\n".encode("ascii")}
 
 
-def prepare_profile(root, validation):
+def prepare_profile(root, validation, *, review_case=False):
     if not dataset._marked(root):
         raise vision.DataError("DEMO_SCOPE")
     inputs = {}
@@ -63,7 +67,7 @@ def prepare_profile(root, validation):
         for symbol in vision.SYMBOLS:
             records, pages = [vision.HEADER], []
             for first in vision.months(validation):
-                replies = archive(symbol, first, validation)
+                replies = archive(symbol, first, validation, review_case=review_case)
                 rows, page = vision.load_month(staging, symbol, first, replies.__getitem__,
                                                validation=validation)
                 pages.append(page)
@@ -78,7 +82,7 @@ def prepare_profile(root, validation):
                 rowsPerSymbol=(end - vision.START).days)
 
 
-def create(destination):
+def create(destination, *, review_case=False):
     if os.path.lexists(destination) or ".." in destination.parts:
         raise vision.DataError("DEMO_DESTINATION")
     if not dataset.DLL.is_file():
@@ -89,8 +93,8 @@ def create(destination):
         for folder in (stage, stage / "validation"):
             folder.mkdir()
             (folder / DEMO).write_bytes(LABEL)
-        development = prepare_profile(stage, False)
-        validation = prepare_profile(stage / "validation", True)
+        development = prepare_profile(stage, False, review_case=review_case)
+        validation = prepare_profile(stage / "validation", True, review_case=review_case)
         if not all(dataset._marked(folder) for folder in (stage, stage / "validation")):
             raise vision.DataError("DEMO_SCOPE")
         publish_new(stage, destination, "DEMO_DESTINATION")
