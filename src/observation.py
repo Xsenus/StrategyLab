@@ -425,7 +425,7 @@ def execution_summary(calendar, by_date):
                 max_abs_difference=None if maximum is None else str(maximum))
 
 
-def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False):
+def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False, include_checked=False):
     first_30 = first_30 or execution_audit
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
@@ -433,6 +433,10 @@ def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=Fa
         # Verify the full chain, even for a report limited to the first month.
         spec, events, balances, head = restore(db, now, anchor)
     proof = {} if anchor is None else dict(verified_anchor=anchor)
+    if include_checked:
+        # The pilot uses this instant for the other calendar as well. Keep
+        # the time of this read outside the reproducible first-month hash.
+        proof["checked_utc"] = now.isoformat()
     first = date.fromisoformat(spec["first_report"])
     days, totals, by_date = [], {}, {}
     for event in events:
