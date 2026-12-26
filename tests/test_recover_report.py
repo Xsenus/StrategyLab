@@ -1,25 +1,86 @@
 """Restore reports from simulated inputs with the original detail files missing."""
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 from threading import Barrier
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
-from recover_report import restore, verify_restored  # noqa: E402
+from recover_report import diagnostic_detail, restore, verify_restored  # noqa: E402
+from replay_sources import identify  # noqa: E402
+from replay_difference import locate  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
 from research import NIGHT  # noqa: E402
-from search import FIXED, search  # noqa: E402
+from search import FIXED, compact, search  # noqa: E402
 
 SMALL = dict(mode="explore", symbol="BTC", family="sma", min=20, max=20, step=1)
+
+
+class ReplayDiagnostics(unittest.TestCase):
+    def setUp(self):
+        self.key = "BTC-sma-20"
+        header = dict(first="2020-02-28", last="2020-03-01", days=3)
+        self.old = dict(header, rows=[dict(id=self.key, hash="a" * 64)])
+        self.new = dict(header, rows=[dict(id=self.key, hash="b" * 64)])
+        trade = dict(day="2020-02-29", signal="2020-02-28", action="BUY",
+                     close=100, fee=1.0, cash=0, quantity=2, equity=200)
+        self.data = dict(id=self.key, trades=[trade], prices=[99, 100, 103],
+                         hold=[198, 200, 206], curve=[201, 200, 206], metrics={}, stress={}, late={})
+
+    def locate(self, change):
+        return locate(self.old, self.new, lambda *_: (self.data, change))
+
+    def test_leap_day_fields_are_typed_and_values_are_never_returned(self):
+        expected = dict(scope="day", variant=self.key, day="2020-02-29")
+        for field in ("prices", "curve", "hold"):
+            change = deepcopy(self.data)
+            change[field][1] += 1
+            self.assertEqual(self.locate(change), dict(expected, field=field))
+        for field in ("signal", "action", "close", "fee", "cash", "quantity", "equity"):
+            change = deepcopy(self.data)
+            change["trades"][0][field] = False if field == "cash" else "PRIVATE"
+            self.assertEqual(self.locate(change), dict(expected, field="trade." + field))
+        self.assertEqual(self.locate(dict(self.data, trades=[])), dict(expected, field="trade"))
+
+    def test_incomplete_or_inconsistent_details_cannot_claim_a_date(self):
+        for update in (dict(hold=[]), dict(trades=self.data["trades"] * 2), dict(id="PRIVATE"),
+                       dict(trades=[dict(self.data["trades"][0], day="2020-02-30")])):
+            self.assertEqual(self.locate(dict(self.data, **update)),
+                             dict(scope="detail", field="unavailable", variant=self.key))
+        for field in ("metrics", "stress", "late"):
+            self.assertEqual(self.locate(dict(self.data, **{field: {"PRIVATE": 1}})),
+                             dict(scope="detail", field=field, variant=self.key))
+
+    def test_bad_ids_and_calendars_never_select_a_file(self):
+        def never(*args):
+            self.fail("unexpected detail access")
+
+        for update in (dict(rows=[dict(id="../PRIVATE")]), dict(rows=self.old["rows"] * 2),
+                       dict(days=99999999), dict(first="2020-02-30"), dict(rows=[dict(id="ETH-sma-20")])):
+            result = locate(dict(self.old, **update), self.new, never)
+            self.assertEqual(result["scope"], "summary")
+            self.assertNotIn("PRIVATE", str(result))
+        self.assertEqual(locate(dict(self.new, bootstrap="a" * 64), self.new, never),
+                         dict(scope="summary", field="bootstrap"))
+
+    def test_optional_details_are_bounded_and_require_canonical_verified_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for raw in (b'{"id":1,"id":2}', b'{"a":"' + b'a' * (4 * 1024 * 1024) + b'"}'):
+                (root / "detail.json").write_bytes(raw)
+                with self.assertRaises(vision.DataError):
+                    diagnostic_detail(root, Path("detail.json"), vision.sha(raw))
 
 
 class RestoreReport(unittest.TestCase):
@@ -50,6 +111,10 @@ class RestoreReport(unittest.TestCase):
                 original = {x.name: x.read_bytes() for x in (backup / report).iterdir()}
                 for name in set(original) - {"summary.json"}:
                     (backup / report / name).unlink()
+                match = identify(backup, key, [Path(__file__).resolve().parents[1]])
+                self.assertEqual(match["status"], "FINGERPRINT_MATCH")
+                profile = "direct" if spec["mode"] == "research" else "grid"
+                self.assertEqual(match["candidates"][0]["profile"], profile)
                 result = restore(backup, key, out)
                 self.assertEqual((result["status"], result["digest"]), ("RESTORED", key))
                 self.assertEqual(verify_restored(out, key), dict(result, status="VERIFIED"))
@@ -201,6 +266,141 @@ class RestoreReport(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             verify_restored(missing, key)
         self.assertFalse(missing.exists())
+
+    def test_digest_errors_identify_the_exact_snapshot_in_both_cli_modes(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "private-directory"
+        restore(self.backup, key, out)
+        destination = self.root / "no-publication"
+        tool = Path(__file__).resolve().parents[1] / "checks/recover_report.py"
+        bars = sorted(out.glob("snapshots/*/bars.csv"))
+        self.assertEqual(len(bars), 2)
+        for file in bars:
+            original = file.read_bytes()
+            try:
+                file.write_bytes(original + b"PRIVATE")
+                for args in (["--verify-restored", out], ["--backup", out, "--destination", destination]):
+                    run = subprocess.run([sys.executable, "-B", tool, "--digest", key, *args],
+                                         capture_output=True, timeout=30)
+                    self.assertEqual((run.returncode, run.stdout), (3, b""))
+                    self.assertEqual(json.loads(run.stderr), {
+                        "error": "DIGEST_MISMATCH bars.csv", "member": file.relative_to(out).as_posix()})
+                    self.assertEqual(file.read_bytes(), original + b"PRIVATE")
+                    self.assertFalse(destination.exists())
+                    self.assertFalse(list(self.root.glob(".restore-*")))
+            finally:
+                file.write_bytes(original)
+        self.assertEqual(verify_restored(out, key)["status"], "VERIFIED")
+
+    def test_missing_extra_and_wrong_kind_never_echo_unknown_names(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "layout"
+        restore(self.backup, key, out)
+        folder = Path("search") / key
+        extra = out / folder / "private-name"
+        extra.write_bytes(b"private contents")
+        with self.assertRaisesRegex(vision.DataError, "RESTORE_CONTENTS") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, folder.as_posix())
+        missing = folder / "BTC-sma-20.json"
+        (out / missing).unlink()
+        with self.assertRaisesRegex(vision.DataError, "RESTORE_CONTENTS") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, missing.as_posix())
+        extra.unlink()
+        (out / missing).mkdir()
+        with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+            verify_restored(out, key)
+        self.assertEqual(error.exception.member, missing.as_posix())
+
+    def test_reparse_point_is_rejected_before_descending_into_the_backup(self):
+        key = search(self.backup, SMALL, self.dev)
+        suspect = self.backup / "search" / key
+        lstat = Path.lstat
+
+        def inspect(path):
+            if path == suspect:
+                return SimpleNamespace(st_mode=lstat(path).st_mode, st_file_attributes=0x400)
+            if suspect in path.parents:
+                self.fail("descended into a reparse point")
+            return lstat(path)
+
+        with patch.object(Path, "lstat", inspect), patch("recover_report.verified", side_effect=AssertionError):
+            with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                verify_restored(self.backup, key)
+        self.assertEqual(error.exception.member, "search/" + key)
+
+    @unittest.skipIf(sys.platform == "win32", "Unix symlink and FIFO")
+    def test_link_inside_backup_and_fifo_are_rejected_before_reading(self):
+        key = search(self.backup, SMALL, self.dev)
+        out = self.root / "special"
+        restore(self.backup, key, out)
+        real = out / "search"
+        saved = real.rename(out / "still-inside")
+        real.symlink_to(saved, target_is_directory=True)
+        destination = self.root / "linked"
+        with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+            restore(out, key, destination)
+        self.assertEqual(error.exception.member, "search")
+        self.assertFalse(destination.exists())
+        real.unlink()
+        saved.rename(real)
+        summary = real / key / "summary.json"
+        summary.unlink()
+        os.mkfifo(summary)
+        with patch("recover_report.verified", side_effect=AssertionError):
+            with self.assertRaisesRegex(vision.DataError, "BACKUP_PATH") as error:
+                verify_restored(out, key)
+        self.assertEqual(error.exception.member, summary.relative_to(out).as_posix())
+
+    def test_cli_shows_first_change_before_discarding_replay(self):
+        # The trusted inventory points at a different result with the same
+        # inputs. Change row order and give the first row a *later* change.
+        key = search(self.backup, dict(SMALL, symbol="ALL"), self.dev)
+        source = self.backup / "search" / key
+        original = {p.name: p.read_bytes() for p in source.iterdir()}
+        summary = json.loads(original["summary.json"])
+        summary["rows"].sort(key=lambda row: row["id"], reverse=True)
+        changed = {}
+        for row in summary["rows"]:
+            name = row["id"] + ".json"
+            detail = json.loads(original[name])
+            if row["id"].startswith("BTC"):
+                trade = detail["trades"][0]
+                day = trade["day"]
+                trade["fee"] += 1234567.89
+            else:
+                detail["prices"][-1] += 1
+            changed[name] = compact(detail)
+            row["hash"] = vision.sha(changed[name])
+        changed["summary.json"] = compact(summary)
+        digest = vision.sha(changed["summary.json"])
+        folder = source.parent / digest
+        dataset.publish(folder, changed)
+        destination = self.root / "no-difference-export"
+        tool = Path(__file__).resolve().parents[1] / "checks/recover_report.py"
+
+        def diagnose(expected):
+            before = {p.name: p.read_bytes() for p in folder.iterdir()}
+            run = subprocess.run([sys.executable, "-I", "-B", tool, "--backup", self.backup,
+                                  "--digest", digest, "--destination", destination],
+                                 capture_output=True, timeout=60)
+            self.assertEqual((run.returncode, run.stdout), (3, b""))
+            self.assertEqual(json.loads(run.stderr), {
+                "error": "REPLAY_RESULT_CHANGED", "difference": expected})
+            self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+            self.assertFalse(destination.exists())
+            self.assertFalse(list(self.root.glob(".restore-*")))
+
+        diagnose(dict(scope="day", variant="BTC-sma-20", day=day, field="trade.fee"))
+        # Without the original ledger a later ETH discrepancy is not proof
+        # that ETH was the first difference. Do not invent a date.
+        (folder / "BTC-sma-20.json").unlink()
+        diagnose(dict(scope="detail", variant="BTC-sma-20", field="unavailable"))
+        (folder / "BTC-sma-20.json").write_bytes(b"PRIVATE")
+        diagnose(dict(scope="detail", variant="BTC-sma-20", field="unavailable"))
+        self.assertEqual({p.name: p.read_bytes() for p in source.iterdir()}, original)
+        self.assertEqual(restore(self.backup, key, destination)["digest"], key)
 
     def test_bad_id_or_path_cannot_publish(self):
         with self.assertRaisesRegex(vision.DataError, "INVALID_ID"):
