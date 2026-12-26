@@ -39,7 +39,8 @@ class IndexTests(unittest.TestCase):
                 code = tool.main(args)
             out, err = stdout.getvalue(), stderr.getvalue()
         if fail:
-            self.assertEqual((code, out, json.loads(err)), (2, "", {"error": fail}))
+            expected = fail if isinstance(fail, dict) else {"error": fail}
+            self.assertEqual((code, out, json.loads(err)), (2, "", expected))
         else:
             self.assertEqual((code, err), (0, ""))
             return json.loads(out)
@@ -121,6 +122,31 @@ class IndexTests(unittest.TestCase):
         (self.root / self.sample.entries[0]["state"]).unlink()
         self.invoke("append", *self.before, *self.inputs(self.two), fail="CALENDAR_PATH")
         self.assertFalse(self.two.exists())
+
+    def test_cleanup_failure_after_link_returns_the_verified_pin_for_recovery(self):
+        self.sample.add(0)
+        first = self.start()
+        self.sample.add(1)
+        options = [*self.before, *self.inputs(self.two)]
+        raw = tool.morning.compact(self.sample.book)
+        pin = vision.sha(raw)
+        with patch.object(Path, "unlink", side_effect=PermissionError("private")):
+            self.invoke("append", *options, fail=dict(error="INDEX_CLEANUP", published=True, sha256=pin))
+        remaining, = self.root.glob(".pending-index-*")
+        self.assertTrue(remaining.samefile(self.two))
+        self.invoke("append", *options, fail="INDEX_DESTINATION")
+        self.assertEqual(self.two.read_bytes(), raw)
+        self.assertEqual(self.compare()["previousSha256"], first["sha256"])
+        remaining.unlink()
+        self.assertEqual(self.compare()["sha256"], pin)
+
+    def test_failed_cleanup_cannot_hide_a_write_error_or_claim_publication(self):
+        self.sample.add(0)
+        with patch.object(Path, "unlink", side_effect=PermissionError("private")), \
+                patch.object(tool.os, "fsync", side_effect=OSError(errno.ENOSPC, "private")):
+            self.invoke("start", *self.inputs(self.one), fail="DISK_LIMIT")
+        self.assertFalse(self.one.exists())
+        self.assertEqual(len(list(self.root.glob(".pending-index-*"))), 1)
 
     def test_occupied_target_and_failed_flush_never_publish_a_partial_index(self):
         self.sample.add(0)

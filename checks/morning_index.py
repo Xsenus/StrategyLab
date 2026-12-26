@@ -39,6 +39,14 @@ def compare(previous, current):
             require(old["verifiedSnapshot"] == new.get("verifiedSnapshot"), "INDEX_CHANGED")
 
 
+class IndexCleanup(Exception):
+    """The target was linked. Only the temporary name failed to disappear."""
+
+    def __init__(self, digest):
+        super().__init__("INDEX_CLEANUP")
+        self.digest = digest
+
+
 def publish(args, book):
     target = args.index
     require(target.name.endswith(".local.json") and not os.path.lexists(target), "INDEX_DESTINATION")
@@ -46,6 +54,7 @@ def publish(args, book):
     # The calendar resolves state files relative to the index. Stage beside
     # the destination and link only the fully written and verified file.
     pending = tempfile.NamedTemporaryFile(dir=target.parent, prefix=".pending-index-", delete=False)
+    linked = False
     try:
         with pending:
             pending.write(raw)
@@ -56,9 +65,15 @@ def publish(args, book):
             os.link(pending.name, target)
         except FileExistsError as error:
             raise DataError("INDEX_DESTINATION") from error
+        linked = True
         return result
     finally:
-        Path(pending.name).unlink(missing_ok=True)
+        try:
+            Path(pending.name).unlink(missing_ok=True)
+        except OSError as error:
+            if linked:
+                raise IndexCleanup(result["indexSha256"]) from error
+            # Keep the original write, verification or publication error.
 
 
 def execute(args):
@@ -118,6 +133,9 @@ def main(argv=None):
     args = cli.parse_args(argv)
     try:
         result = execute(args)
+    except IndexCleanup as error:
+        print(json.dumps(dict(error="INDEX_CLEANUP", published=True, sha256=error.digest)), file=sys.stderr)
+        return 2
     except DataError as error:
         code = str(error).split()[0]
     except OSError as error:
