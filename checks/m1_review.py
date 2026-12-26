@@ -72,52 +72,57 @@ def rights(release, report, demo):
                 notice="Указание лицензии не подтверждает право на хранение или использование данных.")
 
 
-def check_source(root, version, release):
+def check_source(root, version, release, *, validation=False):
+    # L05 can inspect either supplied release. M1 itself always uses development.
+    stop = vision.VALIDATION_END if validation else STOP
+    profile = "vision-spot/validation-2021-2023/v1" if validation else dataset.PROFILE
     demo = dataset._demo_release(release)
     marked = dataset._marked(root)
     require(demo or not marked, "M1_SCOPE")
-    require(release["profile"] == dataset.PROFILE and set(release["series"]) == set(SYMBOLS),
-            "M1_DEVELOPMENT")
+    require(release["profile"] == profile and set(release["series"]) == set(SYMBOLS),
+            "M1_VALIDATION" if validation else "M1_DEVELOPMENT")
     available = ("Artificial daily candles for offline exercises only" if demo else
                  "estimated at next UTC midnight, historical publication times unknown")
     require(release["calendar"] == "1d UTC 24/7" and release["available_utc"] == available
-            and release["excluded"] == f"Before warmup and from {STOP} UTC onwards", "M1_CALENDAR")
+            and release["excluded"] == f"Before warmup and from {stop} UTC onwards", "M1_CALENDAR")
     created = utc(release["created_utc"])
     require(created <= datetime.now(UTC), "M1_UTC")
-    months = list(vision.months())
-    require(len(months) == 29 and (STOP - START).days == 861 and (SCORE - START).days == 130,
+    months = list(vision.months(validation))
+    require(len(months) == (65 if validation else 29) and (stop - START).days == (1956 if validation else 861)
+            and (SCORE - START).days == 130,
             "M1_CALENDAR")
     # Check paths before the common readers open their pinned dependencies.
     for symbol in SYMBOLS:
         item = release["series"][symbol]
+        require(item.get("demo", demo) is demo, "M1_SCOPE")
         folder = root / "snapshots" / require_id(item["id"])
         dataset._check_release(folder, {"manifest.json", "source.csv", "bars.csv"})
         require(isinstance(item["pages"], list) and len(item["pages"]) == len(months), "M1_MONTHS")
         for month, page in zip(months, item["pages"], strict=True):
             received = utc(page["ingested_utc"])
             require(date.fromisoformat(page["last"]) < received.date() and received <= created, "M1_UTC")
-            filename = vision.endpoint(symbol, month).rsplit("/", 1)[1]
+            filename = vision.endpoint(symbol, month, validation).rsplit("/", 1)[1]
             dataset._check_release(root / "archives" / require_id(page["sha256"]),
                                    {filename, filename + ".CHECKSUM"})
 
-    series = dataset.read_dataset(root, version)
+    series = dataset.read_dataset(root, version, validation=validation)
     quality = {}
     coverage, sources = {}, {}
     for symbol, bars in series.items():
         # This also checks URL, month boundaries, every checksum, every ZIP
         # member and the source-to-bar correspondence for all OHLCV fields.
-        proof = source(root, version, symbol, bars, verify_archives=True)
+        proof = source(root, version, symbol, bars, verify_archives=True, validation=validation)
         sources[symbol] = proof
         snapshot = proof["snapshot"]
         meta = metadata(root / "snapshots" / snapshot / "manifest.json", proof["manifestSha256"])
         source_hash = proof["sourceSha256"]
-        require(snapshot == sha(f"StrategyLab/daily-v1/{STOP}/{source_hash}".encode()), "M1_SNAPSHOT")
+        require(snapshot == sha(f"StrategyLab/daily-v1/{stop}/{source_hash}".encode()), "M1_SNAPSHOT")
         require(all(None not in bar and all(vision.NUMBER.fullmatch(bar[key])
                     for key in ("open", "high", "low", "close", "volume")) for bar in bars), "M1_BARS")
-        facts = dict(rows=len(bars), first=str(START), last=str(STOP - DAY), duplicates=0,
+        facts = dict(rows=len(bars), first=str(START), last=str(stop - DAY), duplicates=0,
                      zero_volume_days=sum(row["tradable"] == "false" for row in bars))
         expected = dict(schema="daily-v1", id=snapshot, venue="BINANCE", symbol=symbol, timeframe="1d",
-                        source_sha256=source_hash, bars_sha256=proof["barsSha256"], as_of_utc=str(STOP), **facts)
+                        source_sha256=source_hash, bars_sha256=proof["barsSha256"], as_of_utc=str(stop), **facts)
         require(encode(meta) == encode(expected), "M1_SNAPSHOT")
         quality[symbol] = dict(**facts, gaps=0, rejected=0, archives_verified=len(months))
         received = [page["ingestedUtc"] for page in proof["archives"].values()]
