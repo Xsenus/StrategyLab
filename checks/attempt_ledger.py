@@ -8,35 +8,19 @@ import re
 import sys
 
 from registry_backup import (
-    check_passport, checked_spec, recorded_catalog, require, semantic_rule,
-    timestamp, unique_fields, verify,
+    check_passport, checked_spec, identity, night_selection, recorded_catalog, require,
+    read_previous, timestamp, unique_fields, verify_registry,
 )
 from dataset import publish, require_id, verified
-from indicators import COMBOS, FAMILIES
 from research import BUDGET, candidate
 from search import grid
-from vision import SYMBOLS, DataError, encode, sha
+from vision import DataError, encode, sha
 
 DECISIONS = {
     "explore": {"EXPLORE"},
     "validation": {"REVIEW", "NEIGHBOR", "REJECTED", "INSUFFICIENT"},
     "research": {"INVESTIGATE", "REJECT", "INSUFFICIENT"},
 }
-
-
-def identity(row, *, grid_rows=None):
-    symbol, family, period = row["symbol"], row["family"], row["period"]
-    require(symbol in SYMBOLS and family in FAMILIES and type(period) is int, "TRIAL_RULE")
-    if grid_rows is None:
-        require(5 <= period <= 120, "TRIAL_RULE")
-    else:
-        # The registered validation grid also has 125- and 150-day neighbors.
-        key = symbol, family, period, row["core"]
-        require(type(row["core"]) is bool and key in grid_rows, "TRIAL_GRID")
-    canonical = candidate(symbol, family, period)
-    require(row["id"] == canonical["id"], "TRIAL_ID")
-    rule = semantic_rule(symbol, family, period)
-    return dict(**canonical, semanticKey=sha(encode(rule)))
 
 
 def event_instant(value):
@@ -113,21 +97,7 @@ def declarations(data, job_ids):
     return origins, outside, pauses
 
 
-def night_pool(study, training):
-    pool = {candidate(s, f, n)["id"] for s in SYMBOLS for f in COMBOS for n in range(5, 121)}
-    previous = study["previous"]
-    require(isinstance(previous, list) and all(isinstance(k, str) and k in pool for k in previous)
-            and len(previous) == len(set(previous)), "TRIAL_PREVIOUS")
-    # Training includes single indicators. Only combined rules count against
-    # the pool, and a previous pick can also occur in this night's training.
-    excluded = set(previous) | {r["id"] for r in training if r["family"] in COMBOS}
-    require(type(study["excluded"]) is int and study["excluded"] == len(excluded)
-            and type(study["available"]) is int and study["available"] == len(pool) - len(excluded),
-            "TRIAL_POOL")
-    return pool - excluded
-
-
-def published(root, result, *, expected_previous=None):
+def published(root, result):
     folder = root / "search" / require_id(result["digest"])
     raw = verified(folder / "summary.json", result["digest"])
     report = json.loads(raw, object_pairs_hook=unique_fields)
@@ -139,14 +109,8 @@ def published(root, result, *, expected_previous=None):
         require(type(study["model"]) is bool
                 and type(study["budget"]) is int and study["budget"] == BUDGET
                 and type(study["paidCalls"]) is int and study["paidCalls"] == 0, "TRIAL_BUDGET")
-        training = [identity(row) for row in study["training"]]
-        expected = {(s, f) for s in SYMBOLS for f in FAMILIES}
-        require(len(training) == len(expected) and
-                {(r["symbol"], r["family"]) for r in training} == expected, "TRIAL_TRAINING")
-        available = night_pool(study, training)
+        training = night_selection(study, report["rows"])
         catalog_id = recorded_catalog(study, report["dataset"])
-        if expected_previous is not None:
-            require(set(study["previous"]) == expected_previous, "TRIAL_HISTORY")
     else:
         expected = set(grid(spec))
     for row in report["rows"]:
@@ -158,10 +122,8 @@ def published(root, result, *, expected_previous=None):
         if mode == "research":
             proposal = row["proposal"]
             arm = proposal["arm"]
-            require(row["core"] and idea["id"] in available
-                    and arm in ("baseline", "researcher") and proposal["id"] == idea["id"]
+            require(row["core"] and arm in ("baseline", "researcher") and proposal["id"] == idea["id"]
                     and proposal["day"] == spec["day"], "TRIAL_NIGHT")
-            available.remove(idea["id"])
             check_passport(proposal, idea, study, catalog_id)
         else:
             arm = "grid" if row["core"] else "neighbor"
@@ -180,46 +142,11 @@ def published(root, result, *, expected_previous=None):
     )
 
 
-def reconcile_results(root, jobs, results):
-    # verify() has already matched each completed job with a report and
-    # validated its spec. Mirror Registry.Previous across all dataset versions.
-    by_day = {}
-    for job in jobs:
-        if job["spec"]["mode"] == "research":
-            day = job["spec"]["day"]
-            require(day not in by_day, "TRIAL_DAY")
-            by_day[day] = job["fingerprint"]
-    pending = {r["fingerprint"]: r for r in results}
-    checked, previous = {}, set()
-    for day in sorted(by_day):
-        key = by_day[day]
-        if key is not None:
-            checked[key] = published(root, pending.pop(key), expected_previous=previous)
-            previous.update(row["id"] for row in checked[key]["rows"])
-    for key, result in pending.items():
-        checked[key] = published(root, result)
-    return checked
-
-
-def check_previous(root, archive, previous):
-    # Both exports are from a drained queue. Terminal jobs and published
-    # results are immutable, but the array order and new entries can differ.
-    verify(root, previous)
-    earlier = json.loads(previous, object_pairs_hook=unique_fields)
-    for collection, key in (("jobs", "id"), ("results", "fingerprint")):
-        current = {row[key]: row for row in archive[collection]}
-        for row in earlier[collection]:
-            require(encode(current.get(row[key])) == encode(row), "TRIAL_REGISTRY_CHANGED")
-
-
 def build(root, raw, extra=None, *, previous=None):
-    info = verify(root, raw)
-    archive = json.loads(raw, object_pairs_hook=unique_fields)
-    if previous is not None and previous != raw:
-        check_previous(root, archive, previous)
+    archive, info = verify_registry(root, raw, previous=previous)
     jobs = sorted(archive["jobs"], key=lambda j: (timestamp(j["created_at"]), j["id"]))
     origins, outside, pauses = declarations(extra, {j["id"] for j in jobs})
-    results = reconcile_results(root, jobs, archive["results"])
+    results = {r["fingerprint"]: published(root, r) for r in archive["results"]}
     requests, first = [], {}
     for job in jobs:
         ref = job["fingerprint"]
@@ -257,10 +184,9 @@ def build(root, raw, extra=None, *, previous=None):
 
 def export(root, archive, digest, events=None, event_digest=None, *, previous=None, previous_digest=None,
            previous_events=None, previous_event_digest=None):
-    require((previous is None) == (previous_digest is None), "TRIAL_PREVIOUS_HASH")
+    earlier = read_previous(previous, previous_digest)
     raw = verified(archive, require_id(digest))
     extra = read_events(events, event_digest, previous_events, previous_event_digest)
-    earlier = verified(previous, require_id(previous_digest)) if previous is not None else None
     record = build(root, raw, extra, previous=earlier)
     body = encode(record)
     path = root.resolve() / "attempts" / sha(body)
