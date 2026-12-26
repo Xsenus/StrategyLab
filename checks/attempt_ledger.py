@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 import sys
 
-from registry_backup import checked_spec, require, timestamp, unique_fields, verify
+from registry_backup import (
+    check_passport, checked_spec, recorded_catalog, require, semantic_rule,
+    timestamp, unique_fields, verify,
+)
 from dataset import publish, require_id, verified
 from indicators import COMBOS, FAMILIES
 from research import BUDGET, candidate
@@ -19,13 +22,6 @@ DECISIONS = {
     "validation": {"REVIEW", "NEIGHBOR", "REJECTED", "INSUFFICIENT"},
     "research": {"INVESTIGATE", "REJECT", "INSUFFICIENT"},
 }
-
-
-def semantic_rule(symbol, family, period):
-    components = sorted(family.split("-and-"))
-    return dict(symbol=symbol, period=period, components=components,
-                operator="AND" if len(components) > 1 else "single",
-                interval="1d", execution="next_close", portfolio="spot_long_or_cash")
 
 
 def identity(row, *, grid_rows=None):
@@ -129,41 +125,6 @@ def night_pool(study, training):
             and type(study["available"]) is int and study["available"] == len(pool) - len(excluded),
             "TRIAL_POOL")
     return pool - excluded
-
-
-def recorded_catalog(study, dataset):
-    # Pre-L29 reports have no catalog or passports. Never reconstruct old
-    # source digests from the code installed on the reviewing machine.
-    if "catalog" not in study:
-        return None
-    catalog = study["catalog"]
-    require(isinstance(catalog, dict) and catalog.get("schema") == "idea-catalog-v1"
-            and catalog.get("dataset") == dataset
-            and isinstance(catalog.get("sources"), dict)
-            and isinstance(catalog.get("implementation"), dict), "TRIAL_CATALOG")
-    for digest in catalog["implementation"].values():
-        require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest), "TRIAL_CATALOG")
-    return sha(encode(catalog))
-
-
-def check_passport(proposal, idea, study, catalog_id):
-    if catalog_id is None:
-        require("passport" not in proposal, "TRIAL_PASSPORT")
-        return
-    ticket = proposal.get("passport")
-    require(isinstance(ticket, dict) and ticket.get("schema") == "idea-v1"
-            and ticket.get("proposedOn") == proposal["day"]
-            and ticket.get("catalogSha256") == catalog_id, "TRIAL_PASSPORT")
-    require(ticket.get("semanticKey") == idea["semanticKey"], "TRIAL_KEY")
-    rule = semantic_rule(idea["symbol"], idea["family"], idea["period"])
-    # Canonical JSON distinguishes integers from floats and booleans.
-    require(encode({k: ticket.get(k) for k in rule}) == encode(rule), "TRIAL_PASSPORT")
-    catalog = study["catalog"]
-    for component in ticket["components"]:
-        source = catalog["sources"].get(component)
-        require(isinstance(source, dict) and isinstance(source.get("modules"), list) and source["modules"]
-                and all(isinstance(m, str) and m in catalog["implementation"] for m in source["modules"]),
-                "TRIAL_CATALOG")
 
 
 def published(root, result, *, expected_previous=None):

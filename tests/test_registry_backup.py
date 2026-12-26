@@ -135,7 +135,7 @@ class RegistryBackup(unittest.TestCase):
                 with self.assertRaisesRegex(vision.DataError, code):
                     backup.verify(self.root, self.data())
 
-    def check_rehashed(self, summary, code):
+    def check_rehashed(self, summary, code, *, changed_detail=None):
         body = vision.encode(summary)
         digest = vision.sha(body)
         folder = self.report.parent / digest
@@ -145,7 +145,9 @@ class RegistryBackup(unittest.TestCase):
         # and hashes, so neither missing files nor stale digests cause the denial.
         for row in summary["rows"]:
             detail = row["id"] + ".json"
-            (folder / detail).write_bytes((self.report / detail).read_bytes())
+            raw = changed_detail if changed_detail is not None else (self.report / detail).read_bytes()
+            self.assertEqual(vision.sha(raw), row["hash"])
+            (folder / detail).write_bytes(raw)
         with patch.dict(self.result, digest=digest, variants=len(summary["rows"])), \
                 patch.dict(self.job, spec=summary["spec"]):
             target = self.root / "rewritten.registry.local.json"
@@ -155,6 +157,91 @@ class RegistryBackup(unittest.TestCase):
                 with patch.object(backup, "database") as call, self.assertRaisesRegex(vision.DataError, code):
                     backup.execute(action, self.root, target, vision.sha(data))
                 call.assert_not_called()
+
+            destination = self.root / "failed.registry.local.json"
+            with patch.object(backup, "database", return_value=data) as call, self.assertRaisesRegex(
+                    vision.DataError, code):
+                backup.execute("export", self.root, destination)
+            call.assert_called_once_with("export", b"")
+            self.assertFalse(destination.exists())
+
+    def test_rehashed_summary_metrics_must_match_their_detail(self):
+        row = self.summary["rows"][0]
+        for field in ("net", "dd", "turnover", "sharpe", "cycles", "fills"):
+            with self.subTest(field=field):
+                changed = dict(row, **{field: (row[field] or 0) + 1})
+                self.check_rehashed(dict(self.summary, rows=[changed]), "REGISTRY_METRICS")
+
+    def test_rehashed_detail_must_confirm_metrics_and_executions(self):
+        row = self.summary["rows"][0]
+        path = self.report / (row["id"] + ".json")
+        for field in ("net_pct", "max_dd_pct", "turnover", "sharpe", "cycles", "fills",
+                      "missing_fee", "blocked_fee", "unknown", "omitted", "wrong_action", "coordinated"):
+            with self.subTest(field=field):
+                detail = json.loads(path.read_bytes())
+                metrics, trades = detail["metrics"], detail["trades"]
+                changed = dict(row)
+                self.assertTrue(trades)
+                if field in metrics:
+                    metrics[field] = (metrics[field] or 0) + 1
+                elif field == "coordinated":
+                    metrics["fills"] += 1
+                    changed["fills"] = metrics["fills"]
+                elif field == "missing_fee":
+                    del trades[0]["fee"]
+                elif field == "blocked_fee":
+                    trades.insert(0, dict(trades[0], action="BLOCKED", fee=1.0))
+                elif field == "unknown":
+                    trades[0]["action"] = "UNKNOWN"
+                elif field == "wrong_action":
+                    trades[0]["action"] = "SELL"
+                else:
+                    trades.pop()
+                raw = vision.encode(detail)
+                changed["hash"] = vision.sha(raw)
+                self.check_rehashed(dict(self.summary, rows=[changed]), "REGISTRY_METRICS", changed_detail=raw)
+
+    def test_metrics_distinguish_blocked_orders_open_positions_and_null_sharpe(self):
+        row = dict(net=0, dd=0, turnover=0, sharpe=None, fills=0, cycles=0)
+        metrics = dict(net_pct=0, max_dd_pct=0, turnover=0, sharpe=None, fills=0, cycles=0)
+        detail = dict(metrics=metrics, trades=[dict(action="BLOCKED", fee=0)])
+        backup.check_metrics(row, detail, night=False)
+        for obj in (row, metrics):
+            with patch.dict(obj):
+                del obj["sharpe"]
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_METRICS"):
+                    backup.check_metrics(row, detail, night=False)
+        for field, value in (("turnover", False), ("sharpe", float("inf")), ("fills", 0.0),
+                             ("cycles", False), ("sharpe", "0")):
+            with self.subTest(field=field, value=value), patch.dict(row, {field: value}), \
+                    patch.dict(metrics, {field: value}), self.assertRaisesRegex(
+                        vision.DataError, "REGISTRY_METRICS"):
+                backup.check_metrics(row, detail, night=False)
+        detail["trades"].extend([dict(action="BUY", fee=1), dict(action="BLOCKED", fee=0)])
+        row.update(net=-0.1, dd=0.1, turnover=1, fills=1, sharpe=-1)
+        metrics.update(net_pct=-0.1, max_dd_pct=0.1, turnover=1, fills=1, sharpe=-1)
+        backup.check_metrics(row, detail, night=True)
+        for fee in (0, -0.1, True, None, float("nan")):
+            with self.subTest(fee=fee), patch.dict(detail["trades"][1], fee=fee), \
+                    self.assertRaisesRegex(vision.DataError, "REGISTRY_METRICS"):
+                backup.check_metrics(row, detail, night=True)
+
+    def test_rehashed_passport_or_catalog_stops_before_drill(self):
+        spec = dict(NIGHT, day="2026-03-04")
+        self.report = self.root / "search" / search(self.root, spec, self.version)
+        summary = json.loads((self.report / "summary.json").read_bytes())
+        self.job["fingerprint"] = self.result["fingerprint"] = summary["fingerprint"]
+        ticket = summary["rows"][-1]["proposal"]["passport"]
+        catalog = summary["research"]["catalog"]
+        for item, change, error in (
+                (ticket, dict(catalogSha256="a" * 64), "TRIAL_PASSPORT"),
+                (ticket, dict(proposedOn="2026-03-03"), "TRIAL_PASSPORT"),
+                (ticket, dict(semanticKey="b" * 64), "TRIAL_KEY"),
+                (catalog, dict(dataset="c" * 64), "TRIAL_CATALOG")):
+            with self.subTest(change=change), patch.dict(item, change):
+                self.check_rehashed(summary, error)
+        with patch.dict(summary["rows"][0], net=summary["rows"][0]["net"] + 1):
+            self.check_rehashed(summary, "REGISTRY_METRICS")
 
     def test_incomplete_or_relabelled_grid_is_rejected_before_drill(self):
         # The sole surviving row still belongs to the wider grid.
