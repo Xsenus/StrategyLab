@@ -106,6 +106,17 @@ class DemoControls(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "CONTROL_ROWS"):
             control_review.reconcile(account, report, trace[:-1])
 
+    def test_control_review_returns_safe_json_if_sqlite_cannot_open(self):
+        output = self.base / "unavailable.html"
+        args = ["--controls", str(self.root), "--rehearsal", str(self.source),
+                "--sha256", self.digest, "--html", str(output)]
+        with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("private path")), \
+                redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out:
+            self.assertEqual(control_review.main(args), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(json.loads(err.getvalue()), {"error": "CONTROL_INPUT"})
+        self.assertFalse(output.exists())
+
     def test_standalone_readonly_verification_without_original_or_calendar(self):
         self.assertEqual(inventory(self.source), self.before)
         self.assertEqual(sha(self.index.read_bytes()), self.digest)

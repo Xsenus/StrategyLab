@@ -6,6 +6,7 @@ from io import StringIO
 import json
 from math import isclose
 from pathlib import Path
+import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -147,7 +148,8 @@ def main(argv=None):
             message.update(zip(("symbol", "rule", "day", "traceLine", "field"), detail, strict=True))
         print(json.dumps(message), file=sys.stderr)
         return 2
-    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, IndexError, AttributeError, RuntimeError):
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError, IndexError, AttributeError, RuntimeError,
+            sqlite3.Error):
         print('{"error":"CONTROL_INPUT"}', file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
