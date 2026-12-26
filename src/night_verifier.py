@@ -88,10 +88,10 @@ def calculate(prices, weights, tradable, first, fee):
 
 def causal_targets(bars, family, period):
     full = strategy(bars, family, period)
-    # The full run never seeds the prefixes. Each cut still computes its
-    # own positions, starting with the signal immediately before Jan 1.
+    # Each prefix computes its own positions. The first Jan 1 execution
+    # uses Dec 30 in the delayed scenario and Dec 31 in the other two.
     with replay_windows() if "bollinger" in family else nullcontext():
-        for stop in range(TRAIN_END, len(bars)):
+        for stop in range(TRAIN_END - 1, len(bars)):
             if strategy(bars[:stop], family, period)[-1] != full[stop - 1]:
                 raise DataError("AUDIT_SIGNAL_LEAK")
     return full

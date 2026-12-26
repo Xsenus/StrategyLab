@@ -25,7 +25,7 @@ class ReplayWindowTests(unittest.TestCase):
                 patch.object(indicators.math, "fsum", wraps=math.fsum) as sums:
             actual = audit.causal_targets(bars, "bollinger", 20)
         self.assertEqual(actual, expected)
-        self.assertEqual(lengths, [160, *range(120, 160)])
+        self.assertEqual(lengths, [160, *range(119, 160)])
         # Two sums per window. Full history is evaluated separately from prefixes.
         self.assertEqual(sums.call_count, 2 * ((160 - 20) + (159 - 20)))
 
@@ -85,7 +85,7 @@ class ReplayWindowTests(unittest.TestCase):
         with patch.object(audit, "TRAIN_END", 30), patch.object(audit, "strategy", future):
             with self.assertRaisesRegex(DataError, "AUDIT_SIGNAL_LEAK"):
                 audit.causal_targets(bars, "sma-and-bollinger", 5)
-        self.assertEqual(len(seen), 7)
+        self.assertEqual(len(seen), 8)
         self.assertEqual(seen[-1].cache_info().currsize, 0)
         self.assertIsNone(indicators._band_cache.get())
         self.assertEqual(audit.causal_targets(bars, "bollinger", 5),
