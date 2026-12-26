@@ -22,9 +22,12 @@ $case | Select-Object status,scope,candidate,neighbours,packet,checkedBars,accep
 ```powershell
 python -I -B checks/validation_audit.py --root $root --digest $case.search
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось воспроизвести выбор' }
-python -B src/independent_review.py --root $root inspect --scope demo --packet $case.packet
+$sheet = "$root.html"
+python -B src/independent_review.py --root $root inspect --scope demo --packet $case.packet --html $sheet
 if ($LASTEXITCODE -ne 0) { throw 'Паспорт не прошёл проверку' }
 ```
+
+Откройте файл `$sheet`. В нём можно менять полугодие и выгрузить пустую форму с идентификатором паспорта.
 
 1. Сравните число циклов, шесть полугодий и поправку на перебор с [протоколом серии](../protocol/README.md). Сверьте `selected` из первого ответа с `candidate` из второго.
 2. Сравните основной результат с двойными расходами и дополнительным днём задержки. Затем сопоставьте окно 60 с соседними окнами 45 и 75. Они учитываются в поправке на перебор и не участвуют в выборе.
