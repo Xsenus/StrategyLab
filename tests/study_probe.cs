@@ -38,6 +38,44 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
     return output.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(output.ToArray());
 }
 static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+if (args.Length == 3 && args[1] == "launch-study")
+{
+    var definition = await Call("/studies", 200, body: args[2]);
+    var launchId = definition.GetProperty("id").GetString()!;
+    var launched = await Call("/studies/{id}/runs", 200, launchId, key: "offline-test");
+    Check(db.Count == 1 && db.Job?.Id == launched.GetProperty("id").GetGuid());
+    Console.WriteLine(launched.GetRawText());
+    return;
+}
+if (args.Length == 3 && args[1] == "read-study")
+{
+    var description = await Call("/studies/{id}", 200, args[2]);
+    Check(db.Job == null && db.Count == 0);
+    Console.WriteLine(description.GetRawText());
+    return;
+}
+// Rehydrate only the requested run in the test registry. The API itself must
+// read the study, packet, comparison and registration from the moved files.
+if (args.Length == 4 && args[1] == "read-bundle")
+{
+    var archive = JsonElement.Parse(File.ReadAllBytes(Path.Combine(storage.Root, "checkpoint.registry.local.json")));
+    var restoredId = Guid.Parse(args[3]);
+    var restoredRow = archive.GetProperty("jobs").EnumerateArray().Single(j => j.GetProperty("id").GetGuid() == restoredId);
+    var restoredFingerprint = restoredRow.GetProperty("fingerprint").GetString();
+    var restoredResult = archive.GetProperty("results").EnumerateArray()
+        .Single(r => r.GetProperty("fingerprint").GetString() == restoredFingerprint);
+    db.Job = new(restoredId, restoredRow.GetProperty("state").GetString()!, restoredRow.GetProperty("spec"),
+        restoredRow.GetProperty("created_at").GetDateTime(), restoredRow.GetProperty("updated_at").GetDateTime(),
+        restoredRow.GetProperty("progress").GetInt32(), restoredRow.GetProperty("attempts").GetInt32(),
+        restoredRow.GetProperty("error").GetString(), restoredRow.GetProperty("dataset").GetString()!,
+        restoredResult.GetProperty("variants").GetInt32(), restoredResult.GetProperty("digest").GetString(), restoredFingerprint);
+    await Call("/studies/{id}", 200, args[2]);
+    var registration = await Call("GET /studies/{id}/freeze", 200, args[2]);
+    Check(db.Count == 0);
+    Console.WriteLine(registration.GetRawText());
+    return;
+}
+
 async Task ProbeFreeze(string plan, bool reject)
 {
     const string route = "/studies/{id}/freeze", read = "GET " + route, key = "freeze-run";
