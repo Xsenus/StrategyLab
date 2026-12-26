@@ -4,23 +4,33 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
+import stat
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if __package__:
+    from . import replay_difference
+else:
+    # -I omits the script directory, including sibling recovery helpers.
+    sys.path.insert(1, str(Path(__file__).resolve().parent))
+    import replay_difference
+
 from atomic_directory import publish_new  # noqa: E402
 from dataset import read_dataset, require_id, verified  # noqa: E402
-from search import PLAN_SHA, protocol, search  # noqa: E402
-from vision import DataError  # noqa: E402
+from search import PLAN_SHA, compact, protocol, search  # noqa: E402
+from vision import DataError, sha  # noqa: E402
 
 
 def copy_input(source, target, relative, digest):
-    path = (source / relative).resolve(strict=True)
-    if not path.is_relative_to(source):
-        raise DataError("BACKUP_PATH")
-    data = verified(path, digest)
+    check_path(source, relative, directory=False)
+    try:
+        data = verified(source / relative, digest)
+    except DataError as exc:
+        raise MemberError(str(exc), relative) from exc
+    except OSError as exc:
+        raise MemberError("BACKUP_INVALID_OR_INACCESSIBLE", relative) from exc
     if target is not None:
         out = target / relative
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -43,13 +53,85 @@ def read_report(root, digest):
     return summary, mode, version, prefix, folder
 
 
-def check_directory(path, names):
-    # Do not follow links to files left behind on the source machine.
-    entries = list(path.iterdir())
-    if {p.name for p in entries} != set(names):
-        raise DataError("RESTORE_CONTENTS")
-    if any(p.is_symlink() or p.resolve(strict=True) != p for p in entries):
+class MemberError(DataError):
+    """Report only a name constructed from the protocol and validated IDs."""
+
+    def __init__(self, code, relative):
+        super().__init__(code)
+        self.member = relative.as_posix()
+
+
+def check_path(root, relative, *, directory):
+    # The operator supplies a fixed local root. Inspect each component before
+    # descending into it. Neither junctions nor special files are report inputs.
+    if relative.anchor or ".." in relative.parts:
         raise DataError("BACKUP_PATH")
+    part = Path()
+    for name in relative.parts:
+        part /= name
+        try:
+            info = (root / part).lstat()
+        except OSError as exc:
+            raise MemberError("BACKUP_INVALID_OR_INACCESSIBLE", part) from exc
+        want_dir = directory or part != relative
+        expected = stat.S_ISDIR if want_dir else stat.S_ISREG
+        if not expected(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise MemberError("BACKUP_PATH", part)
+
+
+def check_directory(root, relative, names):
+    check_path(root, relative, directory=True)
+    try:
+        found = {item.name for item in (root / relative).iterdir()}
+    except OSError as exc:
+        raise MemberError("BACKUP_INVALID_OR_INACCESSIBLE", relative) from exc
+    missing = set(names) - found
+    if missing:
+        raise MemberError("RESTORE_CONTENTS", relative / min(missing))
+    if found != set(names):
+        # Unexpected names may contain unrelated, private information.
+        raise MemberError("RESTORE_CONTENTS", relative)
+
+
+class ReplayChanged(DataError):
+    def __init__(self, difference):
+        super().__init__("REPLAY_RESULT_CHANGED")
+        self.difference = difference
+
+
+def diagnostic_detail(root, relative, digest):
+    # A backup may have only the summary. Never require old detail files
+    # to recover a correct report or read an unbounded file for diagnostics.
+    limit = 4 * 1024 * 1024
+    check_path(root, relative, directory=False)
+    with (root / relative).open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or sha(raw) != require_id(digest):
+        raise DataError("INVALID_DETAIL")
+    item = json.loads(raw)
+    if compact(item) != raw:
+        raise DataError("INVALID_DETAIL")
+    return item
+
+
+def copy_release(source, target, prefix, version):
+    # A backup can contain multiple releases. A standalone export must be exact.
+    release = prefix / "versions" / version
+    if target is None:
+        check_directory(source, prefix / "versions", {version})
+        check_directory(source, release, {"manifest.json", "quality.json"})
+    manifest = json.loads(copy_input(source, target, release / "manifest.json", version))
+    copy_input(source, target, release / "quality.json", manifest["quality_sha256"])
+    entries = manifest["series"].values()
+    if target is None:
+        check_directory(source, prefix / "snapshots", {require_id(item["id"]) for item in entries})
+    for entry in entries:
+        pair = prefix / "snapshots" / require_id(entry["id"])
+        if target is None:
+            check_directory(source, pair, {"manifest.json", "source.csv", "bars.csv"})
+        meta = json.loads(copy_input(source, target, pair / "manifest.json", entry["manifest_sha256"]))
+        for name in ("source", "bars"):
+            copy_input(source, target, pair / (name + ".csv"), meta[name + "_sha256"])
 
 
 def verify_restored(root, digest):
@@ -57,38 +139,23 @@ def verify_restored(root, digest):
     root = root.resolve(strict=True)
     summary, mode, version, prefix, folder = read_report(root, digest)
     if mode == "validation":
-        check_directory(root, {"search", "validation"})
-        check_directory(root / prefix, {"versions", "snapshots"})
+        check_directory(root, Path(), {"search", "validation"})
+        check_directory(root, prefix, {"versions", "snapshots"})
     else:
-        check_directory(root, {"search", "versions", "snapshots"})
-    check_directory(root / "search", {digest})
-    check_directory(root / prefix / "versions", {version})
-    release = root / prefix / "versions" / version
-    check_directory(release, {"manifest.json", "quality.json"})
-    manifest = json.loads(verified(release / "manifest.json", version))
-    snapshots = {require_id(item["id"]) for item in manifest["series"].values()}
-    check_directory(root / prefix / "snapshots", snapshots)
-    for snapshot in snapshots:
-        check_directory(root / prefix / "snapshots" / snapshot, {"manifest.json", "source.csv", "bars.csv"})
+        check_directory(root, Path(), {"search", "versions", "snapshots"})
+    check_directory(root, Path("search"), {digest})
+    copy_release(root, None, prefix, version)
     read_dataset(root / prefix, version, validation=mode == "validation")
 
     files = {"summary.json": digest}
     if mode == "validation":
         files["bootstrap.json"] = summary["bootstrap"]
-    rows = summary["rows"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 160:
-        raise DataError("RESTORE_CONTENTS")
-    for row in rows:
-        key = row["id"]
-        if not re.fullmatch(r"(BTC|ETH)-[a-z]{2,12}(-and-[a-z]{2,12})?-[0-9]{1,3}", key):
-            raise DataError("RESTORE_CONTENTS")
-        name = key + ".json"
-        if name in files:
-            raise DataError("RESTORE_CONTENTS")
-        files[name] = row["hash"]
-    check_directory(root / folder, files)
+    rows = replay_difference.variant_rows(summary)
+    for key, row in rows.items():
+        files[key + ".json"] = row["hash"]
+    check_directory(root, folder, files)
     for name, checksum in files.items():
-        verified(root / folder / name, checksum)
+        copy_input(root, None, folder / name, checksum)
     return dict(status="VERIFIED", mode=mode, dataset=version, digest=digest, variants=len(rows))
 
 
@@ -104,24 +171,22 @@ def restore(backup, digest, destination):
     summary, mode, version, prefix, folder = read_report(backup, digest)
     spec = summary["spec"]
     previous = summary["research"]["previous"] if mode == "research" else []
-    release = prefix / "versions" / version
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".restore-") as temp:
         stage = Path(temp)
-        manifest = json.loads(copy_input(backup, stage, release / "manifest.json", version))
-        copy_input(backup, stage, release / "quality.json", manifest["quality_sha256"])
-        for entry in manifest["series"].values():
-            pair = prefix / "snapshots" / require_id(entry["id"])
-            meta = json.loads(copy_input(backup, stage, pair / "manifest.json",
-                                        entry["manifest_sha256"]))
-            for name in ("source", "bars"):
-                copy_input(backup, stage, pair / (name + ".csv"), meta[name + "_sha256"])
+        copy_release(backup, stage, prefix, version)
 
         actual = search(stage, spec, version, previous=previous)
         if actual != digest:
             rebuilt = json.loads(verified(stage / "search" / actual / "summary.json", actual))
             if rebuilt["fingerprint"] != summary["fingerprint"]:
                 raise DataError("REPLAY_ENVIRONMENT_CHANGED")
-            raise DataError("REPLAY_RESULT_CHANGED")
+
+            def read_pair(key, original, current):
+                name = key + ".json"
+                return (diagnostic_detail(backup, folder / name, original),
+                        diagnostic_detail(stage, Path("search") / require_id(actual) / name, current))
+
+            raise ReplayChanged(replay_difference.locate(summary, rebuilt, read_pair))
         # Export only the reconstructed files, never any previous report, lock or latest pointer.
         export = stage / "export"
         shutil.copytree(stage / prefix / "versions", export / prefix / "versions")
@@ -150,7 +215,12 @@ def main():
         else:
             result = restore(args.backup, args.digest, args.destination)
     except DataError as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        details = {"error": str(error)}
+        if isinstance(error, MemberError):
+            details["member"] = error.member
+        elif isinstance(error, ReplayChanged):
+            details["difference"] = error.difference
+        print(json.dumps(details), file=sys.stderr)
     except (OSError, ValueError, TypeError, ArithmeticError, KeyError, AttributeError):
         print('{"error":"BACKUP_INVALID_OR_INACCESSIBLE"}', file=sys.stderr)
     else:
