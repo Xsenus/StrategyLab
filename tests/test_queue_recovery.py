@@ -5,9 +5,12 @@ the .NET transaction lifecycle themselves are outside this SQLite fixture.
 """
 
 from itertools import permutations
+import multiprocessing
+import os
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 import unittest
 
 WEB = Path(__file__).resolve().parents[1] / "apps" / "StrategyLab.Web"
@@ -30,15 +33,17 @@ class Rejected(Exception):
     """Registry.Complete disposes the transaction if the fenced update misses."""
 
 
-class QueueRecovery(unittest.TestCase):
-    def setUp(self):
-        db = self.db = sqlite3.connect(":memory:")
+class QueueSession(unittest.TestCase):
+    def connect(self, path):
+        db = self.db = sqlite3.connect(path)
         self.addCleanup(db.close)
         self.clock = self.started = 0
         db.create_function("clock_timestamp", 0, lambda: self.clock)
         db.create_function("now", 0, lambda: self.started)
         db.execute("PRAGMA foreign_keys=ON")
-        db.executescript(SCHEMA.replace("public.", "").replace("DEFAULT now()", "DEFAULT (now())"))
+
+    def initialize(self):
+        self.db.executescript(SCHEMA.replace("public.", "").replace("DEFAULT now()", "DEFAULT (now())"))
         self.assertTrue(self.enqueue("first"))
         self.assertEqual(self.claim("one"), [("first", SPEC, DATASET)])
 
@@ -65,12 +70,15 @@ class QueueRecovery(unittest.TestCase):
         with self.db:
             return self.execute("update search_job set " + prefix, *args).rowcount
 
+    def stage_result(self, job, lease, result, delay=0):
+        self.execute("insert into search_result", *result)
+        self.clock += delay
+        if self.execute("update search_job set state='completed'", job, lease, *result).rowcount != 1:
+            raise Rejected
+
     def complete(self, job, lease, result=RESULT, delay=0):
         with self.db:
-            self.execute("insert into search_result", *result)
-            self.clock += delay
-            if self.execute("update search_job set state='completed'", job, lease, *result).rowcount != 1:
-                raise Rejected
+            self.stage_result(job, lease, result, delay)
 
     def state(self, job="first"):
         return self.db.execute("""
@@ -81,13 +89,96 @@ class QueueRecovery(unittest.TestCase):
     def results(self):
         return self.db.execute("SELECT fingerprint, digest, variants FROM search_result").fetchall()
 
-    def stale(self, job, lease):
+    def stale(self, job, lease, result=RESULT):
         before = self.state(job), self.results()
         self.assertEqual(self.change("progress=", job, lease, 72), 0)
         self.assertEqual(self.change("state='failed'", job, lease, "ARTIFACT"), 0)
         with self.assertRaises(Rejected):
-            self.complete(job, lease)
+            self.complete(job, lease, result)
         self.assertEqual((self.state(job), self.results()), before)
+
+
+def interrupted_commit(path, after_commit):
+    """Exit without Python unwinding the transaction or returning a client receipt."""
+    queue = QueueSession()
+    queue.connect(path)
+    queue.initialize()
+    queue.assertEqual(queue.change("progress=", "first", "one", 51), 1)
+    # Allow dirty pages to spill to the file before COMMIT.
+    queue.db.execute("PRAGMA cache_size=1")
+    with queue.db:
+        queue.stage_result("first", "one", RESULT)
+        queue.assertTrue(queue.db.in_transaction)
+        queue.assertEqual(queue.state(), ("completed", 1, None, 100, None, RESULT[0]))
+        queue.assertEqual(queue.results(), [RESULT])
+        if not after_commit:
+            os._exit(41)
+    queue.assertFalse(queue.db.in_transaction)
+    os._exit(42)
+
+
+def restart(path, committed):
+    """Recover the original job from disk without rerunning the schema or resubmitting it."""
+    queue = QueueSession()
+    queue.connect(path)
+    try:
+        queue.clock = LEASE + 1
+        if committed:
+            queue.assertEqual(queue.state(), ("completed", 1, None, 100, None, RESULT[0]))
+            queue.assertEqual(queue.results(), [RESULT])
+            queue.assertEqual(queue.claim("two"), [])
+        else:
+            queue.assertEqual(queue.state(), ("running", 1, "one", 51, None, None))
+            queue.assertEqual(queue.results(), [])
+            queue.stale("first", "one")
+            queue.assertEqual(queue.claim("two"), [("first", SPEC, DATASET)])
+            queue.assertEqual(queue.state(), ("running", 2, "two", 1, None, None))
+            queue.stale("first", "one")
+            queue.complete("first", "two")
+
+        queue.stale("first", "one")
+        queue.assertEqual(queue.change("state='cancelled'", "first"), 0)
+        queue.assertTrue(queue.enqueue("next"))
+        queue.assertEqual(queue.claim("next-lease"), [("next", SPEC, DATASET)])
+        queue.assertEqual(queue.change("state='cancelled'", "next"), 1)
+        # A distinct result must roll back, even though its insert did not conflict.
+        queue.stale("next", "next-lease", ("c" * 64, "e" * 64, 1))
+        queue.assertEqual(queue.state("next"), ("cancelled", 1, None, 1, None, None))
+        attempts = 1 if committed else 2
+        queue.assertEqual(queue.state(), ("completed", attempts, None, 100, None, RESULT[0]))
+        queue.assertEqual(queue.results(), [RESULT])
+        queue.assertEqual(queue.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+    finally:
+        queue.doCleanups()
+
+
+class InterruptedCommit(unittest.TestCase):
+    def check_restart(self, committed):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "queue.sqlite3"
+        ctx = multiprocessing.get_context("spawn")
+        for action, expected in ((interrupted_commit, 42 if committed else 41), (restart, 0)):
+            child = ctx.Process(target=action, args=(path, committed))
+            child.start()
+            try:
+                child.join(30)
+                self.assertEqual(child.exitcode, expected, action.__name__)
+            finally:
+                if child.is_alive():
+                    child.kill()
+                    child.join(10)
+                child.close()
+
+    def test_exit_after_both_writes_before_commit_reclaims_expired_lease(self):
+        self.check_restart(False)
+
+    def test_exit_after_commit_before_reply_does_not_repeat_work(self):
+        self.check_restart(True)
+
+
+class QueueRecovery(QueueSession):
+    def setUp(self):
+        self.connect(":memory:")
+        self.initialize()
 
     def test_exact_boundary_still_allows_renewal_and_completion(self):
         self.clock += LEASE
