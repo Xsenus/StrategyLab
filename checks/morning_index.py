@@ -47,7 +47,7 @@ class IndexCleanup(Exception):
         self.digest = digest
 
 
-def publish(args, book):
+def publish(args, book, previous):
     target = args.index
     require(target.name.endswith(".local.json") and not os.path.lexists(target), "INDEX_DESTINATION")
     raw = morning.compact(book)
@@ -61,6 +61,11 @@ def publish(args, book):
             pending.flush()
             os.fsync(pending.fileno())
         result = review(args, Path(pending.name), sha(raw))
+        if args.action == "pin":
+            require(result["schema"] == "morning-review-v2" and "replay" in result,
+                    "INDEX_REPLAY_REQUIRED")
+            compare(previous, result)
+            require(previous["observations"] == result["observations"], "INDEX_CHANGED")
         try:
             os.link(pending.name, target)
         except FileExistsError as error:
@@ -74,6 +79,28 @@ def publish(args, book):
             if linked:
                 raise IndexCleanup(result["indexSha256"]) from error
             # Keep the original write, verification or publication error.
+
+
+def add_observation(args, book, folder):
+    state = Path(os.path.abspath(args.state))
+    require(state.is_relative_to(folder) and args.state.resolve() == state, "CALENDAR_PATH")
+    key = require_id(args.observation)
+    saved = morning.artifact(args.root.resolve() / "morning-observations" / key, "observed.json", key)
+    item = dict(day=saved["day"], state=state.relative_to(folder).as_posix(),
+                stateSha256=require_id(args.state_sha256), observation=key)
+    if args.night_evidence is not None:
+        item["nightEvidence"] = require_id(args.night_evidence)
+    book["observations"].append(item)
+
+
+def pin_snapshots(book, pairs):
+    # Never infer the expected release from the very reports under review.
+    pins = {}
+    for day, version in pairs:
+        require(day not in pins, "INDEX_SNAPSHOT_DUPLICATE")
+        pins[day] = require_id(version)
+    # The calendar checks the exact set of days, then replays all of them.
+    book.update(schema="morning-calendar-v2", snapshots=pins)
 
 
 def execute(args):
@@ -93,28 +120,26 @@ def execute(args):
             # Recheck the same pin if the previous file changed after review.
             book = json.loads(verified(args.previous, args.previous_sha256), object_pairs_hook=morning.unique)
             require(book["schema"] == "morning-calendar-v1", "INDEX_VERSION")
-        state = Path(os.path.abspath(args.state))
-        require(state.is_relative_to(folder) and args.state.resolve() == state, "CALENDAR_PATH")
-        key = require_id(args.observation)
-        saved = morning.artifact(args.root.resolve() / "morning-observations" / key, "observed.json", key)
-        item = dict(day=saved["day"], state=state.relative_to(folder).as_posix(),
-                    stateSha256=require_id(args.state_sha256), observation=key)
-        if args.night_evidence is not None:
-            item["nightEvidence"] = require_id(args.night_evidence)
-        book["observations"].append(item)
-        current = publish(args, book)
+        if args.action == "pin":
+            pin_snapshots(book, args.snapshot)
+        else:
+            add_observation(args, book, folder)
+        current = publish(args, book, previous)
     kept = previous["observations"] if previous else 0
-    return dict(status="INDEX_COMPARED" if args.action == "compare" else "INDEX_CREATED",
-                scope=current["scope"], firstDay=current["firstDay"], sha256=current["indexSha256"],
-                previousSha256=previous["indexSha256"] if previous else None, retained=kept,
-                added=current["observations"] - kept, observations=current["observations"],
-                calendarStatus=current["status"], accepted=False)
+    result = dict(status="INDEX_COMPARED" if args.action == "compare" else "INDEX_CREATED",
+                  scope=current["scope"], firstDay=current["firstDay"], sha256=current["indexSha256"],
+                  previousSha256=previous["indexSha256"] if previous else None, retained=kept,
+                  added=current["observations"] - kept, observations=current["observations"],
+                  calendarStatus=current["status"], accepted=False)
+    if args.action == "pin":
+        result["replay"] = current["replay"]
+    return result
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
-    for action in ("start", "append", "compare"):
+    for action in ("start", "append", "pin", "compare"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--root", type=Path, required=True)
         cmd.add_argument("--first-day", required=True, type=date.fromisoformat)
@@ -125,6 +150,9 @@ def main(argv=None):
             cmd.add_argument("--previous-sha256", required=True)
         if action == "compare":
             cmd.add_argument("--sha256", required=True)
+        elif action == "pin":
+            cmd.add_argument("--snapshot", action="append", nargs=2, metavar=("YYYY-MM-DD", "VERSION"),
+                             default=[], help="Independent release id for each completed date (repeatable)")
         else:
             cmd.add_argument("--state", type=Path, required=True)
             cmd.add_argument("--state-sha256", required=True)
