@@ -239,6 +239,20 @@ def comparison_link():
     return "\n" + (SOURCE / "lab_rule_link.js").read_text(encoding="utf-8")
 
 
+def night_scripts(script, enabled):
+    """Keep both demo-kit-v1 templates byte-identical when no night is present."""
+    night = (SOURCE / "lab_night.js").read_text(encoding="utf-8")
+    if enabled:
+        night += "\n" + (SOURCE / "lab_night_trace.js").read_text(encoding="utf-8")
+    night = night.replace("/* NIGHT_ROW */", "\n    addNightEvidence(row, item);" if enabled else "")
+    night = night.replace("/* IDEA_TARGET */", "bindIdea(item, button);\n      " if enabled else "")
+    script = script.replace("/* NIGHT_CONTROLS */", "\n  nightControls(source);" if enabled else "")
+    script = script.replace("/* NIGHT_LINK */", "\n  offerIdea(current);" if enabled else "")
+    script = script.replace("/* NIGHT_CHECKS */", "\n  addCycleChecks(current, checks);" if enabled else "")
+    script = script.replace("/* PROTOCOL_SCOPE */", 'run.research ? validationTitle : ' if enabled else "")
+    return script, night
+
+
 def render(root, ids, demo=False, *, decision=None, output=None, morning=None, producer_commit=None):
     require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
     ids = list(ids)
@@ -285,6 +299,8 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None, p
     script, hook = source("js"), ""
     validation = [r for r in reports.values() if r["spec"]["mode"] == "validation"]
     script = script.replace("/* COMPARISON_LINK */", comparison_link() if validation else "")
+    research = morning is not None or any(r["spec"]["mode"] == "research" for r in reports.values())
+    script, night = night_scripts(script, research)
     if producer_commit is not None:
         from explain_validation import producer
         require(validation, "VIEW_VALIDATION")
@@ -298,7 +314,7 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None, p
     page = (source("html").replace("<!-- MARK -->", mark)
             .replace("/* STYLE */", source("css")).replace("/* SCRIPT */", script)
             .replace("/* COMPARISON */", (SOURCE / "lab_comparison.js").read_text(encoding="utf-8"))
-            .replace("/* NIGHT */", (SOURCE / "lab_night.js").read_text(encoding="utf-8"))
+            .replace("/* NIGHT */", night)
             .replace("SERIES_DATA", compact(data).decode().replace("<", "\\u003c")))
     body = page.encode("utf-8")
     if output is None:

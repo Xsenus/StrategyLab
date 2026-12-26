@@ -15,6 +15,7 @@ import json
 import math
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,14 @@ class LegacyReports(unittest.TestCase):
         self.assertIsNone(note["paidCalls"])
         self.assertEqual(missed["series"], [])
         self.assertIsNone(missed["decision"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for the offline morning fixture")
+    def test_morning_numbers_link_to_exact_idea_and_job_summary(self):
+        pages = []
+        for day, ids in (("2026-12-22", []), ("2026-12-23", []), ("2026-12-23", [self.key])):
+            pins = (day, self.state, sha(self.state.read_bytes()))
+            pages.append(render(self.root, ids, morning=pins)["html"])
+        subprocess.run(["node", str(HERE / "lab_night_trace.cjs"), *pages], check=True, timeout=15)
 
     def test_missed_test_night_can_only_compare_bound_legacy_reports(self):
         data, note = self.export("2026-12-23", self.key)
