@@ -8,6 +8,7 @@ import sys
 import compare_methods as methods
 from contracts import unique_object
 from dataset import _marked, require_id, verified
+from idea_evidence import release_demo
 from research import calibration_ideas, candidate_pool
 from search import compact
 from vision import DataError, SYMBOLS
@@ -31,23 +32,9 @@ def pinned_manifest(root, version, *, validation=False, code="METHODS_SOURCE"):
         manifest = json.loads(raw, object_pairs_hook=unique_object)
     except ValueError as error:
         raise DataError(code) from error
-    require(isinstance(manifest, dict) and isinstance(manifest.get("series"), dict)
-            and set(manifest["series"]) == set(SYMBOLS), code)
-    demo = manifest.get("demo", False)
-    usage = manifest.get("usage")
-    require(type(demo) is bool and (usage is None or isinstance(usage, str)), code)
-    label = (usage or "").strip().upper()
-    if (label.startswith("DEMO") or "(DEMO)" in label
-            or manifest.get("available_utc") == "Artificial daily candles for offline exercises only"):
-        require(demo, code)
+    demo = release_demo(manifest, code)
     for folder in ((root, root.parent) if validation else (root,)):
         require(not _marked(folder) or demo, code)
-    for item in manifest["series"].values():
-        require(isinstance(item, dict) and item.get("demo", demo) is demo, code)
-        pages = item.get("pages", [])
-        require(isinstance(pages, list) and all(
-            isinstance(page, dict) and page.get("demo", False) is demo for page in pages
-        ), code)
     return manifest
 
 

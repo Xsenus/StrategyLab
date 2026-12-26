@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bundle_files import Members, regular  # noqa: E402
 from dataset import ROOT, require_id, verified  # noqa: E402
-from idea_evidence import check_passport, recorded_catalog, semantic_rule  # noqa: E402
+from idea_evidence import check_passport, check_report_scope, recorded_catalog, semantic_rule  # noqa: E402
 from indicators import COMBOS, FAMILIES  # noqa: E402
 from morning import night_id  # noqa: E402
 from research import BUDGET, NIGHT, TEST, candidate  # noqa: E402
@@ -337,9 +337,8 @@ def unique_fields(pairs):
 def check_dataset(root, version, validation, locate):
     if locate:
         with at() as member:
-            check_copy(root, version, validation, member)
-    else:
-        check_copy(root, version, validation, {})
+            return check_copy(root, version, validation, member)
+    return check_copy(root, version, validation, {})
 
 
 def verified_snapshot(root, data, *, locate=False):
@@ -351,7 +350,7 @@ def verified_snapshot(root, data, *, locate=False):
             and type(archive["schema"]) is int and archive["schema"] == 1
             and isinstance(archive["jobs"], list) and isinstance(archive["results"], list)
             and archive["jobs"] and archive["results"], "REGISTRY_SCHEMA")
-    seen, versions, days = set(), set(), {}
+    seen, versions, days = set(), {}, {}
     results, links = {}, {}
     for number, result in enumerate(archive["results"], 1):
         with at(result=number):
@@ -386,8 +385,7 @@ def verified_snapshot(root, data, *, locate=False):
             version = require_id(job["dataset"])
             validation = spec["mode"] == "validation"
             if (version, validation) not in versions:
-                check_dataset(root, version, validation, locate)
-                versions.add((version, validation))
+                versions[version, validation] = check_dataset(root, version, validation, locate)
             key = job["fingerprint"]
             if job["state"] == "completed":
                 require(job["attempts"] > 0 and job["progress"] == 100 and key in results,
@@ -421,6 +419,8 @@ def verified_snapshot(root, data, *, locate=False):
             summary = verified_summary(root, result)
             with at(file=f"search/{result['digest']}/summary.json"):
                 require(link == (summary["dataset"], summary["spec"]), "REGISTRY_LINK")
+                demo = versions[link[0], link[1]["mode"] == "validation"]
+                check_report_scope(summary, demo, "REGISTRY_SCOPE")
                 if summary["spec"]["mode"] == "research":
                     declared = set(summary["research"]["previous"])
                     if declared != previous.keys():
