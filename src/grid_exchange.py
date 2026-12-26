@@ -8,8 +8,9 @@ import sys
 import numpy as np
 
 from dataset import require_id
-from search import calculation_key, classify, compact, folds, grid, protocol, report_header
-from search_checkpoint import BLOCK, Checkpoints
+from indicators import strategy
+from search import calculation_key, classify, compact, decisions, folds, grid, maxima, protocol, replay, report_header
+from search_checkpoint import BLOCK, Checkpoints, verify_account
 from search_storage import publish_report
 from vision import DAY, DataError, SCORE, STOP, VALIDATION_END, sha
 
@@ -53,6 +54,8 @@ class Sender(Checkpoints):
         self.saved = {int(i): record for i, record in saved.items()}
 
     def load(self):
+        for index, record in self.saved.items():
+            self.check_record(index, record)
         return self.saved
 
     def store(self, start, raw):
@@ -99,7 +102,8 @@ def check_detail(detail, begin, days):
 class Receiver:
     """Only accept the next block, progress or report from this exact request."""
 
-    def __init__(self, root, spec, version, progress):
+    def __init__(self, root, spec, version, progress, *, series):
+        self.series = series
         self.spec = spec
         self.version = require_id(version)
         self.progress = progress
@@ -108,7 +112,8 @@ class Receiver:
         self.choices = grid(spec)
         self.begin, self.end = interval(spec)
         self.cache = Checkpoints(root / "search", calculation_key(spec, version),
-                                 self.choices, (self.end - self.begin).days)
+                                 self.choices, (self.end - self.begin).days, record_error="AUDIT_GRID_REPLY")
+        self.benchmarks = {}
         self.records = self.cache.load()
         for index, record in self.records.items():
             self.check_record(index, record)
@@ -150,23 +155,42 @@ class Receiver:
 
     def check_record(self, index, record):
         row, text, delta = record
-        symbol, family, period, core = self.choices[index]
-        key = f"{symbol[:3]}-{family}-{period}"
+        symbol = self.choices[index][0]
         detail = json.loads(text)
-        require(compact(detail) == text.encode() and detail["id"] == key)
-        require(row["id"] == key and row["core"] is core and row["symbol"] == symbol
-                and row["family"] == family and row["period"] == period
-                and row["hash"] == sha(text.encode()) and row["status"] == "EXPLORE"
-                and row["reasons"] == [] and "p" not in row)
         check_detail(detail, self.begin, self.cache.days)
-        require(numbers(row.get("spark"), 45) and numbers(row.get("windows"), len(folds()) if self.validation else 0))
-        require(numbers(delta, self.cache.days))
-        require(row["edge"] == float(np.mean(delta) * 10000))
+        verify_account(row, detail, self.begin, self.cache.days, bars=self.series[symbol],
+                       delta=delta, windows=folds() if self.validation else (), code="AUDIT_GRID_REPLY")
+        self.check_scenarios(index, row, detail)
+
+    def check_scenarios(self, index, row, detail):
+        # Use the pinned calendar and the requested rule, never the worker's
+        # operation dates or rounded chart. A delayed signal can even change
+        # which orders are blocked on non-tradable days.
+        symbol, family, period, _ = self.choices[index]
+        bars = self.series[symbol]
+        closes = [bar["close"] for bar in bars]
+        prices = list(map(float, closes))
+        tradable = [bar["tradable"] == "true" for bar in bars]
+        first = len(bars) - self.cache.days
+        weights = decisions(closes, family, period, True) if self.validation else strategy(bars, family, period)
+        if symbol not in self.benchmarks:
+            self.benchmarks[symbol] = {
+                fee: replay(prices, [1] * len(bars), tradable, first, fee)[3] for fee in (10, 20)
+            }
+
+        metrics, ledger, _, _ = replay(prices, weights, tradable, first, 10)
+        require(compact(metrics) == compact(detail["metrics"]))
+        expected = [(bars[i]["day_utc"], event["action"]) for i, event in enumerate(ledger, first)
+                    if event["action"] in ("BUY", "SELL", "BLOCKED")]
+        require(expected == [(trade["day"], trade["action"]) for trade in detail["trades"]])
+
+        for key, targets, fee in (("stress", weights, 20), ("late", [0] + weights[:-1], 10)):
+            metrics, _, _, returns = replay(prices, targets, tradable, first, fee)
+            require(compact(metrics) == compact(detail[key]))
+            excess = returns - self.benchmarks[symbol][fee]
+            require(row[key] == float(excess.mean() * 10_000))
 
     def block(self, start, data):
-        require(sha(data[65:]).encode("ascii") + b"\n" == data[:65])
-        fields = json.loads(data[65:])
-        require(compact(fields) == data[65:] and type(fields[1]) is int)
         records = self.cache.decode(data, start)
         for i, record in enumerate(records, start):
             require(i not in self.records)
@@ -184,15 +208,17 @@ class Receiver:
             header["bootstrap"] = sha(self.bootstrap)
         rows = [dict(self.records[i][0]) for i in range(len(self.choices))]
         if self.validation:
-            tests = json.loads(self.bootstrap)
+            # Rebuild the joint null distribution from the checked, full-precision
+            # daily returns, in protocol order (also on a checkpoint-only retry).
+            # A matching hash and p-values from the same worker are insufficient.
             config = self.plan["bootstrap"]
-            require(compact(tests) == self.bootstrap and set(tests) == {str(k) for k in config["block_days"]})
-            for values in tests.values():
-                require(isinstance(values, list) and len(values) == config["resamples"]
-                        and all(type(x) in (float, int) for x in values))
+            matrix = np.column_stack([self.records[i][2] for i in range(len(rows))])
+            tests = {str(k): maxima(matrix, k, config["resamples"], config["seed"])
+                     for k in config["block_days"]}
+            require(compact({k: v.tolist() for k, v in tests.items()}) == self.bootstrap)
             for i, row in enumerate(rows):
                 mean = np.mean(self.records[i][2])
-                row["p"] = {k: float((1 + np.count_nonzero(np.asarray(v) >= mean)) / (len(v) + 1))
+                row["p"] = {k: float((1 + np.count_nonzero(v >= mean)) / (len(v) + 1))
                             for k, v in tests.items()}
                 row["status"], row["reasons"] = classify(row)
                 require(row["status"] != "INVALID")

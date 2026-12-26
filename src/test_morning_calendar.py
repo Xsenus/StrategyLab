@@ -36,16 +36,19 @@ class CalendarTests(unittest.TestCase):
             for _ in range(count):
                 rule = m.candidate("BTC/USDT", m.COMBOS[0], 5 + len(rows))
                 key = rule["id"]
-                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0)
-                data = m.compact(dict(id=key, metrics=metrics, trades=[]))
+                days = (m.STOP - m.TEST).days
+                metrics = dict(net_pct=0, max_dd_pct=0, cycles=0, fills=0, turnover=0, invested_pct=0)
+                data = m.compact(dict(id=key, metrics=metrics, trades=[],
+                                      prices=[100] * days, curve=[m.INITIAL] * days, hold=[m.INITIAL] * days))
                 files[key + ".json"] = data
                 rows.append(dict(**rule, core=True, hash=sha(data), net=0, dd=0, edge=0, cycles=0,
+                                 turnover=0, spark=[m.INITIAL] * 45, hold=0, holdDD=0,
                                  fills=0, status="REJECT", reasons=[], critic=dict(verdict="REJECT", reasons=[]),
                                  proposal=dict(id=key, day=job["spec"]["day"], arm=arm)))
         study = dict(model=model, paidCalls=0, budget=3, arms=arms)
         files["summary.json"] = m.compact(dict(
             spec=job["spec"], dataset=job["dataset"], rows=rows, protocol=m.PLAN_SHA, research=study,
-            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days,
+            first=str(m.TEST), last=str(m.STOP - DAY), days=(m.STOP - m.TEST).days, capital=m.INITIAL,
         ))
         job.update(digest=sha(files["summary.json"]), variants=len(rows), progress=100)
         m.publish(self.root / "search" / job["digest"], files)
@@ -221,6 +224,86 @@ class CalendarTests(unittest.TestCase):
                        dict(stateSha256="a" * 64), dict(unknown=1)):
             with self.subTest(change=change), patch.dict(self.entries[0], change), self.assertRaises(DataError):
                 self.review()
+
+    def test_replay_groups_versions_and_verifies_each_finished_job_once(self):
+        first, second = "a" * 64, "b" * 64
+        self.add(0, status="running")
+        self.add(0)
+        self.add(0, TICK)
+        self.add(1, dataset=second, model=False)
+        self.add(2, TICK)
+        self.add(3, status="failed")
+        self.add(4, status="absent")
+        self.entries.reverse()
+        plain = self.review()
+        self.assertNotIn("replay", plain)
+        pins = {str(FIRST): first, str(FIRST + DAY): second, str(FIRST + 2 * DAY): first}
+        self.book.update(schema="morning-calendar-v2", snapshots=pins)
+        verified = []
+        with (patch("morning.read_dataset", side_effect=lambda root, pin: {"BTC/USDT": pin}) as read,
+              patch("morning.check_execution", side_effect=lambda row, detail, bars: verified.append(bars))):
+            result = self.review()
+        self.assertEqual(read.call_count, 2)
+        self.assertCountEqual(verified, [first] * 12 + [second] * 3)
+        self.assertEqual(result["schema"], "morning-review-v2")
+        self.assertEqual(result["replay"], dict(days=3, variants=15, versions=2))
+        self.assertEqual(result["timelyCompleteDays"], 1)
+        self.assertEqual(result["observations"], 7)
+        self.assertFalse(result["accepted"])
+        for row, original in zip(result["calendar"], plain["calendar"], strict=True):
+            if row["day"] in pins:
+                self.assertEqual(row.pop("verifiedSnapshot"), pins[row["day"]])
+            self.assertEqual(row, original)
+
+    def test_replay_validates_all_day_pins_before_accessing_data(self):
+        self.add(0)
+        self.add(1, model=False)
+        self.add(2, status="running")
+        self.add(3, TICK)
+        pins = {str(FIRST + i * DAY): "a" * 64 for i in (0, 1, 3)}
+        with patch("morning.read_dataset", side_effect=AssertionError):
+            for key in pins:
+                partial = pins.copy()
+                del partial[key]
+                self.book.update(schema="morning-calendar-v2", snapshots=partial)
+                with self.assertRaisesRegex(DataError, "CALENDAR_SNAPSHOTS"):
+                    self.review()
+                self.book["snapshots"] = {**pins, key: "b" * 64}
+                with self.assertRaisesRegex(DataError, f"MORNING_SNAPSHOT_ID@{key}"):
+                    self.review()
+            for value in (None, [], {**pins, str(FIRST + 2 * DAY): "a" * 64}):
+                self.book["snapshots"] = value
+                with self.assertRaisesRegex(DataError, "CALENDAR_SNAPSHOTS"):
+                    self.review()
+            self.book["schema"] = "morning-calendar-v1"
+            with self.assertRaisesRegex(DataError, "CALENDAR_INDEX"):
+                self.review()
+            self.book["schema"] = "morning-calendar-v2"
+            del self.book["snapshots"]
+            with self.assertRaisesRegex(DataError, "CALENDAR_INDEX"):
+                self.review()
+
+    def test_replay_never_promotes_a_gap_or_reads_an_unneeded_snapshot(self):
+        self.add(0, status="cancelled")
+        self.add(1, status="running")
+        self.book.update(schema="morning-calendar-v2", snapshots={})
+        with patch("morning.read_dataset", side_effect=AssertionError):
+            result = self.review()
+        self.assertEqual(result["replay"], dict(days=0, variants=0, versions=0))
+        self.assertEqual(result["status"], "TIMING_FAILED")
+        self.assertFalse(any("verifiedSnapshot" in row for row in result["calendar"]))
+
+    def test_replay_cannot_fall_back_to_portable_when_files_are_missing(self):
+        self.add(0)
+        self.book.update(schema="morning-calendar-v2", snapshots={str(FIRST): "a" * 64})
+        raw = m.compact(self.book)
+        self.path.write_bytes(raw)
+        with (redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err,
+              patch("morning.utc_clock", return_value=DUE), patch("morning.publish", side_effect=AssertionError)):
+            code = mc.main(["--root", str(self.root), "--index", str(self.path),
+                            "--first-day", str(FIRST), "--sha256", sha(raw)])
+        self.assertEqual((code, out.getvalue(), err.getvalue().strip()),
+                         (2, "", f"MORNING_SNAPSHOT_INPUT@{FIRST}"))
 
     def test_command_pins_index_and_never_repairs_missing_receipts(self):
         self.add(0)

@@ -47,6 +47,34 @@ def read_entry(root, folder, item, day, demo, now):
     return stamp, data, note["job"]
 
 
+def replay_days(root, calendar, pins):
+    # daily() already checked every observation and established one terminal
+    # job per date. Re-read its pinned artifact once, including late reports
+    # and completed control-only runs, regardless of the timing verdict.
+    jobs = {str(day): job for day, entries in calendar.items() for _, _, job in entries
+            if job is not None and job["state"] == "completed"}
+    require(isinstance(pins, dict) and pins.keys() == jobs.keys(), "CALENDAR_SNAPSHOTS")
+    releases = {}
+    for day, job in jobs.items():
+        require(pins[day] == job["dataset"], f"MORNING_SNAPSHOT_ID@{day}")
+        releases.setdefault(job["dataset"], []).append(day)
+    # Check all pins before reading any prices. Keep only one development
+    # release in memory and never follow the latest pointer.
+    variants = 0
+    for version, dates in releases.items():
+        day = dates[0]
+        try:
+            series = morning.load_snapshot(root, version)
+            for day in dates:
+                # Receipts omit the fixed spec checked by morning.select.
+                job = dict(jobs[day], spec=dict(morning.NIGHT, day=day))
+                _, ideas = morning.read_results(root, job, series)
+                variants += len(ideas)
+        except DataError as error:
+            raise DataError(f"{str(error).split()[0]}@{day}") from error
+    return dict(days=len(jobs), versions=len(releases), variants=variants)
+
+
 def daily(day, entries, now):
     deadline = datetime.combine(day, time(3), UTC)
     # A new observation of identical work is not a new successful day.
@@ -90,9 +118,12 @@ def review(root, index, digest, first):
     root = root.resolve()
     folder = index.resolve().parent
     book = json.loads(verified(index, digest), object_pairs_hook=morning.unique)
-    require(isinstance(book, dict) and set(book) == {"schema", "firstDay", "scope", "observations"}
-            and book["schema"] == "morning-calendar-v1" and book["scope"] in ("demo", "observation")
-            and isinstance(book["observations"], list), "CALENDAR_INDEX")
+    fields = {"schema", "firstDay", "scope", "observations"}
+    require(isinstance(book, dict) and book.get("scope") in ("demo", "observation")
+            and isinstance(book.get("observations"), list), "CALENDAR_INDEX")
+    replay = book.get("schema") == "morning-calendar-v2"
+    require((replay and set(book) == fields | {"snapshots"})
+            or (book.get("schema") == "morning-calendar-v1" and set(book) == fields), "CALENDAR_INDEX")
     require(book["firstDay"] == str(first), "CALENDAR_START")
     demo = book["scope"] == "demo"
     require(demo or not (root / "SYNTHETIC-DEMO.txt").exists(), "CALENDAR_SCOPE")
@@ -116,10 +147,17 @@ def review(root, index, digest, first):
         status = "TIMING_FAILED"
     else:
         status = "DEMO_ONLY" if demo else "REVIEW_REQUIRED"
-    return dict(schema="morning-review-v1", indexSha256=digest, scope=book["scope"],
-                checkedUtc=now.isoformat(), firstDay=str(first), lastDay=days[-1]["day"],
-                required=MINIMUM, daysWithTimelyReport=any_timely, timelyCompleteDays=timely,
-                observations=len(seen), status=status, accepted=False, calendar=days)
+    result = dict(schema="morning-review-v2" if replay else "morning-review-v1",
+                  indexSha256=digest, scope=book["scope"], checkedUtc=now.isoformat(),
+                  firstDay=str(first), lastDay=days[-1]["day"], required=MINIMUM,
+                  daysWithTimelyReport=any_timely, timelyCompleteDays=timely,
+                  observations=len(seen), status=status, accepted=False, calendar=days)
+    if replay:
+        result["replay"] = replay_days(root, calendar, book["snapshots"])
+        for row in days:
+            if row["day"] in book["snapshots"]:
+                row["verifiedSnapshot"] = book["snapshots"][row["day"]]
+    return result
 
 
 def main(argv=None):
