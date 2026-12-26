@@ -101,6 +101,31 @@ def account(previous, bar, target, next_target, *, mark=False):
                     equity=str(equity), peak=str(peak), drawdown_pct=str(100 * (1 - equity / peak)))
 
 
+def read_record(raw, code):
+    """Preserve the types used by the writer before verifying a stored record."""
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise DataError(code)
+        return fields
+
+    def number(token):
+        # A changed initial balance must not round back to the original float.
+        exact = Decimal(token)
+        value = float(token)
+        if not exact.is_finite() or Decimal(str(value)) != exact:
+            raise DataError(code)
+        return value
+
+    try:
+        record = json.loads(raw, object_pairs_hook=unique, parse_float=number, parse_constant=number)
+    except (ValueError, ArithmeticError, RecursionError) as exc:
+        raise DataError(code) from exc
+    if not isinstance(record, dict) or any(isinstance(v, (list, dict)) for v in record.values()):
+        raise DataError(code)
+    return record
+
+
 class Journal:
     """One append-only stream per immutable experiment, plus explicit pause events."""
 
@@ -131,16 +156,18 @@ class Journal:
             WHERE s.stream=? ORDER BY e.seq""", (self.stream,))
         expected = None
         for expected, params, seq, payload, digest in records:
-            if not self.seq and json.loads(params) != self.spec:
+            if not self.seq and encode(read_record(params, "PAPER_SPEC")) != encode(self.spec):
                 raise DataError("PAPER_SPEC")
             if seq is None:
                 break
-            event = json.loads(payload)
-            if seq != self.seq + 1 or sha(self.head.encode() + encode(event)) != digest:
+            event = read_record(payload, "PAPER_REPLAY")
+            # Python equality treats True, 1 and 1.0 as interchangeable.
+            body = encode(event)
+            if seq != self.seq + 1 or sha(self.head.encode() + body) != digest:
                 raise DataError("PAPER_CHAIN")
-            if event == {"pause": not self.paused}:
+            if "pause" in event and body == encode({"pause": not self.paused}):
                 self.paused = not self.paused
-            elif not self.paused and self.cursor < len(self.bars) and event == self.next_row():
+            elif not self.paused and self.cursor < len(self.bars) and body == encode(self.next_row()):
                 self.rows.append(event)
             else:
                 raise DataError("PAPER_REPLAY")
