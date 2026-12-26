@@ -1,0 +1,124 @@
+:root {
+  font: 14px/1.5 "Segoe UI", Arial, sans-serif;
+  color: #17233d;
+  background: #f4f6fb;
+  --blue: #2a50ce;
+  --muted: #52637e;
+  --line: #dce3ed;
+  --tint: #edf2ff;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, dd { margin: 0 }
+.shell { width: min(1100px, 93%); margin: auto }
+header { background: white; border-bottom: 1px solid var(--line) }
+.bar, .brand, #download { display: flex; align-items: center; gap: 10px }
+.bar { justify-content: space-between; flex-wrap: wrap }
+header .bar { padding: 14px 0 }
+.brand { font-size: 19px; letter-spacing: -.6px; font-weight: 720 }
+.brand svg { width: 32px; display: block }
+#origin { color: #82440d; background: #fff2d9; padding: 5px 11px; border-radius: 8px; font-size: 13px }
+.title { margin: 28px 0 20px }
+.eyebrow { color: var(--blue); text-transform: uppercase; font-size: 12px; font-weight: 700; letter-spacing: 1.3px }
+h1 { font-size: clamp(26px,4vw,34px); letter-spacing: -.9px; line-height: 1.3 }
+h2 { font-size: 19px; letter-spacing: -.35px }
+h3 { font-size: 15px }
+p, dt, .trio, thead, footer { color: var(--muted); font-size: 13px }
+p + p, h2 + p, h1 + p { margin-top: 6px }
+#period span { display: inline-block; margin-left: 6px; font-family: Consolas, monospace }
+.actions { text-align: center }
+a, summary { color: var(--blue); font-weight: 600; cursor: pointer }
+a { display: inline-block; font-size: 13px; text-underline-offset: 3px; margin-top: 8px }
+button { background: white; border: 1px solid #c7d1e0; padding: 7px 12px; min-height: 38px; font: inherit; color: inherit; cursor: pointer; border-radius: 8px }
+button:hover, button[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); background: var(--tint) }
+#download { background: var(--blue); color: white; border: 0; gap: 8px; min-height: 44px; font-weight: 600; justify-content: center }
+#download:hover { background: #1e42b5 }
+#download:disabled { background: var(--muted); cursor: default }
+:focus-visible { outline: 3px solid #5074ee; outline-offset: 2px }
+.panel { background: white; border: 1px solid var(--line); margin-top: 18px; padding: 22px 24px; border-radius: 16px; box-shadow: 0 3px 8px #20375a05; min-width: 0 }
+.grid, .trio { display: grid; gap: 18px }
+.grid { grid-template-columns: 1.18fr 1fr }
+.trio { grid-template-columns: repeat(3,minmax(0,1fr)) }
+.trio > div + div { border-left: 1px solid var(--line); padding-left: 18px }
+.trio strong, .trio small { display: block; font-size: inherit }
+.trio strong { font-size: 18px; letter-spacing: -.5px }
+#metrics { margin: 18px 0 }
+#metrics span { font-weight: 600; color: #344868 }
+#metrics strong { font-size: clamp(22px,3vw,30px); letter-spacing: -.75px; line-height: 1.3 }
+.positive { color: #05715d }
+.negative { color: #b43237 }
+table { width: 100%; margin: 16px 0; border-collapse: collapse; table-layout: fixed; text-align: right }
+th, td { padding: 8px; border-bottom: 1px solid var(--line) }
+th { font-weight: 600 }
+tbody th { font-weight: 500 }
+th:first-child { text-align: left; padding-left: 0 }
+td:last-child, th:last-child { padding-right: 0 }
+#comparison th:first-child { width: 34% }
+#limits th:first-child { width: 44% }
+#comparison tr > :nth-child(3), #windows tr > :nth-child(3) { background: #f0f5ff; font-weight: 650 }
+#comparison thead :nth-child(3), #windows thead :nth-child(3) { color: var(--blue) }
+#comparison tbody tr:hover { background: #f8faff }
+#windows th:first-child { width: 23% }
+#windows tbody th, #windows td { padding-top: 4px; padding-bottom: 4px }
+#windows button { padding: 4px; width: 100%; font-weight: 600; font-size: 13px }
+.track { position: relative; display: block; height: 6px; margin-top: 3px; background: #e8edf6; border-radius: 2px }
+.track::before { position: absolute; content: ""; width: 1px; height: 10px; left: 50%; top: -2px; background: #7a8da7 }
+.track span { position: absolute; height: 100%; background: #788dad; border-radius: 2px }
+td:nth-child(3) .track span { background: var(--blue) }
+#detail { background: #f7f9fe; border-radius: 12px; padding: 14px; margin: 0 0 10px }
+#detail h3:first-child { color: var(--blue) }
+#detail p { margin-top: 3px }
+#detail p + h3 { margin: 12px 0 6px }
+#precision { font-size: 13px }
+details { border-top: 1px solid var(--line); margin-top: 14px }
+summary { padding-top: 14px }
+dl { display: grid; grid-template-columns: 190px minmax(0,1fr); gap: 10px 16px; margin: 16px 0 0 }
+.checks { grid-template-columns: 135px minmax(0,1fr); margin: 16px 0 }
+#sources dd, code, .checks dt { font: 13px/1.55 Consolas, monospace }
+.checks dt { color: var(--blue); font-weight: 600 }
+footer { margin: 20px 0 36px }
+@media(max-width: 900px) {
+  .grid { grid-template-columns: 1fr; gap: 0 }
+  .panel { padding: 18px }
+  /* Keep full decimal strings together when the table grows taller. */
+  #comparison.exact thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  #comparison.exact tbody, #comparison.exact tr { display: block }
+  #comparison.exact th:first-child { display: block; width: 100%; font-weight: 700; padding-top: 14px }
+  #comparison.exact td { display: flex; justify-content: space-between; gap: 8px; padding: 5px }
+  #comparison.exact td::before { content: attr(data-period); color: var(--muted) }
+}
+@media(max-width: 700px) {
+  .title { margin: 18px 0 12px }
+  .panel { margin-top: 12px; padding: 14px }
+  .trio { gap: 8px }
+  .trio > div + div { padding-left: 8px }
+  dl, .checks { grid-template-columns: 1fr; gap: 0 }
+  dd + dt { margin-top: 10px }
+  th, td { padding: 7px 4px }
+}
+@media(max-width: 540px) {
+  .actions, #download { width: 100% }
+  #period span { display: block; margin-left: 0 }
+  .actions { margin-top: 4px }
+  .bar { gap: 6px }
+  .panel { padding: 12px }
+  #metrics { grid-template-columns: 1fr; gap: 6px; margin: 12px 0 }
+  #metrics > div { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 6px 0 0; border-left: 0; border-top: 1px solid var(--line) }
+  #metrics strong { grid-column: 2; grid-row: 1/3 }
+  #metrics small { font-size: 12px }
+  #detail { padding: 10px }
+  #detail .trio { text-align: center }
+  #detail .trio strong { font-size: 16px }
+  #windows th:first-child { width: 26% }
+  #windows button { font-size: 12px; padding: 3px 0 }
+  table, thead { font-size: 12px }
+  th, td { padding: 8px 3px }
+  #comparison th:first-child { width: 31% }
+  #comparison:not(.exact) tr > :nth-child(3) { width: 26% }
+}
+@media print {
+  :root { background: white }
+  .actions, #precision, #questions a { display: none }
+  .panel { box-shadow: none; break-inside: avoid }
+}

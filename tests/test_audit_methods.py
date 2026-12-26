@@ -122,9 +122,66 @@ class IndependentEngineTests(unittest.TestCase):
             compare(runs)
 
 
+class DerivedEvidenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bars = series()
+        cls.symbol = SYMBOLS[0]
+        cls.hold = [methods.run_case(cls.bars, [1] * len(cls.bars), fee) for fee in (10, 20)]
+        cls.proposal = dict(**methods.candidate(cls.symbol, "sma-and-momentum", 12), seed=32101)
+        cls.idea = methods.evaluate(cls.proposal, cls.bars, cls.hold)
+        cls.observed = audit.invoke(cls.symbol, cls.bars, [
+            dict(family="hold", period=0), dict(family=cls.idea["family"], period=cls.idea["period"]),
+        ])
+
+    def reconcile(self, idea):
+        evidence = dict(benchmarks={self.symbol: [sha(methods.compact(run[1])) for run in self.hold]},
+                        planned=[idea], researcher=[])
+        with patch.object(audit, "invoke", return_value=self.observed):
+            return list(audit.reconcile(self.symbol, self.bars, evidence))
+
+    def test_corrupted_return_vector_does_not_pass_with_matching_ledgers(self):
+        replay = methods.replay
+
+        def biased(*args):
+            metrics, ledger, equity, daily = replay(*args)
+            return metrics, ledger, equity, daily + 0.001
+
+        with patch.object(methods, "replay", new=biased):
+            biased_idea = methods.evaluate(self.proposal, self.bars, self.hold)
+            self.assertEqual(biased_idea["ledgers"], self.idea["ledgers"])
+            self.assertAlmostEqual(biased_idea["edge"] - self.idea["edge"], 10)
+            with self.assertRaisesRegex(DataError, "METHODS_AUDIT_METRICS"):
+                self.reconcile(biased_idea)
+
+    def test_metrics_execution_and_critic_must_derive_from_the_ledgers(self):
+        self.assertTrue(all(not run["differences"] for run in self.reconcile(self.idea)))
+        for field in ("edge", "stress", "late", "dd", "holdDD", "net", "cycles"):
+            with self.subTest(field=field), self.assertRaisesRegex(DataError, "METHODS_AUDIT_METRICS"):
+                self.reconcile(dict(self.idea, **{field: self.idea[field] + 1}))
+        for field, wrong in (("buys", self.idea["buys"] + 1), ("blocked", self.idea["blocked"] + 1),
+                             ("executable", int(self.idea["executable"])), ("targets", sha(b"wrong"))):
+            with self.subTest(field=field), self.assertRaisesRegex(DataError, "METHODS_AUDIT_EXECUTION"):
+                self.reconcile(dict(self.idea, **{field: wrong}))
+        critic = self.idea["critic"]
+        for change in (dict(reasons=["Other"]), dict(lowerBps=critic["lowerBps"] + 1)):
+            with self.subTest(change=change), self.assertRaisesRegex(DataError, "METHODS_AUDIT_CRITIC"):
+                self.reconcile(dict(self.idea, critic=dict(critic, **change)))
+
+
 class AuditCommandTests(unittest.TestCase):
+    def test_changed_local_replay_module_prevents_a_receipt(self):
+        with patch.object(audit, "LOCAL_REPLAY") as replay, \
+                patch.object(audit, "verify", return_value=dict(evidenceSha256="a" * 64)), \
+                patch.object(audit, "artifact", return_value=b"{}"), \
+                patch.object(audit, "read_dataset", return_value=dict.fromkeys(SYMBOLS)), \
+                patch.object(audit, "reconcile", return_value=[{}] * 38):
+            replay.read_bytes.side_effect = [b"before", b"after"]
+            with self.assertRaisesRegex(DataError, "METHODS_AUDIT_BUILD_CHANGED"):
+                audit.audit(Path("."), "b" * 64, Path("."), "c" * 64)
+
     def test_difference_in_the_final_run_blocks_the_whole_comparison(self):
-        proof = dict(evidenceSha256="a" * 64)
+        proof = dict(evidenceSha256="a" * 64, demo=True)
         runs = [dict(days=366, differences=[]) for _ in range(76)]
         runs[-1]["differences"].append(dict(day="2020-12-31", fields=["equity"]))
         args = ["--root", ".", "--dataset", "b" * 64, "--reports", ".", "--sha256", "c" * 64]
@@ -136,6 +193,7 @@ class AuditCommandTests(unittest.TestCase):
             self.assertEqual(audit.main(args), 1)
         result = json.loads(out.getvalue())
         self.assertEqual((result["status"], result["differingDays"]), ("BLOCKED", 1))
+        self.assertIs(result["demo"], True)
 
     def test_pinned_cli_and_corrupt_repeat(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,6 +217,9 @@ class AuditCommandTests(unittest.TestCase):
             self.assertEqual((report["status"], report["scenarios"], report["days"],
                               report["differingDays"]), ("MATCH", 76, 27816, 0))
             self.assertEqual(report["summarySha256"], digest)
+            self.assertNotIn("demo", report)
+            self.assertEqual(report["localReplaySha256"],
+                             sha((dataset.ROOT / "src/search_checkpoint.py").read_bytes()))
             self.assertEqual(inventory, {p.name: p.stat().st_mtime_ns for p in folder.iterdir()})
             (folder / "repeat.json").write_bytes(b"{}")
             run = subprocess.run(cmd, capture_output=True, timeout=120)

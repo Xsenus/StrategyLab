@@ -63,6 +63,22 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "DATE_LEAK"):
             audit.freeze(series, SPEC, [], VERSION)
 
+    def test_first_delayed_signal_cannot_see_its_execution_close(self):
+        bars = candles()[SYMBOLS[0]]
+        decision = TRAIN_END - 2
+
+        def invalid(rows, family, period):
+            targets = [0] * len(rows)
+            if len(rows) > TRAIN_END:
+                targets[decision] = int(float(rows[TRAIN_END]["close"]) > float(rows[decision]["close"]))
+            return targets
+
+        # Only the delayed scenario uses 30 December for the 1 January fill.
+        self.assertEqual(invalid(bars, "sma-and-rsi", 12)[decision], 1)
+        with patch.object(audit, "strategy", side_effect=invalid):
+            with self.assertRaisesRegex(DataError, "AUDIT_SIGNAL_LEAK"):
+                audit.causal_targets(bars, "sma-and-rsi", 12)
+
     def test_future_bar_in_one_interior_signal(self):
         def invalid(bars, family, period):
             targets = [0] * len(bars)

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Независимая рецензия · StrategyLab</title>
+  <style>/* STYLE */</style>
+</head>
+<body>
+<header><div class="shell bar">
+  <div class="brand"><span aria-hidden="true"><!-- MARK --></span>StrategyLab</div>
+  <strong id="origin">Локальная копия</strong>
+</div></header>
+<main class="shell">
+  <noscript>Для просмотра расчётов и загрузки пустой формы включите JavaScript в браузере.</noscript>
+  <div class="bar title">
+    <div>
+      <p class="eyebrow">Независимая рецензия</p>
+      <h1 id="candidate">Кандидат из паспорта</h1>
+      <p id="period"></p>
+    </div>
+    <div class="actions">
+      <button id="download" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 3v12m-6-6 6 6 6-6M4 16v5h16v-5"/>
+        </svg>
+        Скачать пустую форму · JSON
+      </button>
+      <a href="#questions">Как заполнить форму</a>
+    </div>
+  </div>
+  <section class="panel" aria-labelledby="metric">
+    <div class="bar">
+      <h2 id="metric">Преимущество над удержанием</h2>
+      <p>В базисных пунктах за день</p>
+    </div>
+    <div id="metrics" class="trio"></div>
+    <p>Из дневной доходности правила после расходов вычитается доходность удержания той же пары. Показано среднее по всем дням. Один базисный пункт равен 0,01 %.</p>
+  </section>
+  <div class="grid">
+    <section class="panel" aria-labelledby="windowTitle">
+      <h2 id="windowTitle">Результат по полугодиям</h2>
+      <p>Выберите полугодие для разбора. Шкала общая, ноль в центре каждой полосы.</p>
+      <table id="windows" aria-label="Средняя разница с удержанием в базисных пунктах за день"></table>
+      <div id="detail" aria-live="polite" aria-atomic="true"></div>
+      <p>Справочное среднее взвешено по числу дней. Сделки и критерии отбора остаются прежними.</p>
+    </section>
+    <section class="panel" aria-labelledby="limitsTitle">
+      <h2 id="limitsTitle">Пороги протокола</h2>
+      <p id="rule"></p>
+      <table id="limits" aria-labelledby="limitsTitle"></table>
+      <p id="bootstrap"></p>
+      <p>Дополнительный день задержки и соседние периоды показывают чувствительность результата. Они не входят в пороги отбора.</p>
+    </section>
+  </div>
+  <section class="panel" aria-labelledby="compareTitle">
+    <div class="bar">
+      <h2 id="compareTitle">Сравнение с соседними периодами</h2>
+      <button id="precision" aria-pressed="false">Без округления</button>
+    </div>
+    <p id="sensitivity"></p>
+    <table id="comparison" aria-labelledby="compareTitle"></table>
+    <p id="selection"></p>
+  </section>
+  <section class="panel" aria-labelledby="sourcesTitle">
+    <h2 id="sourcesTitle">Материалы проверки</h2>
+    <p id="verification"></p>
+    <p>Сверены паспорт, сводка, максимумы бутстрэпа и сохранённое сравнение с LEAN. Цены, сделки и файлы отдельных вариантов при создании страницы не перечитывались.</p>
+    <details>
+      <summary>Идентификаторы и контрольные суммы SHA-256</summary>
+      <dl id="sources"></dl>
+    </details>
+  </section>
+  <section class="panel" id="questions" aria-labelledby="formTitle" tabindex="-1">
+    <h2 id="formTitle">Вопросы для рецензента</h2>
+    <p>В пустой форме уже указаны кандидат, паспорт и область. Сверьте их с отдельно полученной описью. Для каждого вопроса запишите свой вывод и комментарий.</p>
+    <dl class="checks">
+      <dt>delay</dt><dd>Что меняется, если исполнить сигнал на день позже?</dd>
+      <dt>neighbours</dt><dd>Сохраняется ли результат при меньшем и большем периодах?</dd>
+      <dt>concentration</dt><dd>Насколько результат зависит от одного полугодия?</dd>
+      <dt>price_realism</dt><dd>Было ли возможно исполнение по указанной цене и при доступном объёме? Сверьте время сигнала и первую доступную свечу.</dd>
+      <dt>lean</dt><dd>Совпадают ли сигналы, сделки и остатки в исходных журналах и в LEAN?</dd>
+    </dl>
+    <p>Допустимые ответы — <code>PASS</code>, <code>FAIL</code>, <code>UNCERTAIN</code>. Укажите автора, решение и обоснование. Варианты решения — <code>REJECT</code>, <code>INSUFFICIENT</code> или <code>RECOMMEND</code>. Для рекомендации нужны пять <code>PASS</code>.</p>
+    <p>Рецензент лично подтверждает независимость в заполненном файле. Запись выполняется отдельно командой <code>record</code>. Страница не сохраняет мнение.</p>
+    <a href="#download">К загрузке пустой формы ↑</a>
+  </section>
+  <footer>
+    <p>Статус паспорта <code>PENDING_REVIEW</code> сохраняется и после записи рецензии. Наличие заключения проверяют отдельно по квитанции.</p>
+    <p>Данные за 2024–2025 годы закрыты. Паспорт и рецензия не разрешают их раскрытие или торговлю.</p>
+  </footer>
+</main>
+<script type="application/json" id="data">REVIEW_DATA</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>
