@@ -1,10 +1,11 @@
 """Recovery cases for the offline paper event stream."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -56,6 +57,41 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(self.ledger.seq, 4)
         self.assertFalse(self.ledger.paused)
 
+    def test_external_change_with_same_head_blocks_resume_before_append(self):
+        self.ledger.apply("replay", SCORE)
+        self.ledger.apply("pause")
+        head = self.ledger.head
+        with closing(sqlite3.connect(self.path)) as peer:
+            with peer:
+                peer.execute("UPDATE paper_event SET payload=? WHERE seq=2",
+                             ('{"pause":false,"pause":true}',))
+            with self.assertRaisesRegex(DataError, "PAPER_REPLAY"):
+                self.ledger.apply("resume")
+            self.assertEqual(peer.execute("SELECT COUNT(*) FROM paper_event").fetchone(), (2,))
+            self.assertEqual(peer.execute("SELECT head FROM paper_stream").fetchone(), (head,))
+            with peer:
+                peer.execute("UPDATE paper_event SET payload=? WHERE seq=2", ('{"pause":true}',))
+            self.ledger.apply("resume")
+            self.assertFalse(self.ledger.paused)
+            self.assertEqual(self.ledger.seq, 3)
+
+    def test_local_change_with_same_head_blocks_another_batch(self):
+        self.ledger.apply("replay", SCORE + DAY)
+        with self.db:
+            self.db.execute("DELETE FROM paper_event WHERE seq=1")
+        with self.assertRaisesRegex(DataError, "PAPER_CHAIN"):
+            self.ledger.apply("replay", SCORE + 2 * DAY)
+        self.assertEqual(self.db.execute("SELECT seq FROM paper_event").fetchall(), [(2,)])
+
+    def test_commit_on_other_stream_does_not_duplicate_a_batch(self):
+        self.ledger.apply("replay", SCORE + DAY)
+        with closing(sqlite3.connect(self.path)) as peer:
+            other = Journal(peer, *inputs(self.path.parent, None, "ETH", "hold"))
+            other.apply("replay", SCORE)
+        self.ledger.apply("replay", SCORE + 2 * DAY)
+        self.assertEqual(self.ledger.seq, 3)
+        self.assertEqual(Journal(self.db, self.spec, self.bars).rows, self.ledger.rows)
+
     def test_interrupted_batch_rolls_back_even_after_insert(self):
         append = self.ledger.append
 
@@ -88,6 +124,60 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(one, two)
         self.assertEqual(one["days"], 100)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paper_event").fetchone()[0], 100)
+
+    @contextmanager
+    def invalid_record(self, code):
+        try:
+            yield
+            with self.assertRaisesRegex(DataError, code):
+                self.ledger.restore()
+        finally:
+            self.db.rollback()
+            self.ledger.restore()
+
+    def test_strict_spec_on_empty_and_started_streams(self):
+        for started in (False, True):
+            if started:
+                self.ledger.apply("replay", SCORE)
+            params = json.dumps(self.spec)
+            for raw in (json.dumps(dict(self.spec, schema=True)),
+                        json.dumps(dict(self.spec, bps=10.0)),
+                        json.dumps(dict(self.spec, initial=10000)),
+                        params.replace("10000.0", "10000.0000000000000001"),
+                        '{"bps":20,' + params[1:]):
+                with self.subTest(started=started, raw=raw), self.invalid_record("PAPER_SPEC"):
+                    self.db.execute("UPDATE paper_stream SET spec=?", (raw,))
+
+    def test_replay_checks_types_even_with_matching_event_digest(self):
+        row = self.ledger.next_row()
+        for change in (dict(target=bool(row["target"])), dict(next_target=float(row["next_target"])),
+                       dict(tradable=1), dict(cost=0)):
+            with self.subTest(change=change), self.invalid_record("PAPER_REPLAY"):
+                self.ledger.append(dict(row, **change))
+                self.db.execute("UPDATE paper_stream SET head=?", (self.ledger.head,))
+
+    def test_pause_resume_require_booleans(self):
+        for action, number in (("pause", 1), ("resume", 0.0)):
+            with self.subTest(action=action), self.invalid_record("PAPER_REPLAY"):
+                self.ledger.append({"pause": number})
+                self.db.execute("UPDATE paper_stream SET head=?", (self.ledger.head,))
+            self.ledger.apply(action)
+
+    def test_repeated_fields_rejected_but_order_and_spacing_do_not_matter(self):
+        self.ledger.apply("replay", SCORE)
+        self.ledger.apply("pause")
+        expected = self.ledger.status()
+        row = dict(reversed(list(self.ledger.rows[0].items())))
+        raw = json.dumps(row, indent=4)
+        self.db.execute("UPDATE paper_event SET payload=? WHERE seq=1", (raw,))
+        self.ledger.restore()
+        self.assertEqual(self.ledger.status(), expected)
+        for seq, payload in ((1, '{"action":"SELL",' + raw[1:]),
+                             (2, '{"pause":0,"pause":true}'),
+                             (2, '{"pause":true,"pause":true}'),
+                             (2, '{"pause":[true]}')):
+            with self.subTest(seq=seq), self.invalid_record("PAPER_REPLAY"):
+                self.db.execute("UPDATE paper_event SET payload=? WHERE seq=?", (payload, seq))
 
     def test_altered_event_or_snapshot_and_truncated_tail(self):
         self.ledger.apply("replay", SCORE + DAY)
