@@ -328,10 +328,11 @@ function Get-Command {
     if ($env:PATH -ne 'machine;user') {exit 98}
     throw 'not installed'
 }
-foreach ($case in 'ready','absent','disabled','denied','wrong') {
+foreach ($case in 'ready','absent','disabled','denied','future','wrong') {
     $probe = if ($case -eq 'denied') {'error'} else {'ok'}
     $task.State = if ($case -eq 'disabled') {'Disabled'} else {'Ready'}
     $settings.Enabled = $case -ne 'disabled'
+    $trigger.StartBoundary = if ($case -eq 'future') {'2999-01-01T02:00:00'} else {'2021-01-01T02:00:00+07:00'}
     if ($case -eq 'wrong') {$action.Execute='other.exe'}
     & ./checks/night_environment.ps1
     if ($env:PATH -ne $oldPath) {exit 97}
@@ -345,10 +346,10 @@ foreach ($case in 'ready','absent','disabled','denied','wrong') {
             self.assertNotIn(b"private", proc.stdout)
             replies = [ready.parse_host(line) for line in proc.stdout.splitlines()]
             self.assertEqual([x["registration"] for x in replies],
-                             ["ENABLED", "ABSENT", "DISABLED", "UNKNOWN", "MISMATCH"])
+                             ["ENABLED", "ABSENT", "DISABLED", "UNKNOWN", "MISMATCH", "MISMATCH"])
             self.assertEqual([x["eventLog"] for x in replies],
-                             ["READABLE", "READABLE", "DISABLED", "UNKNOWN", "READABLE"])
-            self.assertEqual([x["launcher"] for x in replies], [True, True, True, False, True])
-            self.assertEqual([x["workerTemp"] for x in replies], [True, True, True, False, False])
+                             ["READABLE", "READABLE", "DISABLED", "UNKNOWN", "READABLE", "READABLE"])
+            self.assertEqual([x["launcher"] for x in replies], [True, True, True, False, True, True])
+            self.assertEqual([x["workerTemp"] for x in replies], [True, True, True, False, True, False])
             self.assertTrue(all(not x["runtime"] and not x["python"] for x in replies))
             self.assertFalse((root / "nightly.local.json").exists())

@@ -1,4 +1,20 @@
 # Pure check of an already-read Windows task. Never registers or modifies a task.
+function Test-LabNightBoundary([string]$Boundary, [DateTimeOffset]$Now) {
+    if ($Boundary -cnotmatch '\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.0{1,7})?(Z|[+-]\d\d:\d\d)?\z') {
+        return $false
+    }
+    try {
+        # A floating boundary is local to Novosibirsk. Its daily 02:00
+        # trigger is 19:00 UTC on the preceding date.
+        if ($Boundary -cnotmatch '(Z|[+-]\d\d:\d\d)\z') { $Boundary += '+07:00' }
+        $start = [DateTimeOffset]::Parse($Boundary, [Globalization.CultureInfo]::InvariantCulture)
+        $time = [TimeSpan]::FromHours(19)
+        $next = $Now.UtcDateTime.Date.Add($time)
+        if ($next -lt $Now.UtcDateTime) { $next = $next.AddDays(1) }
+        return $start.UtcDateTime.TimeOfDay -eq $time -and $start.UtcDateTime -le $next
+    } catch { return $false }
+}
+
 function Test-LabNightTask {
     param($Task, [string]$Root, [string]$Interpreter, [string]$Account,
           [string]$AccountSid, [switch]$AllowDisabled, [switch]$ForDisable)
@@ -42,15 +58,5 @@ function Test-LabNightTask {
         $trigger.Repetition.Interval -or ($trigger.RandomDelay -and $trigger.RandomDelay -ne 'PT0S')) {
         return $false
     }
-    # A floating boundary uses the task host's Novosibirsk clock. The Windows
-    # cmdlet can also serialize the same trigger as 19:00Z on the previous date.
-    $boundary = [string]$trigger.StartBoundary
-    if ($boundary -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.0{1,7})?(Z|[+-]\d\d:\d\d)?$') {
-        return $false
-    }
-    try {
-        if ($boundary -cnotmatch '(Z|[+-]\d\d:\d\d)$') { $boundary += '+07:00' }
-        $start = [DateTimeOffset]::Parse($boundary, [Globalization.CultureInfo]::InvariantCulture)
-        return $start.ToOffset([TimeSpan]::FromHours(7)).TimeOfDay -eq [TimeSpan]::FromHours(2)
-    } catch { return $false }
+    return Test-LabNightBoundary $trigger.StartBoundary ([DateTimeOffset]::UtcNow)
 }
