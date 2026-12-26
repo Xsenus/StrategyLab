@@ -18,14 +18,15 @@ DUE = datetime.combine(FIRST, time(3), UTC)
 TICK = timedelta(microseconds=1)
 
 
-class CalendarTests(unittest.TestCase):
-    def setUp(self):
+class CalendarFixture:
+    def init_calendar(self, first):
+        self.first = first
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.path = self.root / "index.json"
         self.entries = []
-        self.book = dict(schema="morning-calendar-v1", firstDay=str(FIRST),
+        self.book = dict(schema="morning-calendar-v1", firstDay=str(first),
                          scope="demo", observations=self.entries)
 
     def publish(self, job, model):
@@ -51,8 +52,8 @@ class CalendarTests(unittest.TestCase):
         m.publish(self.root / "search" / job["digest"], files)
 
     def add(self, i, delta=timedelta(), status="completed", model=True, test=True, attempts=1, **changes):
-        day = FIRST + i * DAY
-        when = DUE + i * DAY
+        day = self.first + i * DAY
+        when = datetime.combine(day, time(3), UTC)
         job = dict(id=m.night_id(day), spec=dict(m.NIGHT, day=str(day)), dataset="a" * 64,
                    created=(when - timedelta(hours=8)).isoformat(), updated=(when - timedelta(hours=7)).isoformat(),
                    attempts=attempts, error=None, progress=0, state=status, digest=None, variants=0)
@@ -68,6 +69,11 @@ class CalendarTests(unittest.TestCase):
         self.entries.append(dict(day=str(day), state=path.name, stateSha256=sha(state),
                                  observation=saved["sha256"]))
         return job
+
+
+class CalendarTests(CalendarFixture, unittest.TestCase):
+    def setUp(self):
+        self.init_calendar(FIRST)
 
     def review(self, now=DUE + 30 * DAY):
         raw = m.compact(self.book)
@@ -177,6 +183,67 @@ class CalendarTests(unittest.TestCase):
                     DataError, "MORNING_CLOCK"
                 ):
                     self.review()
+
+    def test_retry_window_uses_latest_heartbeat_and_preserves_a_missing_day(self):
+        for i in range(28):
+            self.add(i)
+        day = FIRST + 28 * DAY
+        when = datetime.combine(day, time(3), UTC) - timedelta(hours=7)
+        self.add(28, attempts=3)
+        self.add(28, TICK, "running", attempts=1, updated=(when - timedelta(minutes=2)).isoformat())
+        base = self.entries.copy()
+        for attempts, boundary in ((1, 60_000_002), (2, 30_000_001), (3, 0)):
+            for offset in (boundary, boundary - 1):
+                self.entries[:] = base
+                updated = (when - offset * TICK).astimezone(m.NSK).isoformat()
+                self.add(28, 2 * TICK, "running", attempts=attempts, updated=updated)
+                self.entries.reverse()
+                with self.subTest(attempts=attempts, us=offset):
+                    if offset == boundary:
+                        result = self.review()
+                        self.assertEqual((result["status"], result["timelyCompleteDays"]), ("DEMO_ONLY", 29))
+                        self.assertEqual(result["calendar"][-1]["status"], "MISSING_EVIDENCE")
+                    else:
+                        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                            self.review()
+
+    def test_retry_window_between_intermediate_states_even_before_a_full_report(self):
+        self.add(0, TICK, "running", attempts=2, updated="2020-02-14T19:58:00Z")
+        self.add(0, status="running", attempts=1, updated="2020-02-14T19:57:30Z")
+        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+            self.review()
+
+    def test_retry_window_from_creation_including_last_recovery(self):
+        for status, attempts, error, minimum in (
+            ("completed", 2, None, 30_000_001),
+            ("cancelled", 3, None, 60_000_002),
+            ("failed", 3, "DISK_BUSY", 60_000_002),
+            ("failed", 3, "INTERRUPTED", 90_000_003),
+        ):
+            for elapsed in (minimum, minimum - 1):
+                self.entries.clear()
+                created = DUE - timedelta(hours=8)
+                self.add(0, status=status, attempts=attempts, error=error,
+                         updated=(created + elapsed * TICK).isoformat())
+                with self.subTest(status=status, error=error, us=elapsed):
+                    if elapsed == minimum:
+                        self.assertEqual(self.review()["timelyCompleteDays"], int(status == "completed"))
+                    else:
+                        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                            self.review()
+
+    def test_retry_window_rejects_impossible_counters_and_counts_one_terminal_transition(self):
+        for state, attempts in (("running", 0), ("failed", 0), ("queued", 1)):
+            self.entries.clear()
+            self.add(0, status=state, attempts=attempts, updated="2020-02-14T19:00:00Z")
+            with self.subTest(state=state), self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                self.review()
+        self.entries.clear()
+        for delay in (TICK, 2 * TICK):
+            self.add(0, delay, "failed", attempts=3, error="INTERRUPTED")
+        self.add(0, 3 * TICK, "running", attempts=3, updated="2020-02-14T19:59:29.999999Z")
+        result = self.review()
+        self.assertEqual((result["observations"], result["calendar"][0]["status"]), (3, "INCOMPLETE"))
 
     def test_restart_counts_are_monotone_even_without_a_terminal_result(self):
         self.add(0, TICK, "running", attempts=2, progress=1, updated="2020-02-14T19:58:00Z")
