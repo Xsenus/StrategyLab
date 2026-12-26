@@ -8,7 +8,7 @@ import sys
 import numpy as np
 
 from dataset import require_id
-from search import calculation_key, classify, compact, folds, grid, protocol, report_header
+from search import calculation_key, classify, compact, folds, grid, maxima, protocol, report_header
 from search_checkpoint import BLOCK, Checkpoints, verify_account
 from search_storage import publish_report
 from vision import DAY, DataError, SCORE, STOP, VALIDATION_END, sha
@@ -177,15 +177,17 @@ class Receiver:
             header["bootstrap"] = sha(self.bootstrap)
         rows = [dict(self.records[i][0]) for i in range(len(self.choices))]
         if self.validation:
-            tests = json.loads(self.bootstrap)
+            # Rebuild the joint null distribution from the checked, full-precision
+            # daily returns, in protocol order (also on a checkpoint-only retry).
+            # A matching hash and p-values from the same worker are insufficient.
             config = self.plan["bootstrap"]
-            require(compact(tests) == self.bootstrap and set(tests) == {str(k) for k in config["block_days"]})
-            for values in tests.values():
-                require(isinstance(values, list) and len(values) == config["resamples"]
-                        and all(type(x) in (float, int) for x in values))
+            matrix = np.column_stack([self.records[i][2] for i in range(len(rows))])
+            tests = {str(k): maxima(matrix, k, config["resamples"], config["seed"])
+                     for k in config["block_days"]}
+            require(compact({k: v.tolist() for k, v in tests.items()}) == self.bootstrap)
             for i, row in enumerate(rows):
                 mean = np.mean(self.records[i][2])
-                row["p"] = {k: float((1 + np.count_nonzero(np.asarray(v) >= mean)) / (len(v) + 1))
+                row["p"] = {k: float((1 + np.count_nonzero(v >= mean)) / (len(v) + 1))
                             for k, v in tests.items()}
                 row["status"], row["reasons"] = classify(row)
                 require(row["status"] != "INVALID")

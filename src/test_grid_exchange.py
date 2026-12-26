@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+from random import Random
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -76,6 +77,69 @@ class GridExchange(unittest.TestCase):
                     return {p.name: p.read_bytes() for p in (self.home / folder / "search" / digest).iterdir()}
 
                 self.assertEqual(files("reference"), files(directory))
+
+    def test_validation_rejects_consistent_wrong_samples_and_retries_from_checked_blocks(self):
+        self.data.return_value = candles(VALIDATION_END)
+        prices = Random(2548)
+        for bars in self.data.return_value.values():
+            close = 2000
+            for bar in bars:
+                close += prices.randint(-8, 8)
+                bar["close"] = str(close)
+        first = self.receiver(FIXED)
+        expected, good = run_child(first.request())
+        valid = json.loads(dict(good)[b"S"])
+        original = engine.maxima
+
+        def wrong_sample(delta, length, samples, seed):
+            # A different sample changes the distribution. Let the producer
+            # compute all dependent statistics, decisions and hashes normally.
+            return original(delta, length, samples, seed + 1)
+
+        with patch("search.maxima", side_effect=wrong_sample):
+            changed, bad = run_child(first.request())
+        invalid = json.loads(dict(bad)[b"S"])
+        self.assertNotEqual(changed, expected)
+        self.assertEqual(invalid["bootstrap"], sha(dict(bad)[b"T"]))
+        self.assertNotEqual([r["p"] for r in invalid["rows"]], [r["p"] for r in valid["rows"]])
+        self.assertEqual([x for x in good if x[0] == b"B"], [x for x in bad if x[0] == b"B"])
+        with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+            first.feed(b"".join(packet(*msg) for msg in bad))
+        self.assertIsNone(first.summary)
+        with self.assertRaises(DataError):
+            first.publish()
+        self.assertFalse(list(first.cache.base.glob("*/summary.json")))
+        retry = self.receiver(FIXED)
+        self.assertEqual(len(retry.records), 36)
+        with patch("search.decisions", side_effect=AssertionError):
+            digest, messages = run_child(retry.request())
+        self.assertFalse(any(tag == b"B" for tag, _ in messages))
+        retry.feed(b"".join(packet(*msg) for msg in messages))
+        self.assertEqual(digest, expected)
+        self.assertEqual(retry.publish(), expected)
+        self.assertFalse(list(retry.cache.base.glob(".resume-*")))
+
+    def test_validation_checks_every_block_length_even_if_all_probabilities_are_unchanged(self):
+        self.data.return_value = candles(VALIDATION_END)
+        receiver = self.receiver(FIXED)
+        _, messages = run_child(receiver.request())
+        prefix = b"".join(packet(*msg) for msg in messages if msg[0] not in (b"T", b"S"))
+        tests = json.loads(dict(messages)[b"T"])
+        summary = json.loads(dict(messages)[b"S"])
+        for length in ("14", "7", "28"):
+            with self.subTest(length=length):
+                values = tests[length]
+                # The same multiset gives the same tail counts for all 36 rows.
+                rotated = values[1:] + values[:1]
+                self.assertNotEqual(rotated, values)
+                data = compact({**tests, length: rotated})
+                body = compact(dict(summary, bootstrap=sha(data)))
+                current = self.receiver(FIXED, length)
+                current.feed(prefix)
+                with self.assertRaisesRegex(DataError, "AUDIT_GRID_REPLY"):
+                    current.feed(packet(b"T", data) + packet(b"S", body))
+                self.assertIsNone(current.summary)
+                self.assertFalse(list(current.cache.base.glob("*/summary.json")))
 
     def test_interruption_after_eight_resumes_only_two_under_original_quota(self):
         first = self.receiver()
