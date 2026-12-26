@@ -55,6 +55,9 @@ def stage_code(folder, enabled):
     # Only trusted local sources. In particular, never import from the backup
     # or uninstall an available model to reproduce a controls-only report.
     modules = set(MODULES + RESEARCH_MODULES + QUEUE_SOURCES)
+    # Only the trusted receiver publishes reports. dataset.publish imports
+    # this helper lazily, after both isolated calculations have succeeded.
+    modules.add("atomic_directory")
     if enabled:
         modules.add("agents_lab")
     src = _direct(ROOT / "src")
