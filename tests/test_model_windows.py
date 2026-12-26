@@ -426,16 +426,22 @@ def propose(options, training, seed, budget):
                 work = Path(path)
                 package = Path(os.environ["LOCALAPPDATA"]) / "Packages" / profile
                 self.assertTrue((work / "runtime/python.exe").is_file())
+                self.assertEqual(len(list(self.home.glob("sl-owner-*.lease"))), 1)
                 self.assertTrue(package.is_dir())
             finally:
                 if server.poll() is None:
                     server.kill()
                 server.wait(timeout=10)
         deadline = time.monotonic() + 18
-        while (work.exists() or package.exists()) and time.monotonic() < deadline:
+        # The owner closes and removes its marker only after removing the
+        # workspace and package. Do not race that final step in temp cleanup.
+        while (work.exists() or package.exists() or any(self.home.glob("sl-owner-*.lease"))):
+            if time.monotonic() >= deadline:
+                break
             time.sleep(.05)
         self.assertFalse(work.exists())
         self.assertFalse(package.exists())
+        self.assertFalse(list(self.home.glob("sl-owner-*.lease")))
         self.assertTrue((sentinel / "unchanged").is_file())
 
     def test_runtime_prunes_unrelated_trees(self):

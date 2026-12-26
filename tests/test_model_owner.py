@@ -250,6 +250,7 @@ with model._workspace() as (root, name):
                 path, name = json.loads((workspace / "lease.json").read_bytes())
                 lease, package = Path(path), self.packages / name
                 self.assertEqual(lease.parent, self.home.resolve(strict=True))
+                self.assertEqual(len(list(self.home.glob("sl-owner-*.lease"))), 1)
                 with (lease / "held").open("xb"):
                     host.kill()
                     host.wait(timeout=10)
@@ -270,10 +271,15 @@ with model._workspace() as (root, name):
                     host.kill()
                 host.wait(timeout=10)
         deadline = time.monotonic() + 15
-        while (lease.exists() or package.exists()) and time.monotonic() < deadline:
+        # The owner closes and removes its marker only after removing the
+        # workspace and package. Do not race that final step in temp cleanup.
+        while (lease.exists() or package.exists() or any(self.home.glob("sl-owner-*.lease"))):
+            if time.monotonic() >= deadline:
+                break
             time.sleep(.05)
         self.assertFalse(lease.exists())
         self.assertFalse(package.exists())
+        self.assertFalse(list(self.home.glob("sl-owner-*.lease")))
         self.assertTrue((retired / "ready").is_file(), "owner kept the application directory open")
 
     def test_locked_file_prevents_cleanup_acknowledgement(self):
