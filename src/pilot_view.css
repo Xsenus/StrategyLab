@@ -50,11 +50,11 @@ meter::-webkit-meter-optimum-value { background: #3357db; border-radius: 5px }
 meter::-moz-meter-bar { background: #3357db; border-radius: 5px }
 .calendar {
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr)) 34%;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 8px;
   align-items: start;
 }
-.intro, .legend { grid-column: 1 / -2 }
+.intro, .legend { grid-column: 1 / -1 }
 .intro { padding-bottom: 8px }
 .legend { gap: 6px 14px; margin-top: 7px }
 .legend span { display: flex; align-items: center; gap: 4px }
@@ -89,18 +89,40 @@ time { grid-column: 1 / -1; text-align: center }
 .bad { background: #fee8e8; color: #a3282d }
 .idle { background: #edf2f8; color: #52647e }
 article {
-  grid-column: -2 / -1;
-  grid-row: 1 / 6;
-  align-self: stretch;
-  margin-left: 14px;
-  border-left: 1px solid var(--line);
-  padding-left: 22px;
+  grid-column: 1 / -1;
+  order: 1;
+  margin-top: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .day:not(:has(:checked)) + article { display: none }
-.line { padding-top: 13px; margin-top: 13px; border-top: 1px solid var(--line) }
-.line b { font-size: 12px; padding: 3px 7px; border-radius: 6px }
+.day-info { display: grid; grid-template-columns: 16% 1fr 1fr; gap: 18px }
+.day-info > div + div { border-left: 1px solid var(--line); padding-left: 18px }
+.day-info h3 { font-size: 22px; margin-bottom: 3px }
+.line b, .shadow b { font-size: 12px; padding: 3px 7px; border-radius: 6px }
+.delay strong { white-space: nowrap; color: #182239 }
+.shadow { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px }
+.shadow h4, .shadow h5 { margin: 0; font-size: 17px; letter-spacing: -.3px }
+.shadow h5 { font-size: 15px }
+.balances { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 15px }
+.balance { border: 1px solid var(--line); border-radius: 12px; padding: 15px }
+.balance .flex { gap: 4px }
+.action { background: #edf2f8; color: var(--muted) }
+.BUY { background: #dbf6ee; color: #05654d }
+.SELL { background: #e2ebff; color: #2141aa }
+.BLOCKED { background: #fff0d3; color: #894900 }
+.signals { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0; border-radius: 8px; background: #f4f7fc }
+.signals p { font-size: 12px; margin: 0; padding: 7px 9px }
+.signals p + p { border-left: 1px solid var(--line) }
+.signals strong { display: block; color: #23355b; font-size: 13px }
+.balance dl { display: grid; grid-template-columns: 1fr fit-content(65%); align-items: baseline; gap: 4px 8px }
+.balance dt { margin: 0 }
+.balance dd { text-align: right; font-size: 13px }
+.balance dd:first-of-type { font-size: 17px; font-weight: 700 }
+.balance dd:has([data-field^="delta_"]) { color: var(--blue) }
+.balance sup { line-height: 0 }
 details { margin-top: 15px }
 summary { cursor: pointer; color: var(--blue); font-weight: 600; font-size: 13px }
 dt { margin: 10px 0 2px }
@@ -114,13 +136,11 @@ th span { color: var(--muted); font-weight: 400; margin-left: 5px }
 thead th, thead th:first-child { font-size: 12px; color: #384966; background: #f4f7fc }
 tbody tr:hover td, tbody tr:hover th { background: #f6f9ff }
 footer { padding: 19px 0 35px }
-@media (min-width: 1021px) {
-  .calendar { grid-template-rows: repeat(4, auto) 1fr }
-}
 @media (max-width: 1020px) {
-  .calendar { grid-template-columns: repeat(10, minmax(0, 1fr)) }
-  .intro, .legend, article { grid-column: 1 / -1 }
-  article { grid-row: auto; order: 1; margin: 10px 0 0; border: 0; border-top: 1px solid var(--line); padding: 18px 0 0 }
+  .balances { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .day-info { grid-template-columns: 1fr 1fr; gap: 12px }
+  .day-info > div:first-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline }
+  .day-info > div:nth-child(2) { border: 0; padding: 0 }
   .pan { display: block }
 }
 @media (max-width: 720px) {
@@ -136,7 +156,14 @@ footer { padding: 19px 0 35px }
   .stats strong { font-size: 26px }
   .calendar { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px }
   .day span { padding: 5px 0; gap: 3px }
+  .balances, .day-info { grid-template-columns: 1fr }
+  .balance { padding: 12px }
+  .day-info > div + div { border: 0; border-top: 1px solid var(--line); padding: 12px 0 0 }
   th span { display: block; margin: 0 }
+}
+@media (max-width: 359px) {
+  .balance dl { column-gap: 5px }
+  .balance dt, .balance dd { font-size: 12px }
 }
 @supports not selector(:has(*)) {
   .calendar, article { display: block }
@@ -147,6 +174,8 @@ footer { padding: 19px 0 35px }
   .shell { width: 100% }
   .pan { display: none }
   .panel, tr { break-inside: avoid }
+  .calendar { break-inside: auto }
+  .balance { break-inside: avoid }
   .scroll { overflow: visible }
   thead th, thead th:first-child, th, td { padding: 4px; font-size: 10px }
   th span { display: block; margin: 0 }
