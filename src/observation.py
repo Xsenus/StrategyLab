@@ -344,13 +344,17 @@ def add_cost(a, b):
         return a + b
 
 
-def report(root, detail=None, anchor=None, *, first_30=False):
+def report(root, detail=None, anchor=None, *, first_30=False, include_checked=False):
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
         # Verify the full chain, even for a report limited to the first month.
         spec, events, balances, head = restore(db, now, anchor)
     proof = {} if anchor is None else dict(verified_anchor=anchor)
+    if include_checked:
+        # The pilot uses this instant for the other calendar as well. Keep
+        # the time of this read outside the reproducible first-month hash.
+        proof["checked_utc"] = now.isoformat()
     first = date.fromisoformat(spec["first_report"])
     days, totals, by_date = [], {}, {}
     for event in events:
