@@ -82,6 +82,7 @@ class LabView(unittest.TestCase):
             render(self.root, [self.key], output=target.with_suffix(".json"))
         result = render(self.root, [self.key], output=target)
         self.assertEqual(result["html"], str(target))
+        self.assertEqual(result["sha256"], sha(target.read_bytes()))
         self.assertFalse((self.root / "views").exists())
         with self.assertRaisesRegex(DataError, "VIEW_HTML_EXISTS"):
             render(self.root, [self.key], output=target)
