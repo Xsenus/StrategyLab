@@ -97,6 +97,55 @@ class FrozenBundle(unittest.TestCase):
         (self.root / self.proof).write_bytes(raw)
         return sha(raw)
 
+    def test_v1_launch_receipt_restores_original_panel_bytes_after_source_is_gone(self):
+        source = self.root / "synthetic"
+        with patch.object(vision.Client, "get", side_effect=response):
+            version = dataset.sync(source)
+        spec = dict(mode="explore", symbol="ALL", family="all", min=7, max=12, step=3)
+        definition = dict(passport=spec, dataset=version, budget=8)
+        launched = json.loads(api.run_probe(self.dll, self.root, "launch-study", json.dumps(definition)))
+        study = launched["studyId"]
+        path = Path("studies") / (study + ".json")
+        expected = (source / path).read_bytes()
+        digest = search(source, spec, version)
+        key = json.loads((source / "search" / digest / "summary.json").read_bytes())["fingerprint"]
+        job = dict(self.job, id=launched["id"], fingerprint=key, spec=spec, dataset=version)
+        result = dict(self.result, fingerprint=key, digest=digest, variants=8)
+        data = encode(dict(schema=1, jobs=[job], results=[result]))
+        self.archive.write_bytes(data)
+        copy = self.base / "copy"
+        pin = bundle.create(source, self.archive, sha(data), copy)["manifestSha256"]
+        self.assertFalse((copy / "studies").exists())
+        self.root.rename(self.base / "disconnected")
+        self.archive.unlink()
+        receipt = bundle.recover_study(copy, pin, study, launched["id"], self.target)
+        self.assertEqual((receipt["budget"], receipt["resultDigest"]), (8, digest))
+        self.assertEqual((self.target / path).read_bytes(), expected)
+        actual = json.loads(api.run_probe(self.dll, self.base, "read-study", study))
+        self.assertEqual(actual["study"], definition)
+
+    def test_plain_study_reopens_in_empty_panel_without_starting_or_freezing(self):
+        expected = (self.root / self.study).read_bytes()
+        pin = self.create(self.pin)["manifestSha256"]
+        target = self.base / "read" / "synthetic"
+        target.parent.mkdir()
+        args = (self.target, pin, self.entry["studyId"], self.job["id"], target)
+        with self.assertRaisesRegex(DataError, "BUNDLE_INDEX"):
+            bundle.recover_study(*args)
+        with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
+            bundle.recover_study(*args, freeze_digest="0" * 64)
+        self.assertFalse(target.exists())
+        receipt = bundle.recover_study(*args, freeze_digest=self.pin)
+        self.assertEqual((receipt["budget"], receipt["resultDigest"]), (36, self.result["digest"]))
+        self.assertNotIn("freeze", receipt)
+        self.target.rename(self.base / "disconnected")
+        self.root.rename(self.base / "old")
+        self.assertEqual((target / self.study).read_bytes(), expected)
+        self.assertFalse((target / self.proof).exists())
+        response = json.loads(api.run_probe(self.dll, target.parent, "read-study", receipt["studyId"]))
+        self.assertEqual(response["id"], receipt["studyId"])
+        self.assertEqual(response["study"], json.loads(expected))
+
     def test_move_and_read_identical_decision_through_panel_without_source(self):
         def command(*args):
             result = subprocess.run([sys.executable, "-I", "-B", bundle.__file__, *args,

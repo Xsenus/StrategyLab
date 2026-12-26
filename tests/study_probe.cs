@@ -38,6 +38,22 @@ async Task<JsonElement> Call(string route, int expected, string? id = null, stri
     return output.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(output.ToArray());
 }
 static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+if (args.Length == 3 && args[1] == "launch-study")
+{
+    var definition = await Call("/studies", 200, body: args[2]);
+    var launchId = definition.GetProperty("id").GetString()!;
+    var launched = await Call("/studies/{id}/runs", 200, launchId, key: "offline-test");
+    Check(db.Count == 1 && db.Job?.Id == launched.GetProperty("id").GetGuid());
+    Console.WriteLine(launched.GetRawText());
+    return;
+}
+if (args.Length == 3 && args[1] == "read-study")
+{
+    var description = await Call("/studies/{id}", 200, args[2]);
+    Check(db.Job == null && db.Count == 0);
+    Console.WriteLine(description.GetRawText());
+    return;
+}
 // Rehydrate only the requested run in the test registry. The API itself must
 // read the study, packet, comparison and registration from the moved files.
 if (args.Length == 4 && args[1] == "read-bundle")

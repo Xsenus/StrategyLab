@@ -8,7 +8,7 @@ from dataset import read_dataset, require_id, verified
 from lean_replay import rules_for
 from registry_backup import require, unique_fields
 from review_packet import describe
-from search import FIXED, PLAN_SHA, protocol
+from search import FIXED, PLAN_SHA, grid, protocol
 from vision import SYMBOLS, encode, sha
 
 
@@ -20,6 +20,14 @@ def panel_bytes(record):
     # Study.Format uses declaration order, camelCase and compact JSON. The
     # fixed passport, digests, GUID and rule identifiers contain only ASCII.
     return json.dumps(record, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def study_bytes(spec, version):
+    # PostgreSQL jsonb can reorder fields. Rebuild the declaration order of
+    # Spec in Contracts.cs before computing the panel's study identifier.
+    passport = {key: spec[key] for key in ("mode", "symbol", "family", "min", "max", "step")}
+    budget = len(grid(spec))
+    return panel_bytes(dict(passport=passport, dataset=version, budget=budget)), budget
 
 
 def check_comparison(root, version, comparison, replay):
@@ -68,7 +76,8 @@ def verify_registration(root, data, digest):
     require(result["digest"] == entry["search"] and result["variants"] == plan["universe"]
             and plan["holdout_enabled"] is False, "BUNDLE_FREEZE_RUN")
     version = run["dataset"]
-    study = panel_bytes(dict(passport=FIXED, dataset=version, budget=result["variants"]))
+    study, budget = study_bytes(FIXED, version)
+    require(budget == result["variants"], "BUNDLE_STUDY")
     study_id = sha(study)
     require(entry["studyId"] == study_id and (studies / (study_id + ".json")).read_bytes() == study,
             "BUNDLE_STUDY")

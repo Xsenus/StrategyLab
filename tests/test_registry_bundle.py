@@ -62,6 +62,94 @@ class RegistryBundle(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", "-B", bundle.__file__, *args],
                               capture_output=True, timeout=30)
 
+    def descriptor(self, job, budget):
+        body = json.dumps(dict(passport=job["spec"], dataset=job["dataset"], budget=budget),
+                          separators=(",", ":")).encode()
+        return vision.sha(body), body
+
+    def test_cli_restore_only_the_description_from_a_moved_v1_copy(self):
+        second = dict(self.job, id=str(uuid.uuid4()))
+        self.save([self.job, second], [self.result])
+        (self.root / bundle.DEMO).touch()
+        study, raw = self.descriptor(second, 1)
+        pin = self.create()
+        moved = self.target.rename(self.target.with_name("copy #2"))
+        self.root.rename(self.root.with_name("unavailable"))
+        self.assertFalse((moved / "studies").exists())
+        before = {p: p.read_bytes() for p in moved.rglob("*") if p.is_file()}
+        result = self.cli("recover-study", "--root", moved, "--sha256", pin, "--run-id", second["id"],
+                          "--study-id", study, "--destination", self.target)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(json.loads(result.stdout), dict(status="STUDY_RECOVERED", manifestSha256=pin,
+                         registrySha256=self.pin, demoMarker=True, studyId=study, runId=second["id"],
+                         state="completed", dataset=second["dataset"], budget=1, resultDigest=self.digest))
+        path = self.target / "studies" / (study + ".json")
+        self.assertEqual({p: p.read_bytes() for p in self.target.rglob("*") if p.is_file()}, {path: raw})
+        self.assertEqual(before, {p: p.read_bytes() for p in moved.rglob("*") if p.is_file()})
+
+    def test_unsuccessful_launch_has_its_own_budget_and_no_borrowed_result(self):
+        cancelled = dict(self.job, id=str(uuid.uuid4()), state="cancelled", fingerprint=None, progress=0)
+        failed = dict(cancelled, id=str(uuid.uuid4()), state="failed", error="FAILED",
+                      spec=dict(mode="explore", symbol="ALL", family="single", min=7, max=20, step=4))
+        self.save([self.job, cancelled, failed], [self.result])
+        pin = self.create()
+        for job, budget in ((cancelled, 1), (failed, 56)):
+            study, raw = self.descriptor(job, budget)
+            target = self.root.parent / job["state"]
+            receipt = bundle.recover_study(self.target, pin, study, job["id"], target)
+            self.assertEqual((receipt["state"], receipt["budget"], receipt["resultDigest"]),
+                             (job["state"], budget, None))
+            self.assertEqual((target / "studies" / (study + ".json")).read_bytes(), raw)
+
+    def test_recovery_requires_matching_receipt_and_an_intact_complete_copy(self):
+        other = dict(self.job, id=str(uuid.uuid4()), state="cancelled", fingerprint=None, progress=0,
+                     spec=FIXED, dataset=self.validation)
+        night = dict(other, id=str(uuid.uuid4()), dataset=self.job["dataset"],
+                     spec=dict(bundle.backup.NIGHT, day="2026-03-01"))
+        self.save([self.job, other, night], [self.result])
+        pin = self.create()
+        study, _ = self.descriptor(self.job, 1)
+        target = self.root.parent / "restored"
+        for run, code in ((other["id"], "BUNDLE_STUDY"), (night["id"], "BUNDLE_STUDY_MODE"),
+                          (str(uuid.uuid4()), "BUNDLE_STUDY_RUN")):
+            with self.subTest(run=run), self.assertRaisesRegex(vision.DataError, "^" + code + "$"):
+                bundle.recover_study(self.target, pin, study, run, target)
+            self.assertFalse(target.exists())
+        with self.assertRaisesRegex(vision.DataError, "DIGEST_MISMATCH"):
+            bundle.recover_study(self.target, "0" * 64, study, self.job["id"], target)
+        # Even damage to a snapshot for another job must block recovery.
+        next((self.target / "validation/snapshots").glob("*/bars.csv")).write_bytes(b"changed")
+        result = self.cli("recover-study", "--root", self.target, "--sha256", pin, "--study-id", study,
+                          "--run-id", self.job["id"], "--destination", target)
+        self.assertEqual((result.returncode, result.stdout), (3, b""))
+        self.assertEqual(json.loads(result.stderr), {"error": "DIGEST_MISMATCH"})
+        self.assertFalse(target.exists())
+
+    def test_recovery_never_replaces_a_directory_or_publishes_partial_bytes(self):
+        pin = self.create()
+        study, _ = self.descriptor(self.job, 1)
+        args = (self.target, pin, study, self.job["id"])
+        for target in (self.root, self.target / "inside"):
+            with self.assertRaisesRegex(vision.DataError, "BUNDLE_DESTINATION"):
+                bundle.recover_study(*args, target)
+        target = self.root.parent / "restored"
+        with patch.object(Path, "write_bytes", return_value=0), self.assertRaisesRegex(
+                vision.DataError, "BUNDLE_CONTENTS"):
+            bundle.recover_study(*args, target)
+        self.assertFalse(target.exists())
+        publish = bundle.publish_new
+
+        def compete(stage, dest, code):
+            dest.mkdir()
+            (dest / "kept").touch()
+            publish(stage, dest, code)
+
+        with patch.object(bundle, "publish_new", compete), self.assertRaisesRegex(
+                vision.DataError, "BUNDLE_DESTINATION"):
+            bundle.recover_study(*args, target)
+        self.assertEqual(list(target.iterdir()), [target / "kept"])
+        self.assertFalse(list(target.parent.glob(".pending-study-*")))
+
     def test_move_without_source_and_reuse_in_registry_drill(self):
         jobs = [self.job, dict(self.job, id=str(uuid.uuid4()))]
         for state in ("cancelled", "failed"):
