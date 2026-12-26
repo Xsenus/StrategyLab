@@ -20,13 +20,13 @@ static void Check(bool pass)
     if (!pass) throw new Exception("Unexpected study API result");
 }
 async Task<JsonElement> Call(string route, int expected, string? id = null, string body = "", string? key = null,
-    string? variant = null, byte[]? exact = null)
+    string? variant = null, byte[]? exact = null, string contentType = "application/json")
 {
     var ctx = new DefaultHttpContext { RequestServices = app.Services };
     var req = ctx.Request;
     req.Method = route.StartsWith("/disclosures/denials/") || route.StartsWith("/runs/") || route.StartsWith("/api/jobs/") ||
         route == "/studies/{id}" || route.StartsWith("GET ") ? "GET" : "POST";
-    req.ContentType = "application/json";
+    req.ContentType = contentType;
     req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
     req.ContentLength = req.Body.Length;
     if (id != null) req.RouteValues["id"] = id;
@@ -387,17 +387,61 @@ const string artifacts = get + "/artifacts";
 var version = Pin("vision-spot-monthly-ms/dev-2019-2020/v1");
 var request = new Study(new Spec("explore", "BTC", "sma", 5, 5, 1), version, 1);
 string Body(Study s) => JsonSerializer.Serialize(s, Study.Format);
+const string submit = "/api/jobs";
+// The panel sends a UUID and six camel-case fields, with JSON numbers.
+const string jobId = "aa9167ef-2c6a-45fb-ab66-433851f37648";
+var ui = JsonSerializer.Serialize(new {
+    id = jobId, spec = new { mode = "explore", symbol = "BTC", family = "sma", min = 5, max = 5, step = 1 }
+});
+foreach (var (route, good, field, error) in new[] {
+    (create, Body(request), "passport", "INVALID_STUDY"), (submit, ui, "spec", "INVALID_GRID")
+})
+{
+    var key = $"\"{field}\":";
+    foreach (var bad in new[] {
+        "", "null", "{", "{}", "[]", good + "{}", good[..^1] + ",\"extra\":1}",
+        "{" + key + "null}", "{" + key + "[]}", good.Replace(key, key + "null," + key),
+        good.Replace(key, $"\"{field.ToUpperInvariant()}\":"), good.Replace(key, "\"\\ud800\":"),
+        good.Replace("\"step\":1", "\"step\":1,\"day\":null"),
+        good.Replace("\"step\":1", "\"step\":\"1\""),
+        good.Replace("\"step\":1", "\"step\":true"),
+        good.Replace("\"step\":1", "\"step\":1.0"), good.Replace(",\"step\":1", ""),
+        good.Replace("\"min\":5", "\"min\":-99,\"min\":5"),
+        good.Replace("\"min\":5", "\"mi\\u006e\":-99,\"min\":5"),
+        good.Replace("\"min\":5", "\"Min\":5"), good.Replace("\"sma\"", "\"\\ud800\""),
+        good.Replace("\"sma\"", "null"), good.Replace("\"sma\"", "\"invalid\"")
+    }) Check((await Call(route, 400, body: bad)).GetProperty("error").GetString() == error);
+    await Call(route, 415, body: good, contentType: "text/plain");
+    await Call(route, 400, body: good, contentType: "application/json; charset=unknown");
+}
 foreach (var bad in new[] {
-    "null", "{", "{}", Body(request)[..^1] + ",\"budget\":1}", Body(request)[..^1] + ",\"extra\":1}",
-    Body(request).Replace("\"sma\"", "null"), Body(request).Replace("\"sma\"", "\"invalid\""),
+    ui.Replace(jobId, Guid.Empty.ToString()), ui.Replace(jobId, "bad-id"),
+    ui.Replace("\"id\":", $"\"id\":\"{jobId}\",\"id\":"),
+    JsonSerializer.Serialize(new Request(Guid.Parse(jobId), Spec.Research("2024-01-01")), Study.Format)
+}) await Call(submit, 400, body: bad);
+Check(db.Count == 0 && !Directory.Exists(Path.Combine(storage.Root, "studies")));
+foreach (var bad in new[] {
+    Body(request)[..^1] + ",\"budget\":1}", Body(request).Replace("\"budget\":1", "\"budget\":\"1\""),
     Body(request with { Budget = 2 }), Body(request with { Dataset = "../file" }),
     Body(request with { Passport = request.Passport with { Step = 0 } }),
     Body(request with { Passport = request.Passport with { Day = "2024-01-01" } }),
     Body(request with { Passport = request.Passport with { Family = "combined", Max = 120 } })
 }) await Call(create, 400, body: bad);
 await Call(create, 409, body: Body(request with { Dataset = new string('0',64) }));
-var validation = new Study(new Spec("validation","ALL","all",20,120,10),
-    Pin("vision-spot/validation-2021-2023/v1", true), 36);
+var fixedGrid = new Spec("validation","ALL","all",20,120,10);
+var validationJob = JsonSerializer.Serialize(new Request(Guid.NewGuid(), fixedGrid), Study.Format);
+Check((await Call(submit, 409, body: validationJob)).GetProperty("error").GetString() == "NO_DATA");
+var validation = new Study(fixedGrid, Pin("vision-spot/validation-2021-2023/v1", true), 36);
+db.RefuseSubmission = true;
+Check((await Call(submit, 409, body: ui)).GetProperty("error").GetString() == "BUSY");
+db.RefuseSubmission = false;
+Check((await Call(submit, 200, body: ui, contentType: "application/json; charset=utf-8"))
+    .GetProperty("id").GetString() == jobId);
+Check(db.Count == 1 && db.Job?.Dataset == version && Study.StoredSpec(db.Job.Spec) == request.Passport);
+await Call(submit, 200, body: validationJob);
+Check(db.Count == 2 && db.Job?.Dataset == validation.Dataset && Study.StoredSpec(db.Job.Spec) == fixedGrid);
+db.Job = null;
+db.Count = 0;
 await Call(create, 400, body: Body(validation with { Budget = 35 }));
 await Call(create, 200, body: Body(validation));
 var responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
