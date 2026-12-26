@@ -68,18 +68,20 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
         spec = row["spec"]
         claimed = spec.get("day") if spec["mode"] == "research" else None
         day = by_id.get(row["id"])
-        if day is None and claimed not in days:
+        in_window = day is not None or claimed in days
+        error = f"PILOT_REGISTRY_MISMATCH {day or claimed}" if in_window else "PILOT_REGISTRY_CUTOFF"
+        created = morning.timestamp(row["created_at"], error)
+        updated = morning.timestamp(row["updated_at"], error)
+        morning.require(created <= updated <= now, error)
+        if not in_window:
             continue
-        error = f"PILOT_REGISTRY_MISMATCH {day or claimed}"
         morning.require(day == claimed and day not in selected, error)
         result = ledger["results"].get(row["fingerprint"])
         job = {key: row[key] for key in ("id", "dataset", "state", "attempts", "progress", "error")}
-        job.update(created=morning.timestamp(row["created_at"], error),
-                   updated=morning.timestamp(row["updated_at"], error),
+        job.update(created=created, updated=updated,
                    digest=result["digest"] if result else None,
                    variants=len(result["rows"]) if result else 0)
         morning.require(job["created"].astimezone(morning.NSK).date().isoformat() == day
-                        and job["updated"] <= now
                         and (job["state"] != "completed" or job["error"] is None), error)
         morning_calendar.check_attempt(job, None, error)
         if result is not None:
@@ -88,6 +90,11 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
             stamp = morning.timestamp(published[row["fingerprint"]], error)
             morning.require(stamp == job["updated"], error)
         selected[day] = job
+    # Non-night jobs can reuse an existing result. Check its publication time
+    # independently, without imposing the night-only transaction equality.
+    for stamp in published.values():
+        morning.require(morning.timestamp(stamp, "PILOT_REGISTRY_CUTOFF") <= now,
+                        "PILOT_REGISTRY_CUTOFF")
     info = dict(sha256=ledger["registry"], jobs=len(archive["jobs"]), inWindow=len(selected))
     if previous is not None:
         info["previousSha256"] = prior_digest
