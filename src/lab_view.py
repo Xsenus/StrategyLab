@@ -234,7 +234,7 @@ def pinned_legacy_test(pins, key, report):
                 and compact(job["spec"]) == compact(report["spec"]))
 
 
-def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
+def render(root, ids, demo=False, *, decision=None, output=None, morning=None, producer_commit=None):
     require((ids or morning is not None) and len(ids) == len(set(ids)), "VIEW_SELECTION")
     ids = list(ids)
     morning_data = None
@@ -276,8 +276,22 @@ def render(root, ids, demo=False, *, decision=None, output=None, morning=None):
         return (SOURCE / ("lab_view." + extension)).read_text(encoding="utf-8")
 
     mark = (ROOT / "apps/StrategyLab.Web/wwwroot/mark.svg").read_text(encoding="utf-8")
+    # Old portable kits reproduce the original page byte for byte. Add the
+    # replay command only when an operator supplies a verified source revision.
+    script, hook = source("js"), ""
+    if producer_commit is not None:
+        from explain_validation import producer
+        validation = [r for r in reports.values() if r["spec"]["mode"] == "validation"]
+        require(validation, "VIEW_VALIDATION")
+        for report in validation:
+            producer(producer_commit, report)
+        helper = ROOT / "apps/StrategyLab.Web/wwwroot/validation-command.js"
+        script = helper.read_text(encoding="utf-8") + "\n" + script
+        hook = ('\n  offerValidationReplay($("checks"), run.spec.mode, run.dataset, pack.digest, r.id, '
+                + json.dumps(producer_commit) + ');')
+    script = script.replace("/* VALIDATION_REPLAY */", hook)
     page = (source("html").replace("<!-- MARK -->", mark)
-            .replace("/* STYLE */", source("css")).replace("/* SCRIPT */", source("js"))
+            .replace("/* STYLE */", source("css")).replace("/* SCRIPT */", script)
             .replace("/* COMPARISON */", (SOURCE / "lab_comparison.js").read_text(encoding="utf-8"))
             .replace("/* NIGHT */", (SOURCE / "lab_night.js").read_text(encoding="utf-8"))
             .replace("SERIES_DATA", compact(data).decode().replace("<", "\\u003c")))
@@ -302,12 +316,13 @@ def main():
     parser.add_argument("--morning", nargs=3, metavar=("DAY", "STATE", "SHA256"),
                         help="Rebuild the selected morning from a pinned local /api/state response")
     parser.add_argument("--output", type=Path, help="New HTML file outside the data root")
+    parser.add_argument("--producer-commit", help="Verify a full Git revision and include validation replay commands")
     parser.add_argument("--decision", nargs=3, metavar=("SCOPE", "PACKET", "RECEIPT"),
                         help="Attach a verified refusal or human review, including the reviewer's name")
     args = parser.parse_args()
     try:
         print(json.dumps(render(args.root, args.series, args.demo, decision=args.decision,
-                                output=args.output, morning=args.morning)))
+                                output=args.output, morning=args.morning, producer_commit=args.producer_commit)))
         return 0
     except (OSError, KeyError, TypeError, ValueError, OverflowError, AttributeError, RecursionError, sqlite3.Error) as error:
         print(str(error) if isinstance(error, DataError) else "VIEW_INPUT", file=sys.stderr)

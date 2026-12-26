@@ -793,6 +793,7 @@ function details() {
  <p>${escape(report.source)}. Время UTC, суммы в USDT. Начальный капитал 10 000 USDT. На последнем закрытии выполнена переоценка.</p>
  <a class="link" download="${demoReport() ? "DEMO-" : ""}${r.id}.json" href="/api/jobs/${run.id}/variants/${r.id}">Скачать дневные цены, капитал и сделки в JSON</a>`,
   );
+  offerValidationReplay($("content").querySelector(".stats"), report.spec.mode, report.dataset, run.digest, r.id);
   $("tradeCsv").onclick = () =>
     csv(r.id + "-trades", d.trades, [
       "signal",
