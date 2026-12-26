@@ -17,15 +17,6 @@ def task(action, root, source, anchor):
     obs.ensure(source in ("synthetic", "local"), "OBS_SOURCE")
     obs.ensure(root.is_absolute() and not root.drive.startswith("\\\\") and
                not str(root).startswith("//") and ".." not in root.parts, "OBS_PATH")
-    try:
-        dataset._release_parents(root)
-        dataset._release_entry(root, folder=True)
-        dataset._release_entry(root / "calendar.sqlite3")
-    except FileNotFoundError as exc:
-        raise DataError("OBS_NOT_STARTED") from exc
-    except DataError as exc:
-        raise DataError("OBS_PATH") from exc
-
     result = dict(mode="DEMO", accepted=False, source=source, anchor=anchor)
     if action == "check":
         with obs.connection(root, read_only=True) as db:

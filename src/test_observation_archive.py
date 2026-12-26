@@ -149,6 +149,70 @@ class CalendarRecovery(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "OBS_ARCHIVE_FILES"):
             archive.execute("verify-backup", self.copy, self.registration)
 
+    def test_links_are_refused_for_journals_sidecars_and_archives(self):
+        original = self.source / "calendar.sqlite3"
+        saved = original.read_bytes()
+        for path, target in ((original, self.base / "alias"),
+                             (self.source / "calendar.sqlite3-journal", self.base / "another")):
+            if path != original:
+                path.write_bytes(b"external")
+            target.hardlink_to(path)
+            for action in (lambda: obs.start(self.source, "synthetic"),
+                           lambda: obs.report(self.source), lambda: obs.observe(self.source),
+                           lambda: archive.execute("backup", self.source, self.registration, self.copy)):
+                with self.assertRaisesRegex(DataError, "OBS_PATH"):
+                    action()
+            self.assertEqual(original.read_bytes(), saved)
+            self.assertFalse(self.copy.exists())
+            target.unlink()
+            if path != original:
+                self.assertEqual(path.read_bytes(), b"external")
+                path.unlink()
+        self.save()
+        (self.base / "copy-alias").hardlink_to(self.file)
+        with self.assertRaisesRegex(DataError, "OBS_ARCHIVE_FILES"):
+            archive.execute("restore", self.copy, self.registration, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_redirected_folder_is_refused_before_creation_or_recovery(self):
+        redirect = self.base / "redirect"
+        try:
+            redirect.symlink_to(self.source, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Directory symlink unavailable: {exc}")
+        before = inventory(self.source)
+        for action in (lambda: obs.start(redirect / "nested", "synthetic"),
+                       lambda: obs.observe(redirect),
+                       lambda: archive.execute("backup", redirect, self.registration, self.copy),
+                       lambda: archive.execute("backup", self.source, self.registration, redirect / "copy")):
+            with self.assertRaisesRegex(DataError, "OBS_PATH"):
+                action()
+        self.assertEqual(inventory(self.source), before)
+        self.assertFalse(self.copy.exists())
+
+    def test_noncanonical_journal_cannot_be_used_then_fail_on_backup(self):
+        raw = encode(self.spec)
+        for body in (raw + b" ", raw.replace(b"10000.0", b"10000.000000000000001"),
+                     b"[" * 1500 + b"]" * 1500):
+            self.assertNotEqual(body, raw)
+            with obs.connection(self.source) as db:
+                db.execute("UPDATE pilot SET spec=?, head=?", (body, sha(body)))
+            with self.assertRaisesRegex(DataError, "OBS_SPEC"):
+                obs.observe(self.source)
+            with self.assertRaisesRegex(DataError, "OBS_SPEC"):
+                archive.execute("backup", self.source, sha(body), self.copy)
+            self.assertFalse(self.copy.exists())
+
+    def test_rehashed_noncanonical_event_is_refused_at_read_time(self):
+        obs.observe(self.source)
+        with obs.connection(self.source) as db:
+            payload = db.execute("SELECT payload FROM event").fetchone()[0] + b" "
+            digest = sha(self.registration.encode() + payload)
+            db.execute("UPDATE event SET payload=?, digest=?", (payload, digest))
+            db.execute("UPDATE pilot SET head=?", (digest,))
+        with self.assertRaisesRegex(DataError, "OBS_EVENT"):
+            obs.report(self.source)
+
     def test_missing_or_damaged_database_is_not_recreated_or_exported(self):
         absent = self.base / "absent"
         absent.mkdir()
