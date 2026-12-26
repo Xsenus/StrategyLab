@@ -61,6 +61,21 @@ class LabView(unittest.TestCase):
         (self.root / "SYNTHETIC-DEMO.txt").touch()
         self.assertTrue(render(self.root, [self.key])["demo"])
 
+    def test_output_never_writes_inside_or_over_inputs(self):
+        target = self.root.parent / (self.root.name + ".html")
+        self.addCleanup(target.unlink, missing_ok=True)
+        with self.assertRaisesRegex(DataError, "VIEW_HTML_PATH"):
+            render(self.root, [self.key], output=self.root / "report.html")
+        with self.assertRaisesRegex(DataError, "VIEW_HTML_PATH"):
+            render(self.root, [self.key], output=target.with_suffix(".json"))
+        result = render(self.root, [self.key], output=target)
+        self.assertEqual(result["html"], str(target))
+        self.assertFalse((self.root / "views").exists())
+        with self.assertRaisesRegex(DataError, "VIEW_HTML_EXISTS"):
+            render(self.root, [self.key], output=target)
+        with self.assertRaisesRegex(DataError, "VIEW_SCOPE"):
+            render(self.root, [self.key], True, decision=("research", "a" * 64, "b" * 64))
+
     def test_require_exact_series_ids_and_nonempty_selection(self):
         for ids in ([], [self.key] * 2, ["../summary"], ["a" * 63], [self.key.upper()]):
             with self.subTest(ids=ids), self.assertRaises(DataError):

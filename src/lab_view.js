@@ -47,6 +47,7 @@ function init() {
     }
   }
   for (const title of new Set(items.map(x => x.verdict))) $("status").add(new Option(title, title));
+  initComparison(source.decision);
   $("scope").textContent = "Серий — " + source.series.length + "   ·   Вариантов — " + items.length +
     "   ·   Дневные свечи UTC";
   $("filters").onchange = filter;

@@ -149,3 +149,48 @@ summary:hover { text-decoration: underline }
   dialog h2 { font-size: 16px }
   .downloads button { width: 100% }
 }
+
+/* Validation comparisons and independently pinned decisions. */
+#sections { display: flex; margin: -6px 0 22px; gap: 22px; border-bottom: 1px solid var(--line) }
+#sections button { padding: 0 2px 9px; background: none; border: 0; border-radius: 0; color: var(--muted) }
+#sections button[aria-pressed="true"] { color: var(--blue); box-shadow: 0 3px var(--blue) }
+#comparison, #decision { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; align-items: start }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 24px 0 30px }
+#comparison p, #decision p { margin-top: 9px }
+#periods { margin: 16px 0 }
+#periods > div { display: grid; grid-template-columns: 94px 1fr 64px; gap: 3px 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line) }
+#periods span { grid-row: span 2 }
+#periods b { text-align: right; font-size: 13px }
+.diverging { height: 12px; background: #f2f5fa; position: relative; border-radius: 2px }
+.diverging:before { content: ""; position: absolute; left: 50%; height: 18px; top: -3px; width: 1px; background: #a9bbd6 }
+.diverging i { height: 100%; position: absolute; border-radius: 2px; background: #3157de }
+.diverging ~ .diverging i { background: repeating-linear-gradient(120deg,#277e71 0 4px,#5aa799 4px 6px) }
+#compareMetrics { margin: 18px 0 }
+#compareMetrics > div { display: grid; grid-template-columns: 1.2fr 1fr 1fr; padding: 11px 0; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+#compareMetrics span { color: var(--muted) }
+#compareMetrics b { text-align: right }
+#compareMetrics > div:first-child b:nth-child(2) { color: var(--blue) }
+#compareMetrics > div:first-child b:last-child { color: #216d62 }
+#compareActions { margin-top: 20px }
+.locked { background: #fff4d3; color: #80530c; padding: 5px 10px; font-size: 13px; font-weight: 600; border-radius: 7px }
+#decisionTitle { margin: 6px 0 12px; font-size: 25px }
+#decisionMetrics dd { font-size: 15px }
+#decisionPins { grid-template-columns: 1fr; gap: 8px }
+#decisionPins dd { font: 12px/1.55 ui-monospace, monospace }
+#decisionReason, #observations p { overflow-wrap: anywhere }
+#observations > div { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 9px; padding: 13px 0; border-bottom: 1px solid var(--line) }
+#observations > div button { color: var(--blue); border: none; text-align: left; padding: 0 }
+#observations > div span { color: var(--muted); font-size: 13px }
+#observations > div p { grid-column: 1/-1; margin: 2px 0 }
+#observations > button { margin-top: 16px }
+@media (max-width: 1040px) {
+  #comparison, #decision { grid-template-columns: minmax(0,1fr) }
+}
+@media (max-width: 600px) {
+  #sections { gap: 14px; font-size: 13px }
+  .choices { grid-template-columns: 1fr; margin: 12px 0 22px }
+  #periods > div { font-size: 12px; grid-template-columns: 74px 1fr 54px; column-gap: 6px }
+  #compareMetrics > div { grid-template-columns: 1fr 1fr; font-size: 13px; gap: 5px 12px }
+  #compareMetrics span { grid-column: span 2 }
+  #compareMetrics b:nth-child(2) { text-align: left }
+}

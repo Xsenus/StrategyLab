@@ -39,6 +39,20 @@ class IndependentReview(DecisionFixture, unittest.TestCase):
                          independent_human=True, decision="INSUFFICIENT", reason="Нет оценки цены исполнения",
                          checks={key: dict(result="UNCERTAIN", comment="Учебный пример") for key in review.CHECKS})
 
+    def test_portable_decision_requires_matching_series_and_downloadable_exact_receipt(self):
+        from lab_view import decision_evidence
+        saved = review.record(self.root, self.pin, "demo", self.form)
+        pins = ("demo", self.pin, saved["receipt"])
+        with self.assertRaisesRegex(DataError, "VIEW_BINDING"):
+            decision_evidence(self.root, {}, pins)
+        reports = {saved["search"]: self.summary}
+        entry = decision_evidence(self.root, reports, pins)
+        self.assertEqual(sha(entry["entry"].encode()), pins[2])
+        self.assertEqual(json.loads(entry["entry"])["reviewer"], self.form["reviewer"])
+        self.assertEqual(entry["bars"], 39420)
+        with self.assertRaises(DataError):
+            decision_evidence(self.root, reports, ("demo", self.pin, "0" * 64))
+
     def issue(self, *args):
         body = encode(self.samples)
         self.summary["bootstrap"] = sha(body)
