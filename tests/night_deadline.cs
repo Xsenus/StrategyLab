@@ -1,4 +1,5 @@
-// Disposable console with the production Nightly and QueueGate. No DB, scheduler or worker.
+// Use the real Spec and Request while keeping the local Storage substitute.
+global using Contracts;
 using System.Text.Json;
 
 string phase = Probe.Exercise ?? args.Single();
@@ -43,16 +44,6 @@ static class Probe
         if (Exercise == "deadline") Timer.Cancel();
         token.ThrowIfCancellationRequested();
     }
-}
-
-sealed record Spec(string Day)
-{
-    internal static Spec Research(string day) => new(day);
-}
-
-sealed record Request(Guid Id, Spec Spec)
-{
-    internal static Guid ResearchId(string day) => Guid.Empty;
 }
 
 sealed record Work(string Digest);

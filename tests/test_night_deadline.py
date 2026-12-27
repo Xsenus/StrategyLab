@@ -5,10 +5,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 WEB = Path(__file__).resolve().parents[1] / "apps/StrategyLab.Web"
+sys.path.insert(0, str(WEB.parents[1] / "checks"))
+from night_audit import daily_id  # noqa: E402
 
 
 class NightDeadline(unittest.TestCase):
@@ -34,6 +37,10 @@ class NightDeadline(unittest.TestCase):
         # The marker follows the job's Novosibirsk day, already Feb 29 at 19:00 UTC.
         source = source.replace("DateTimeOffset.UtcNow", "new DateTimeOffset(2020,2,28,19,0,0,TimeSpan.Zero)")
         (cls.root / "Nightly.cs").write_text(source, encoding="utf-8")
+        # A separate namespace keeps the real request ID without pulling in
+        # the production Storage class in place of the cancellable test double.
+        contracts = (WEB / "Contracts.cs").read_text(encoding="utf-8")
+        (cls.root / "Contracts.cs").write_text("namespace Contracts;\n" + contracts, encoding="utf-8")
         shutil.copyfile(WEB / "NightOrigin.cs", cls.root / "NightOrigin.cs")
         shutil.copyfile(WEB / "QueueGate.cs", cls.root / "QueueGate.cs")
         shutil.copyfile(WEB.parent / "StrategyLab.Data/SnapshotFiles.cs", cls.root / "SnapshotFiles.cs")
@@ -84,10 +91,12 @@ class NightDeadline(unittest.TestCase):
                 path.write_bytes(b"ignore" if marker == "nonempty" else b"")
                 if marker == "hardlink":
                     os.link(path, base / "other")
-            receipt = base / "night-origin" / database / "00000000-0000-0000-0000-000000000000.json"
-            if phase == "occupied":
+            # Locate the receipt independently with the offline audit's calendar.
+            receipt = base / "night-origin" / database / f"{daily_id('2020-02-29')}.json"
+            previous = receipt.with_name(f"{daily_id('2020-02-28')}.json")
+            if phase in ("occupied", "previous"):
                 receipt.parent.mkdir(parents=True)
-                receipt.write_bytes(b"old")
+                (receipt if phase == "occupied" else previous).write_bytes(b"old")
             args = ["--nightly"]
             if launcher:
                 args.extend(("--launcher", str(os.getpid())))
@@ -100,7 +109,10 @@ class NightDeadline(unittest.TestCase):
             elif phase in ("replay", "existing") or not launcher:
                 self.assertFalse(receipt.exists())
             elif database in ("strategylab_dev", "strategylab_test"):
-                self.assertEqual(json.loads(receipt.read_bytes())["pid"], os.getpid())
+                saved = json.loads(receipt.read_bytes())
+                self.assertEqual((saved["id"], saved["pid"]), (receipt.stem, os.getpid()))
+            if phase == "previous":
+                self.assertEqual(previous.read_bytes(), b"old")
             if marker in ("ready", "nonempty", "hardlink", "stale"):
                 self.assertEqual(path.read_bytes(), b"ignore" if marker == "nonempty" else b"")
             return result.stdout.splitlines()[-2:]
@@ -111,6 +123,10 @@ class NightDeadline(unittest.TestCase):
                 self.assertEqual(self.handoff(state), ["exit=0 inserts=1 claims=1 runs=1",
                                                        "delays=2 firstClaimMs=90000"])
 
+    def test_only_a_receipt_for_the_same_novosibirsk_day_blocks_handoff(self):
+        self.assertEqual(self.handoff("previous")[-1], "delays=2 firstClaimMs=90000")
+        self.assertEqual(self.handoff("occupied")[-1], "delays=0 firstClaimMs=0")
+
     def test_handoff_keeps_polling_stop_completion_and_the_original_budget(self):
         for phase, code in (("completed", 0), ("cancelled", 0), ("failed", 3), ("stop", 6), ("deadline", 5)):
             with self.subTest(phase=phase):
@@ -118,7 +134,7 @@ class NightDeadline(unittest.TestCase):
                                                        "delays=1 firstClaimMs=-1"])
 
     def test_only_a_new_development_job_with_its_own_receipt_gets_priority(self):
-        for phase, options in (("replay", {}), ("existing", {}), ("occupied", {}),
+        for phase, options in (("replay", {}), ("existing", {}),
                                ("queued", dict(launcher=False)), ("queued", dict(database="strategylab_test")),
                                ("queued", dict(database="unknown"))):
             with self.subTest(phase=phase, options=options):
