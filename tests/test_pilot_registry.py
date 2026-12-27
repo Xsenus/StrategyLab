@@ -300,6 +300,25 @@ class PilotRegistryTests(unittest.TestCase):
                               fingerprint=None))
         self.review("PILOT_REGISTRY_MISMATCH 2026-11-02")
 
+    def test_failed_or_cancelled_job_can_reset_progress_only_after_reissue(self):
+        day = FIRST.date() + DAY
+        self.add(1, state="running", attempts=1, progress=95, variants=0, digest=None,
+                 updated="2026-11-01T19:58:00Z")
+        final = dict(self.final, id=morning.night_id(day), spec=dict(morning.NIGHT, day=str(day)),
+                     fingerprint=None, created_at="2026-11-01T19:00:00Z")
+        self.jobs.append(final)
+        for state, error in (("failed", "DISK_BUSY"), ("cancelled", None)):
+            with self.subTest(state=state):
+                final.update(state=state, error=error, attempts=1, progress=1,
+                             updated_at="2026-11-01T19:58:00.000001Z")
+                self.review("PILOT_REGISTRY_MISMATCH 2026-11-02")
+                final.update(progress=95)
+                self.assertEqual(self.review()["calendar"][1]["registryLink"], "INTERMEDIATE_ONLY")
+                final.update(attempts=2, progress=1, updated_at="2026-11-01T19:58:30Z")
+                self.review("PILOT_REGISTRY_MISMATCH 2026-11-02")
+                final.update(updated_at="2026-11-01T19:58:30.000001Z")
+                self.assertEqual(self.review()["calendar"][1]["registryLink"], "INTERMEDIATE_ONLY")
+
     def test_terminal_failure_and_all_earlier_updates_must_match(self):
         day = FIRST.date() + DAY
         failed = dict(self.final, id=morning.night_id(day), spec=dict(morning.NIGHT, day=str(day)),

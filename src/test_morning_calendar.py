@@ -260,10 +260,17 @@ class CalendarTests(CalendarFixture, unittest.TestCase):
                 self.review()
 
     def test_tied_pulses_keep_the_highest_progress_until_reissue(self):
-        self.add(0, -TICK, "running", progress=95, updated="2020-02-14T19:58:00Z")
-        self.add(0, TICK, "running", progress=1, updated="2020-02-15T02:58:00+07:00")
-        self.assertEqual(self.review()["calendar"][0]["status"], "INCOMPLETE")
+        for offset in (-TICK, TICK):
+            self.entries.clear()
+            self.add(0, offset, "running", progress=95, updated="2020-02-14T19:58:00Z")
+            self.add(0, -offset, "running", progress=1, updated="2020-02-15T02:58:00+07:00")
+            with self.subTest(high_first=offset == -TICK):
+                self.assertEqual(self.review()["calendar"][0]["status"], "INCOMPLETE")
         self.add(0, status="running", progress=1, updated="2020-02-14T19:58:00.000001Z")
+        with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+            self.review()
+        self.entries.pop()
+        self.add(0, status="running", attempts=2, progress=1, updated="2020-02-14T19:58:30Z")
         with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
             self.review()
         self.entries.pop()
