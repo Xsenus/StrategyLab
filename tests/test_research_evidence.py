@@ -79,6 +79,41 @@ class ResearchEvidence(unittest.TestCase):
             changed = ["0"*64 if v == self.dev["development"][1] else v for v in args]
             self.assertEqual(self.command(changed, 2), "DIGEST_MISMATCH")
 
+    def test_development_rejects_reissued_incomplete_receipt_and_changed_proof(self):
+        file = self.root / evidence.intake.RECEIPT
+        orig = file.read_bytes()
+        partial = json.loads(orig)
+        partial.pop("archives")
+        raw = vision.encode(partial)
+        with patch.object(evidence.m1_review, "review", side_effect=AssertionError("calculation")):
+            try:
+                file.write_bytes(raw)
+                altered = [vision.sha(raw) if v == self.receipt else v for v in self.args]
+                self.assertEqual(self.command(altered, 2), "INTAKE_RECEIPT")
+            finally:
+                file.write_bytes(orig)
+            checksum = next((self.root / "archives").glob("*/*.CHECKSUM"))
+            raw = checksum.read_bytes()
+            try:
+                checksum.write_bytes(raw + b" ")
+                self.assertEqual(self.command(self.args, 2), "RESEARCH_SOURCE")
+            finally:
+                checksum.write_bytes(raw)
+
+    def test_prepare_refuses_git_root_or_empty_packet_before_writing(self):
+        args = ["prepare", *self.args[1:-4]]
+        path, pin = self.inputs["validation"]
+        with patch.object(evidence.history, "backtest", side_effect=AssertionError("publication")):
+            self.assertEqual(self.command(args + ["--validation", str(path), pin, "--packet", ""], 2),
+                             "RESEARCH_OPTIONS")
+            for folder in (self.root, self.root / "reports", self.root / "reports" / "lean"):
+                marker = folder / ".git"
+                try:
+                    marker.write_text("gitdir: fictional")
+                    self.assertEqual(self.command(args, 2), "INTAKE_GIT")
+                finally:
+                    marker.unlink()
+
     def test_validation_requires_the_same_snapshot_and_reproduces_the_complete_packet(self):
         root = self.root
         version = dataset.latest(root / "validation")
