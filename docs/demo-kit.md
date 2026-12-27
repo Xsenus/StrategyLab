@@ -44,7 +44,7 @@ $packed | Select-Object status,zipSha256,controlsSha256,manifestSha256,files
 
 ## Проверка на другой машине
 
-Понадобятся та же версия проекта, Python и зависимости. Сборка .NET при проверке копии не запускается. Используйте отдельно полученные `zipSha256` и `controlsSha256`. Перед распаковкой проверьте хеш ZIP. Только после проверки содержимого открывайте HTML.
+Понадобятся та же версия проекта, Python и зависимости. Сборка .NET при проверке копии не запускается. Используйте отдельно полученные `zipSha256` и `controlsSha256`. Для [установки на Windows без сети](offline-control.md#развернуть-лабораторию-на-windows-x64-без-сети) заранее подготовьте локальные пакеты. Сохраняйте содержимое переданного каталога неизменным. Перед распаковкой проверьте хеш ZIP. Только после проверки содержимого открывайте HTML.
 
 ```powershell
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
@@ -52,7 +52,9 @@ $zip = (Get-Item -LiteralPath (Read-Host 'Полученный ZIP')).FullName
 $expected = Read-Host 'SHA-256 ZIP из описи отправителя'
 $pin = Read-Host 'SHA-256 controls.json из описи отправителя'
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'ZIP изменён' }
-$copy = Join-Path (Split-Path -Parent $zip) ("copy-" + [guid]::NewGuid())
+$base = (Get-Item -LiteralPath (Read-Host 'Отдельная приватная папка вне комплекта, истории и Git')).FullName
+$copy = Join-Path $base ("copy-" + [guid]::NewGuid())
+if (Test-Path -LiteralPath $copy) { throw 'Выберите свободный путь' }
 & $python -I -B -m zipfile -e $zip $copy
 if ($LASTEXITCODE -ne 0) { throw 'Распаковка не удалась' }
 & $python -I -B checks/demo_kit.py verify --root $copy --sha256 $pin
