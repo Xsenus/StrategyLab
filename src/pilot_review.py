@@ -56,13 +56,13 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     raw = verified(path, require_id(digest))
     earlier = verified(previous, require_id(prior_digest)) if previous is not None else None
     tools = ledger_tools()
-    from registry_backup import NightIdentityError, RegistryClockError
+    from registry_backup import RegistryClockError, RegistryJobError
 
     by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
     days = set(by_id.values())
     try:
         ledger = tools.build(root, raw, declarations, previous=earlier)
-    except (NightIdentityError, RegistryClockError) as exc:
+    except RegistryJobError as exc:
         day = by_id.get(exc.job_id, exc.day)
         if exc.registry_location.get("archive") == "current" and day in days:
             raise DataError(f"PILOT_REGISTRY_MISMATCH {day}") from exc
