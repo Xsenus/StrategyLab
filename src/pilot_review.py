@@ -97,7 +97,7 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     from registry_backup import NightIdentityError, RegistryClockError
 
     by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
-    days = set(by_id.values())
+    days = {d["day"]: d["checks"] for d in reports["calendar"]}
     try:
         ledger = tools.build(root, raw, declarations, previous=earlier)
     except (NightIdentityError, RegistryClockError) as exc:
@@ -137,8 +137,17 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
             # A unique night inserts a fresh row with now() at transaction
             # start. The fenced update samples clock_timestamp() later.
             stamp = morning.timestamp(published[row["fingerprint"]], error)
-            earliest = created + morning_calendar.MIN_REISSUE * (job["attempts"] - 1)
-            morning.require(earliest <= stamp <= updated, error)
+            morning.require(stamp <= updated, error)
+            # Runner awaits its last Pulse before Complete starts. Every
+            # reissue since a previous pulse must also fit *before* now(),
+            # even when a stale running receipt was read after completion.
+            publication = dict(job, updated=stamp)
+            morning_calendar.check_attempt(publication, None, error)
+            for check in days[day]:
+                saved = check["job"]
+                if saved is not None and saved["state"] == "running":
+                    pulse = dict(saved, updated=morning.timestamp(saved["updated"], error))
+                    morning_calendar.check_attempt(publication, pulse, error)
         selected[day] = job
     # Non-night jobs can reuse an existing result. Check its publication time
     # independently, without imposing the night-only lower bound.

@@ -199,6 +199,38 @@ class PilotRegistryTests(unittest.TestCase):
                  updated="2026-10-31T19:59:30Z")
         self.review(date_error)
 
+    def test_publication_requires_an_expiry_per_reissue_after_each_observed_pulse(self):
+        # An older snapshot can be read after the terminal receipt. Neither
+        # observation order nor a later finish relaxes the publication bound.
+        cases = (
+            (2, "02:59:00", "19:59:30", "19:59:30.000001"),
+            (3, "02:58:40", "19:59:40.000001", "19:59:40.000002"),
+        )
+        for attempts, pulse, premature, first in cases:
+            with self.subTest(attempts=attempts), patch.dict(self.jobs[0], attempts=attempts):
+                self.entries.clear()
+                self.add(delay=-1, attempts=attempts)
+                self.add(state="running", attempts=1, progress=90, digest=None, variants=0,
+                         updated=f"2026-11-01T{pulse}+07:00")
+                self.add(delay=1, state="running", attempts=1, progress=20, digest=None, variants=0,
+                         updated="2026-10-31T19:02:00Z")
+                with patch.dict(self.results[0], created_at=f"2026-10-31T{premature}Z"):
+                    self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
+                with patch.dict(self.results[0], created_at=f"2026-10-31T{first}Z"):
+                    result = self.review()
+                    self.assertEqual(result["timelyTogether"], 1)
+                    self.assertEqual(result["calendar"][0]["registryLink"], "TERMINAL_MATCH")
+
+    def test_publication_may_coincide_with_last_pulse_but_must_not_precede_it(self):
+        self.add(state="running", attempts=2, progress=90, digest=None, variants=0,
+                 updated="2026-10-31T19:59:50Z")
+        with patch.dict(self.results[0], created_at="2026-10-31T19:59:49.999999Z"):
+            self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
+        with patch.dict(self.results[0], created_at="2026-10-31T19:59:50Z"):
+            result = self.review()
+            self.assertEqual(result["calendar"][0]["registryLink"], "INTERMEDIATE_ONLY")
+            self.assertEqual(result["timelyTogether"], 0)
+
     def test_retry_window_for_interrupted_third_lease_and_cancel_before_first_claim(self):
         day = FIRST.date() + DAY
         job = dict(self.final, id=morning.night_id(day), spec=dict(morning.NIGHT, day=str(day)),
