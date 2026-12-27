@@ -110,6 +110,91 @@ class RegistryEvidence(unittest.TestCase):
                 evidence.review(*dev, *drill, archive_digest=wrong)
         self.assertEqual(self.archive.read_bytes(), self.raw)
 
+    def test_offline_review_rejects_more_restored_results_than_jobs(self):
+        dev = self.capture("dev", DEV)
+        folder, _ = self.capture("drill", TEST, "drill")
+        path = folder / evidence.RECEIPT
+        item = json.loads(path.read_bytes())
+        item["restored"]["results"] = 2
+        path.write_bytes(encode(item))
+        with self.assertRaisesRegex(DataError, "EVIDENCE_ARCHIVE"):
+            evidence.review(*dev, folder, sha(path.read_bytes()), archive_digest=sha(self.raw))
+
+    def test_after_drill_cli_compares_permanent_rows_and_preserves_legacy_output(self):
+        prior = self.capture("before", TEST, "before")
+        dev = self.capture("dev", DEV)
+        drill = self.capture("drill", TEST, "drill")
+        post = self.capture("after", TEST)
+        check = json.loads((post[0] / evidence.RECEIPT).read_bytes())
+        cmd = [sys.executable, "-I", "-B", evidence.__file__, "review",
+               "--dev", dev[0], "--dev-sha256", dev[1], "--before", prior[0], "--before-sha256", prior[1],
+               "--test", drill[0], "--test-sha256", drill[1], "--archive-sha256", sha(self.raw)]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STRATEGYLAB_")}
+        legacy = evidence.review(*dev, *drill, before=prior[0], before_digest=prior[1], archive_digest=sha(self.raw))
+        self.assertFalse(any(k.startswith("after") for k in legacy))
+        result = subprocess.run(cmd + ["--after", post[0], "--after-sha256", post[1]],
+                                capture_output=True, env=env, timeout=20)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        expected = dict(legacy, afterComparison="ROWS_MATCH", afterSha256=post[1],
+                        afterStartedUtc=check["startedUtc"], afterCheckedUtc=check["finishedUtc"])
+        self.assertEqual(json.loads(result.stdout), expected)
+        for extra, code in ((["--after", post[0]], "EVIDENCE_AFTER"),
+                            (["--after-sha256", post[1]], "EVIDENCE_AFTER"),
+                            (["--after", post[0], "--after-sha256", "0" * 64], "DIGEST_MISMATCH")):
+            with self.subTest(extra=extra):
+                result = subprocess.run(cmd + extra, capture_output=True, env=env, timeout=20)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertEqual(json.loads(result.stderr), {"error": code})
+
+    def test_after_requires_a_check_of_test_after_a_drill_even_without_before(self):
+        dev = self.capture("dev", DEV)
+        drill = self.capture("drill", TEST, "drill")
+        post = self.capture("after", TEST)
+        with self.assertRaisesRegex(DataError, "EVIDENCE_AFTER"):
+            evidence.review(*dev, *post, after=post[0], after_digest=post[1])
+        for wrong in (dev, drill, self.capture("before", TEST, "before")):
+            with self.subTest(folder=wrong[0]), self.assertRaisesRegex(DataError, "EVIDENCE_OPERATION"):
+                evidence.review(*dev, *drill, archive_digest=sha(self.raw), after=wrong[0], after_digest=wrong[1])
+        with self.assertRaisesRegex(DataError, "EVIDENCE_ARCHIVE"):
+            evidence.review(*dev, *drill, after=post[0], after_digest=post[1])
+        with patch.object(evidence.subprocess, "run", side_effect=AssertionError):
+            body = evidence.review(*dev, *drill, archive_digest=sha(self.raw), after=post[0], after_digest=post[1])
+        self.assertEqual((body["comparison"], body["afterComparison"]), ("NO_BASELINE", "ROWS_MATCH"))
+        self.assertFalse(body["accepted"] or body["migrationExecutionVerified"])
+        empty = self.capture("empty-drill", TEST, "drill", "empty")
+        check = self.capture("empty-check", TEST, scenario="empty")
+        body = evidence.review(*dev, *empty, archive_digest=sha(self.raw), after=check[0], after_digest=check[1])
+        self.assertEqual((body["comparison"], body["afterComparison"]), ("NO_BASELINE", "INCOMPLETE_BASELINE"))
+
+    def test_reissued_after_receipt_must_match_drill_environment_time_and_rows(self):
+        dev = self.capture("dev", DEV)
+        drill = self.capture("drill", TEST, "drill")
+        end = json.loads((drill[0] / evidence.RECEIPT).read_bytes())["finishedUtc"]
+        folder, _ = self.capture("after", TEST)
+        path = folder / evidence.RECEIPT
+        original = json.loads(path.read_bytes())
+        original["startedUtc"] = end
+
+        def review(item):
+            raw = encode(item)
+            path.write_bytes(raw)
+            return evidence.review(*dev, *drill, archive_digest=sha(self.raw), after=folder, after_digest=sha(raw))
+
+        self.assertEqual(review(original)["afterComparison"], "ROWS_MATCH")
+        for section, key, value, code in (
+            ("permanent", "jobs", 3, "EVIDENCE_ROWS_CHANGED"),
+            ("permanent", "results", 1, "EVIDENCE_ROWS_CHANGED"),
+            ("permanent", "sha256", "0" * 64, "EVIDENCE_ROWS_CHANGED"),
+            ("oids", "devLogin", 999, "EVIDENCE_INSTANCE"),
+            ("build", "structureSha256", "0" * 64, "EVIDENCE_BUILD"),
+            (None, "serverVersionNum", 170009, "EVIDENCE_INSTANCE"),
+            (None, "startedUtc", "2020-03-01T00:00:00.000000Z", "EVIDENCE_CLOCK"),
+        ):
+            changed = deepcopy(original)
+            (changed[section] if section else changed)[key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(DataError, code):
+                review(changed)
+
     def test_current_check_needs_no_previous_migration_or_credentials_for_review(self):
         prior = self.capture("before", TEST, "before", "empty")
         dev = self.capture("dev", DEV)
@@ -197,6 +282,7 @@ class RegistryEvidence(unittest.TestCase):
         for field, key, value, code in (
             ("restored", "sha256", "1" * 64, "EVIDENCE_ARCHIVE"),
             ("restored", "results", 2, "EVIDENCE_ARCHIVE"),
+            ("restored", "jobs", 2, "EVIDENCE_ARCHIVE"),
             ("build", "migrationSha256", "1" * 64, "EVIDENCE_BUILD"),
             ("build", "structureSha256", "1" * 64, "EVIDENCE_BUILD"),
         ):
