@@ -55,10 +55,8 @@ def paths(validation):
 
 
 def read_file(path):
-    require(0 < dataset._release_entry(path).st_size <= vision.LIMIT, "INTAKE_SIZE")
-    with path.open("rb") as stream:
-        data = stream.read(vision.LIMIT + 1)
-    require(0 < len(data) <= vision.LIMIT, "INTAKE_SIZE")
+    data = dataset.bounded_bytes(path, vision.LIMIT, "INTAKE_SIZE")
+    require(data, "INTAKE_SIZE")
     return data
 
 
@@ -175,10 +173,17 @@ def read_receipt(root, pin):
     return saved
 
 
+def bind_statements(saved, statements):
+    for name, (_, pin) in statements.items():
+        require(name in saved["profiles"], "INTAKE_PROFILES")
+        require(saved["profiles"][name]["statementSha256"] == pin, "INTAKE_STATEMENT")
+
+
 def verify(root, pin, statements):
     authorize(statements)
     root = private_path(root)
     saved = read_receipt(root, pin)
+    bind_statements(saved, statements)
     versions = {profile: info["dataset"] for profile, info in saved["profiles"].items()}
     require(encode(inspect_release(root, statements, versions)) == encode(saved), "INTAKE_REPLAY")
     return dict(saved, status="INTAKE_VERIFIED", receiptSha256=pin)

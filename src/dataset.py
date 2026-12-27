@@ -76,6 +76,27 @@ def _release_parents(directory, *, create=False):
             _release_entry(parent, folder=True)
 
 
+def bounded_bytes(path, limit, code):
+    """Check the open descriptor before reading a bounded, regular local file."""
+    _release_parents(path)
+    info = _release_entry(path)
+    if info.st_size > limit:
+        raise DataError(code)
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=opener) as stream:
+        actual = os.fstat(stream.fileno())
+        if (not os.path.samestat(info, actual) or not stat.S_ISREG(actual.st_mode)
+                or actual.st_nlink != 1 or info.st_size != actual.st_size):
+            raise DataError(code)
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise DataError(code)
+    return data
+
+
 def _check_release(directory, names):
     _release_parents(directory)
     _release_entry(directory, folder=True)

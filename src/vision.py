@@ -191,6 +191,8 @@ def decode_page(data, filename, first, validation=False):
             if archive.namelist() != [filename[:-4] + ".csv"]:
                 raise DataError("ZIP_MEMBER")
             info = archive.infolist()[0]
+            if info.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+                raise DataError("ZIP_COMPRESSION")
             if info.file_size > LIMIT:
                 raise DataError("ZIP_SIZE")
             body = archive.read(info).decode("ascii")

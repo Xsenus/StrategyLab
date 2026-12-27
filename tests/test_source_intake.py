@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import zipfile
 import os
 from pathlib import Path
 import sys
@@ -156,6 +157,25 @@ class TestIntake(unittest.TestCase):
         self.assertEqual(self.load(self.both, self.pin(self.both), code=2), "CHECKSUM_MISMATCH")
         self.assertFalse(self.dest.exists() or list(self.base.glob(".intake-*")))
         self.assertTrue(file.read_bytes().endswith(b"!"))
+
+    def test_swapped_file_rejected_before_reading_and_unsupported_compression_fails_closed(self):
+        file = self.folder / "BTCUSDT-1d-2019-01.zip"
+        file.write_bytes(b"one")
+        other = self.base / "replacement"
+        other.write_bytes(b"two")
+        original = os.open
+
+        def replace_before_open(name, flags, *args, **kwargs):
+            other.replace(file)
+            return original(name, flags, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=replace_before_open), \
+                self.assertRaisesRegex(vision.DataError, "INTAKE_SIZE"):
+            intake.read_file(file)
+        with zipfile.ZipFile(file, "w", compression=zipfile.ZIP_LZMA) as z:
+            z.writestr(file.with_suffix(".csv").name, b"wrong data")
+        with self.assertRaisesRegex(vision.DataError, "ZIP_COMPRESSION"):
+            vision.decode_page(file.read_bytes(), file.name, vision.SCORE)
 
     def test_git_output_and_same_day_online_fallback_are_forbidden(self):
         self.generate()
