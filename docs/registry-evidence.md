@@ -76,9 +76,10 @@ $archiveHash = Read-Host 'Сохранённая сумма выгрузки'
 if ($LASTEXITCODE -ne 0) { throw 'Пробное восстановление не подтверждено' }
 ```
 
-После ответа `ROLLED_BACK` сохраните сумму новой квитанции. Для независимой проверки используйте квитанцию `drill` вместо `check` для test. Для варианта без исходной копии опустите параметры `--before` и `--before-sha256` вместе с их значениями.
+После ответа `ROLLED_BACK` сохраните сумму новой квитанции. Если нужен [повторный замер после отката](#повторный-замер-после-отката), сразу переходите к нему. Для сверки без повторного замера выполните команду ниже. При отсутствии исходной копии пропустите запрос `$beforeHash` и оба параметра `--before` и `--before-sha256` вместе с их значениями.
 
 ```powershell
+$devHash = Read-Host 'Сохранённая сумма dev'
 $drillHash = Read-Host 'Сохранённая сумма квитанции восстановления'
 $beforeHash = Read-Host 'Сохранённая сумма исходной квитанции test'
 & $python -I -B $tool review --dev $dev --dev-sha256 $devHash --test $drill --test-sha256 $drillHash `
@@ -94,13 +95,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Сверка не пройдена' }
 $after = Join-Path $store 'after'
 & $python -I -B $tool check --windows-dpapi test --output $after
 if ($LASTEXITCODE -ne 0) { throw 'Повторный замер не выполнен' }
+$devHash = Read-Host 'Сохранённая сумма dev'
+$drillHash = Read-Host 'Сохранённая сумма квитанции восстановления'
 $afterHash = Read-Host 'Сохранённая сумма повторного замера test'
 & $python -I -B $tool review --dev $dev --dev-sha256 $devHash --test $drill --test-sha256 $drillHash `
     --archive-sha256 $archiveHash --after $after --after-sha256 $afterHash
 if ($LASTEXITCODE -ne 0) { throw 'Сверка после отката не пройдена' }
 ```
 
-Чтобы сверить и исходное состояние до миграции, добавьте к этой же команде `review` параметры `--before $before --before-sha256 $beforeHash`. Поле `comparison` по-прежнему описывает сравнение с исходной квитанцией. Без неё оно равно `NO_BASELINE`.
+Чтобы сверить и исходное состояние до миграции, укажите ранее сохранённую сумму в `$beforeHash` и добавьте к этой же команде `review` параметры `--before $before --before-sha256 $beforeHash`. Поле `comparison` по-прежнему описывает сравнение с исходной квитанцией. Без неё оно равно `NO_BASELINE`.
 
 - Только с параметрами `--after` и `--after-sha256` вывод включает `afterSha256`, `afterStartedUtc`, `afterCheckedUtc` и `afterComparison`. Начало повторного замера должно быть не раньше завершения `drill`. Версия сервера, номера баз и ролей, сборка и суммы SQL должны совпадать.
 - `afterComparison=ROWS_MATCH` означает, что оба счётчика и сумма постоянных строк совпали при двух чтениях и обе таблицы заполнены. Если хотя бы одна таблица пуста при обоих совпадающих замерах, результат будет `INCOMPLETE_BASELINE`. Расхождение в любом счётчике или сумме останавливает проверку с `EVIDENCE_ROWS_CHANGED`.
