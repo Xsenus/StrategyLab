@@ -32,7 +32,7 @@ jobs:
             modules: >-
               test_snapshot_publication test_night_temp test_worker_environment
               test_worker_budget test_registry_rollback test_registry_evidence test_queue_review
-              test_source_intake test_night_origin test_night_series test_night_audit test_night_registry
+              test_source_intake test_night_origin test_night_deadline test_night_series test_night_audit test_night_registry
           - os: windows-2025
             suite: Windows model isolation
             modules: >-
