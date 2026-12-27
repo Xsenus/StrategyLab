@@ -3,6 +3,7 @@
 import argparse
 from datetime import timedelta
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -10,11 +11,13 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_backup as registry  # noqa: E402
+import registry_evidence  # noqa: E402
+import dataset  # noqa: E402
 from bundle_files import Members, regular  # noqa: E402
 from dataset import verified  # noqa: E402
 from idea_evidence import report_demo  # noqa: E402
 from morning import timestamp  # noqa: E402
-from vision import DataError, encode  # noqa: E402
+from vision import DataError, encode, sha  # noqa: E402
 
 PHASES = ("before", "interrupted", "restarted", "expired", "recovered", "blocked", "resumed", "after")
 LEASE = timedelta(seconds=30)
@@ -33,7 +36,7 @@ def invalid_number(_):
     raise DataError("QUEUE_RECORD")
 
 
-def load_evidence(directory, pins, digest):
+def load_evidence(directory, pins, digest, *, include_archive=False):
     # Record the output of each capture separately. Never discover a set by glob.
     raw = verified(regular(pins), digest)
     lines = raw.decode("ascii").splitlines()
@@ -45,7 +48,16 @@ def load_evidence(directory, pins, digest):
         require(re.fullmatch("[a-f0-9]{64}  " + re.escape(name), line), "QUEUE_PINS")
         data = verified(regular(directory / name), line[:64])
         records[phase] = json.loads(data, object_pairs_hook=registry.unique_fields, parse_constant=invalid_number)
-    return records
+    # Keep the UTF-8 bytes of doc::text. Re-encoding the parsed JSON with
+    # Python would give a different digest from the one computed by PostgreSQL.
+    for phase in ("before", "after"):
+        text = records[phase]["registry"]
+        require(isinstance(text, str), "QUEUE_SNAPSHOT_TEXT")
+        if phase == "after":
+            archive = text.encode("utf-8")
+        records[phase]["registry"] = json.loads(text, object_pairs_hook=registry.unique_fields,
+                                                 parse_constant=invalid_number)
+    return (records, archive) if include_archive else records
 
 
 def reconcile(root, before, after):
@@ -180,15 +192,48 @@ def review(root, records):
                 blockedId=records["blocked"]["probe"]["request"]["id"])
 
 
+def check_drill(after, digest, dev, drill):
+    proof = registry_evidence.review(Path(dev[0]), dev[1], Path(drill[0]), drill[1], archive_digest=digest)
+    require(proof["drill"] == "ROLLED_BACK" and proof["testOid"] == after["oid"], "QUEUE_DRILL_DATABASE")
+    require(clock(after["observed"]) <= clock(proof["testStartedUtc"]), "QUEUE_DRILL_CLOCK")
+    expected = dict(sha256=digest, jobs=len(after["registry"]["jobs"]), results=len(after["registry"]["results"]))
+    require(proof["permanent"] == proof["restored"] == expected, "QUEUE_DRILL_ROWS")
+    return dict(status="ROLLBACK_MATCH", serverVersionNum=proof["serverVersionNum"],
+                devSha256=dev[1], testSha256=drill[1], assemblySha256=proof["build"]["assemblySha256"],
+                permanent=expected, accepted=False)
+
+
+def export_archive(directory, root, data):
+    directory = directory.absolute()
+    require(".." not in directory.parts and not directory.drive.startswith("\\")
+            and not directory.is_relative_to(dataset.ROOT)
+            and not directory.is_relative_to(root.absolute())
+            and not os.path.lexists(directory), "QUEUE_EXPORT")
+    dataset._release_parents(directory)
+    dataset.publish(directory, {"queue.registry.local.json": data})
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("root", "evidence", "pins"):
         cli.add_argument("--" + name, required=True, type=Path)
     cli.add_argument("--sha256", required=True)
+    cli.add_argument("--export-after", type=Path, help="New private directory for a test-only SQL restore")
+    cli.add_argument("--dev", nargs=2, metavar=("DIRECTORY", "SHA256"))
+    cli.add_argument("--drill", nargs=2, metavar=("DIRECTORY", "SHA256"))
     args = cli.parse_args(argv)
     try:
-        result = review(args.root, load_evidence(args.evidence, args.pins, args.sha256))
-        result["pins"] = args.sha256
+        require((args.dev is None) == (args.drill is None)
+                and not (args.dev and args.export_after), "QUEUE_OPTIONS")
+        records, raw = load_evidence(args.evidence, args.pins, args.sha256, include_archive=True)
+        result = review(args.root, records)
+        digest = sha(raw)
+        result.update(pins=args.sha256, archiveSha256=digest, drill=None)
+        if args.export_after:
+            registry.verify(args.root, raw)
+            export_archive(args.export_after, args.root, raw)
+        elif args.dev:
+            result["drill"] = check_drill(records["after"], digest, args.dev, args.drill)
     except DataError as exc:
         result = dict(status=str(exc).split()[0])
     except OSError:
