@@ -52,20 +52,22 @@ def require(condition, code, **location):
         raise error
 
 
-class NightIdentityError(DataError):
+class RegistryJobError(DataError):
     """Let a calendar review identify an affected observation without logging UUIDs."""
-    def __init__(self, day, job_id):
-        super().__init__("TRIAL_NIGHT_ID")
+    def __init__(self, code, day, job_id):
+        super().__init__(code)
         self.day = day
         self.job_id = job_id
 
 
-class RegistryClockError(DataError):
-    """Map a timestamp failure to the affected observation without exposing identifiers."""
+class NightIdentityError(RegistryJobError):
+    def __init__(self, day, job_id):
+        super().__init__("TRIAL_NIGHT_ID", day, job_id)
+
+
+class RegistryClockError(RegistryJobError):
     def __init__(self, job):
-        super().__init__("REGISTRY_TIME")
-        self.job_id = job["id"]
-        self.day = job["spec"].get("day") if job["spec"]["mode"] == "research" else None
+        super().__init__("REGISTRY_TIME", job["spec"].get("day"), job["id"])
 
 
 def registry_time(job, value):
@@ -406,6 +408,8 @@ def verified_snapshot(root, data, *, locate=False, allow_unpublished=False):
                 days[day] = number
             else:
                 grid(spec)
+            if job["state"] == "completed" and job["error"] is not None:
+                raise RegistryJobError("REGISTRY_ERROR", spec.get("day"), job["id"])
             updated = registry_time(job, job["updated_at"])
             require(registry_time(job, job["created_at"]) <= updated, "REGISTRY_JOB")
             version = require_id(job["dataset"])
