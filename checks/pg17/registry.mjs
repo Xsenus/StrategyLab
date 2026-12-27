@@ -194,11 +194,27 @@ async function drill(db, archive) {
   });
 }
 
+async function checkQueueSnapshot(db, fingerprint) {
+  const sql = readFileSync(new URL("../queue_snapshot.sql", import.meta.url), "utf8");
+  // The embedded engine has no test login or TCP listener. The full query must
+  // return no rows. Exercise the JSON projection separately on synthetic rows.
+  const response = await db.exec(sql);
+  const selects = response.filter(command => command.fields?.length);
+  assert.equal(selects.length, 1);
+  assert.deepEqual(selects[0].rows, []);
+  const projection = sql.match(/SELECT jsonb_build_object\([\s\S]*?\nFROM pg_database/g);
+  assert.equal(projection?.length, 1);
+  const row = await scalar(db, projection[0] + " WHERE datname = current_database()");
+  assert.equal(typeof row.registry, "string");
+  assert.equal(createHash("sha256").update(row.registry, "utf8").digest("hex"), fingerprint.sha256);
+}
+
 async function run(db) {
   await db.exec("SET search_path=pg_catalog,public; SET TIME ZONE 'UTC'");
   const metadata = await checkSchema(db);
   await exerciseQueue(db);
   const {original, fingerprint} = await readPermanent(db);
+  await checkQueueSnapshot(db, fingerprint);
   const archive = JSON.parse(original);
   await db.exec(schema); // Reapply on populated tables.
   assert.equal(await scalar(db, verifyTables), "REGISTRY_OK");
@@ -211,7 +227,7 @@ async function run(db) {
     assert.equal(await scalar(db, "SELECT to_regclass($1) IS NULL", ["pg_temp." + table]), true);
   assert.deepEqual(await readPermanent(db), {original, fingerprint});
   return {status: "PG17_REHEARSAL_VERIFIED", engine: "PGlite", accepted: false, ...metadata,
-    schemaApplications: 2, jobs: fingerprint.jobs, results: fingerprint.results, staleLeaseRejected: true,
+    schemaApplications: 2, queueSnapshotMatched: true, jobs: fingerprint.jobs, results: fingerprint.results, staleLeaseRejected: true,
     conflictingResultsRejected: true, foreignKeyViolation: "23503", rollbackVerified: true, rowDigestMatched: true};
 }
 
