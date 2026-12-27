@@ -642,6 +642,44 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(failed["missing_first_30"], ["2026-12-20"])
         self.assertEqual(failed["calendar"][0]["status"], "OBS_MISSING")
 
+    def test_local_snapshot_id_cannot_be_reused_across_dates_even_on_another_pair(self):
+        root = self.root / "local"
+        obs.start(root, "local")
+
+        def batch(index):
+            self.move(index)
+            return {symbol + "/USDT": dict(closes=["10"] * 20, tradable=True,
+                                            available_utc=self.time.return_value.isoformat(),
+                                            snapshot=obs.sha(f"{symbol}-{index}".encode()))
+                    for symbol in obs.PAIRS}
+
+        first = batch(0)
+        with patch.object(obs, "inputs", return_value=first):
+            self.assertEqual(obs.observe(root)["status"], "READY")
+        old = first["BTC/USDT"]["snapshot"]
+        for symbol in ("BTC/USDT", "ETH/USDT"):
+            stale = batch(29)
+            stale[symbol]["snapshot"] = old
+            with patch.object(obs, "inputs", return_value=stale):
+                self.assertEqual(obs.observe(root)["status"], "OBS_SNAPSHOT")
+        with patch.object(obs, "inputs", return_value=batch(29)):
+            self.assertEqual(obs.observe(root)["status"], "READY")
+        verified = obs.report(root, first_30=True)
+        self.assertEqual(verified["timely_first_30"], 2)
+        self.assertEqual(verified["calendar"][-1]["errors"], ["OBS_SNAPSHOT"] * 2)
+
+        # Replay checks even an internally consistent continuation past day 30.
+        with patch.object(obs, "inputs", return_value=batch(30)):
+            later = obs.observe(root)
+        later["batch"]["ETH/USDT"]["snapshot"] = old
+        payload = obs.encode(later)
+        head = obs.sha(verified["head"].encode() + payload)
+        with obs.connection(root) as db:
+            db.execute("UPDATE event SET payload=?, digest=? WHERE seq=5", (payload, head))
+            db.execute("UPDATE pilot SET head=? WHERE id=1", (head,))
+        with self.assertRaisesRegex(DataError, "OBS_SNAPSHOT"):
+            obs.report(root, first_30=True, anchor=head)
+
     def test_deadline_is_inclusive_for_both_report_and_observe(self):
         for i in range(28):
             self.move(i)

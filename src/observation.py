@@ -161,7 +161,7 @@ def validate_tradability(history, symbol, rows):
             ensure(flags.get(event["candle"]) is event["batch"][symbol]["tradable"], "OBS_REVISION")
 
 
-def inputs(root, source, first, now, *, history=()):
+def inputs(root, source, first, now, *, history=(), expected_snapshots=None):
     """The report date follows the candle's opening date. Only closed data is admissible."""
     day = now.date()
     ensure(day - WINDOW * DAY >= FIRST_ALLOWED, "OBS_PERIOD")
@@ -181,6 +181,11 @@ def inputs(root, source, first, now, *, history=()):
         raise DataError("OBS_MISSING") from exc
     files = parse_object(inbox, "OBS_PROFILE")
     ensure(set(files) == set(PAIRS), "OBS_PROFILE")
+    if expected_snapshots is not None:
+        # A review may read only the exact releases in the pinned journal.
+        # Check both references before following either one from the inbox.
+        ensure(all(isinstance(files[s], dict) and files[s].get("snapshot") == expected_snapshots[s + "/USDT"]
+                   for s in PAIRS), "OBS_SNAPSHOT")
     folder = root / "snapshots"
     # Both profiles must pass before reading either CSV or starting the importer.
     profiles = [local_profile(folder, symbol, files[symbol], now) for symbol in PAIRS]
@@ -264,14 +269,16 @@ def check_fill(previous, bar, target, next_target, row):
                "OBS_BALANCE")
 
 
-def validate_batch(source, when, batch):
+def validate_batch(source, when, batch, *, seen_snapshots=None):
     labels = {"SIM-A", "SIM-B"} if source == "synthetic" else {s + "/USDT" for s in PAIRS}
     ensure(source in ("local", "synthetic") and isinstance(batch, dict)
            and set(batch) == labels, "OBS_BATCH")
     fields = {"closes", "tradable", "snapshot"}
     if source == "local":
         fields.add("available_utc")
-    snapshots = set()
+    # A daily-v1 ID binds the UTC report date and the source for one pair.
+    # It cannot identify a second successful day, even after a long gap.
+    snapshots = set() if seen_snapshots is None else seen_snapshots
     for item in batch.values():
         ensure(isinstance(item, dict) and set(item) == fields
                and type(item["tradable"]) is bool, "OBS_BATCH")
@@ -395,7 +402,7 @@ def restore(db, now, anchor=None):
            and first - WINDOW * DAY >= FIRST_ALLOWED, "OBS_CLOCK")
     events, balances, digest = [], {}, sha(raw)
     anchor_seen = anchor is None or require_id(anchor) == digest
-    completed, attempts = set(), {}
+    completed, attempts, snapshots = set(), {}, set()
     for seq, payload, expected in db.execute("SELECT seq,payload,digest FROM event ORDER BY seq"):
         ensure(isinstance(payload, bytes), "OBS_EVENT")
         digest = sha(digest.encode() + payload)
@@ -415,7 +422,7 @@ def restore(db, now, anchor=None):
                and event["candle"] == str(when.date() - DAY)
                and event["timely"] is (when.time() <= DEADLINE), "OBS_EVENT")
         if event["status"] == "READY":
-            keys = validate_batch(spec["source"], when, event.get("batch"))
+            keys = validate_batch(spec["source"], when, event.get("batch"), seen_snapshots=snapshots)
             validate_overlap(events, when.date(), event["batch"])
             balances = positions(balances, when.date(), event["batch"])
             ensure(set(balances) == keys and encode(event.get("rows")) == encode(balances),
@@ -458,7 +465,9 @@ def observe_checked(root, *, anchor=None, expected_source=None):
             return today[-1], head, False
         try:
             batch = inputs(root, spec["source"], first, now, history=events)
-            keys = validate_batch(spec["source"], now, batch)
+            snapshots = {item["snapshot"] for event in events if event["status"] == "READY"
+                         for item in event["batch"].values()}
+            keys = validate_batch(spec["source"], now, batch, seen_snapshots=snapshots)
             validate_overlap(events, day, batch)
             rows = positions(balances, day, batch)
             ensure(set(rows) == keys, "OBS_REPLAY")
@@ -522,8 +531,8 @@ def execution_summary(calendar, by_date):
 
 
 def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=False, include_checked=False,
-           daily_shadow=False):
-    first_30 = first_30 or execution_audit or daily_shadow
+           daily_shadow=False, include_batches=False):
+    first_30 = first_30 or execution_audit or daily_shadow or include_batches
     ensure(detail is None or not first_30, "OBS_DATE")
     with connection(root, read_only=True) as db:
         now = clock()
@@ -613,6 +622,11 @@ def report(root, detail=None, anchor=None, *, first_30=False, execution_audit=Fa
     )
     # The full journal head can advance independently of this report.
     result = dict(window, window_sha256=sha(encode(window)), head=head, **proof)
+    if include_batches:
+        # Private input for pilot_review, from this same read snapshot. The
+        # CLI never publishes the raw prices or includes them in the window.
+        result["recorded_batches"] = {day["day"]: by_date[day["day"]][-1]["batch"]
+                                      for day in pilot if day["status"] == "READY"}
     if daily_shadow:
         from observation_shadow import compare
         result["daily_shadow"] = compare(events, first)

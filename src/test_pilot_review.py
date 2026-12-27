@@ -188,6 +188,29 @@ class PilotTests(CalendarFixture, unittest.TestCase):
             reports = dict(required=29, status=morning_status)
             self.assertEqual(pilot_review.verdict(reports, dict(status=control_status), 30), "DEMO_ONLY")
 
+    def test_external_controls_require_local_source_and_the_current_head_before_reading(self):
+        self.start()
+        self.record(0)
+        args = self.pin()
+        with patch.object(obs, "inputs", side_effect=AssertionError("unexpected import")):
+            with self.assertRaisesRegex(DataError, "PILOT_CONTROL_SOURCE"):
+                pilot_review.review(*args, control_root=self.root)
+            with self.assertRaisesRegex(DataError, "PILOT_HEAD"):
+                pilot_review.review(self.pilot, "0" * 64, *args[2:], control_root=self.root)
+
+    def test_no_successful_days_do_not_claim_any_external_replay(self):
+        self.start("local")
+        self.assertEqual(self.record(0)["status"], "OBS_MISSING")
+        args = self.pin()
+        with patch.object(obs, "inputs", side_effect=AssertionError("unexpected import")):
+            plain = pilot_review.review(*args)
+            result = pilot_review.review(*args, control_root=self.root)
+            self.assertEqual(result["controls"].pop("replay"), dict(days=0, snapshots=0, rows=0))
+            self.assertEqual(result, plain)
+            for root in (self.root / "absent", self.root / "controls" / "..", self.path):
+                with self.subTest(root=root), self.assertRaisesRegex(DataError, "PILOT_CONTROL_ROOT"):
+                    pilot_review.review(*args, control_root=root)
+
     def test_only_local_and_observation_can_reach_manual_review(self):
         self.start("local")
         self.book["scope"] = "observation"
