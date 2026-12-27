@@ -168,8 +168,26 @@ class NightHandoffTests(unittest.TestCase):
         checks.mkdir()
         for name in ("night_audit.py", "night_handoff.py"):
             shutil.copyfile(CHECKS / name, checks / name)
-        result = subprocess.run([sys.executable, "-B", "-S", str(checks / "night_handoff.py"), "--day", DAY],
-                                cwd=self.marker.parent, capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["status"], "FILES_CLEAR")
-        self.assertFalse((checks / "__pycache__").exists())
+
+        def snapshot():
+            # Include empty directories and object identity. Reading a file may advance its atime.
+            tree = {}
+            for path in (self.root, *self.root.rglob("*")):
+                info = path.lstat()
+                data = path.read_bytes() if stat.S_ISREG(info.st_mode) else None
+                tree[path.relative_to(self.root)] = (info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+                                                     info.st_mtime_ns, data)
+            return tree
+
+        for status, code in (("FILES_CLEAR", 0), ("BLOCKED", 1)):
+            with self.subTest(status=status):
+                if status == "BLOCKED":
+                    self.receipt.parent.mkdir(parents=True)
+                    self.receipt.write_bytes(b"existing receipt")
+                before = snapshot()
+                result = subprocess.run([sys.executable, "-B", "-S", str(checks / "night_handoff.py"), "--day", DAY],
+                                        cwd=self.marker.parent, capture_output=True, timeout=15)
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], status)
+                self.assertFalse((checks / "__pycache__").exists())
