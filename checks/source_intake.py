@@ -143,15 +143,22 @@ def inspect_release(root, statements, versions):
                 originAuthenticated=False, disclosureAuthorized=False)
 
 
-def verify(root, pin, statements):
-    authorize(statements)
+def read_receipt(root, pin):
     root = private_path(root)
     dataset._release_entry(root, folder=True)
     raw = read_file(root / RECEIPT)
     require(sha(raw) == dataset.require_id(pin), "INTAKE_RECEIPT")
     saved = json.loads(raw, object_pairs_hook=unique_object)
+    require(saved["schema"] == "source-intake-v1" and encode(saved) == raw, "INTAKE_RECEIPT")
+    return saved
+
+
+def verify(root, pin, statements):
+    authorize(statements)
+    root = private_path(root)
+    saved = read_receipt(root, pin)
     versions = {profile: info["dataset"] for profile, info in saved["profiles"].items()}
-    require(encode(inspect_release(root, statements, versions)) == raw, "INTAKE_REPLAY")
+    require(encode(inspect_release(root, statements, versions)) == encode(saved), "INTAKE_REPLAY")
     return dict(saved, status="INTAKE_VERIFIED", receiptSha256=pin)
 
 
