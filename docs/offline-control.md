@@ -34,6 +34,39 @@ if ($LASTEXITCODE -ne 0) { throw 'Пакеты не собраны' }
 
 В [списке пакетов](../checks/requirements-control-win311.txt) закреплены версии и SHA-256 пяти файлов wheel, включая косвенные зависимости. Перенесите папку `control-wheels` вместе с чистой копией проекта. Если запускатель `py` недоступен, вместо `py -3.11` используйте полный путь к доверенному `python.exe` этой версии.
 
+## Развернуть лабораторию на Windows x64 без сети
+
+Этот шаг нужен для работы на стенде с постоянным окружением. Подготовьте чистую копию проекта, Git, PowerShell 7.5 или новее, CPython 3.11 x64, .NET SDK 10, пять файлов wheel для Windows и локальный источник NuGet со всеми пакетами из файлов блокировки. Дистрибутивы и пакеты в учебный архив не входят. В PowerShell из корня проекта выполните
+
+```powershell
+$wheels = (Get-Item -LiteralPath (Read-Host 'Папка wheel для Windows')).FullName
+$feed = (Get-Item -LiteralPath (Read-Host 'Локальный источник NuGet')).FullName
+if (Test-Path -LiteralPath .venv) { throw 'Используйте чистый каталог проекта' }
+py -3.11 -I -m venv .venv
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать окружение' }
+$python = (Get-Item -LiteralPath '.\.venv\Scripts\python.exe').FullName
+& $python -I -m pip --isolated --disable-pip-version-check install --no-index --only-binary=:all: --require-hashes --find-links $wheels -r checks/requirements-control-win311.txt
+if ($LASTEXITCODE -ne 0) { throw 'Проверьте версии и контрольные суммы wheel' }
+& $python -I -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'Зависимости неполны' }
+dotnet restore StrategyLab.slnx --locked-mode --source $feed
+if ($LASTEXITCODE -ne 0) { throw 'Проверьте источник NuGet' }
+dotnet build StrategyLab.slnx -c Release --no-restore
+if ($LASTEXITCODE -ne 0) { throw 'Сборка не завершена' }
+& $python -I -B checks/offline_control.py
+if ($LASTEXITCODE -ne 0) { throw 'Таблицы не подтверждены' }
+.\Start-Lab.ps1 -CheckLauncher
+```
+
+Ожидаются `CONTROL_VERIFIED`, 32 сценария и 38 400 наблюдений, затем `STRATEGYLAB_LAUNCHER_OK`. В каждом новом окне PowerShell для примеров с командой `python` из корня проекта выполните
+
+```powershell
+$env:PATH = (Get-Item -LiteralPath '.\.venv\Scripts').FullName + ';' + $env:PATH
+(Get-Command python -CommandType Application | Select-Object -First 1).Source
+```
+
+Проверьте, что выбран именно файл `.venv\Scripts\python.exe` этой копии. Проверьте [права и схему](registry-access.md) отдельно перед первым запуском панели. Для репетиции с искусственной историей подключение к серверу не требуется.
+
 ## Подготовить пакеты для Linux x86-64
 
 Для Linux с glibc версии от 2.27 нужен [свой список контрольных сумм](../checks/requirements-control-linux311.txt). Версии совпадают с версиями для Windows. Сборки NumPy и pandas различаются. Используйте 64-разрядный CPython 3.11 с `pip`, `venv` и `ensurepip`. Работайте в Bash из корня доверенной копии. Для подготовки исходных пакетов потребуется доступ к PyPI.

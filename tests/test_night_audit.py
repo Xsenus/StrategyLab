@@ -203,6 +203,39 @@ class AuditTests(unittest.TestCase):
         self.task["events"] = []
         self.check("TIMER_UNCONFIRMED")
 
+    def test_schedule_must_cover_the_observed_night_not_only_the_next_one(self):
+        self.assertEqual(self.check("MATCH")["scheduleCheck"], "LEGACY_WINDOW")
+        self.task["historyFrom"] = "2026-12-22T17:00:00Z"
+        self.check("SCHEDULE_WINDOW")
+        for first in ("2026-12-22T19:00:00Z", "2020-02-29T02:00:00+07:00"):
+            self.task["startBoundary"] = first
+            self.assertEqual(self.check("MATCH")["scheduleCheck"], "BOUNDARY_AND_STARTS")
+        for change in (dict(startBoundary="2026-12-23T19:00:00Z"),
+                       dict(startBoundary="2026-12-21T19:00:00.0000001Z"),
+                       dict(startBoundary="2020-02-29T02:00:00Z"),
+                       dict(historyFrom="2026-12-23T00:00:00.0000001+07:00")):
+            with self.subTest(change=change), patch.dict(self.task, change):
+                self.check("SCHEDULE_WINDOW")
+        self.task.pop("historyFrom")
+        self.check("SCHEDULE_WINDOW")
+
+    def test_earlier_invocation_cannot_hide_behind_last_run_and_one_job(self):
+        # Midnight in Novosibirsk is on the previous calendar date in UTC.
+        earlier = [dict(id=i, record=r, time=f"2026-12-22T17:00:0{r - 5}Z", instance="other")
+                   for i, r in ((110, 5), (100, 7), (102, 8))]
+        process = dict(self.process, record=6, time="2026-12-22T17:00:01Z", pid=813, activity="other")
+        for events, processes in ((earlier, [process]), (earlier, []), ([], [process])):
+            with self.subTest(events=len(events), processes=len(processes)), patch.dict(
+                    self.task, events=self.task["events"] + events,
+                    processes=self.task["processes"] + processes):
+                self.check("MULTIPLE_STARTS")
+        # A previous day's invocation in a larger export is independent.
+        for record in (*earlier, process):
+            record["time"] = "2026-12-22T16:59:59.9999999Z"
+        self.task["events"].extend(earlier)
+        self.task["processes"].append(process)
+        self.check("MATCH")
+
     def test_in_window_manual_submission_and_console_replay_are_not_timer_work(self):
         # Identical ID, spec, digest and timestamps. Only a fresh console INSERT
         # can supply the receipt for the process created by Windows.

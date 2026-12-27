@@ -206,7 +206,7 @@ def check_history(root, version, report, series, release):
     return attribution, summary, trace, result, saved["code"]
 
 
-def replay_lean(version, series, engine):
+def replay_lean(version, series, engine, *, validation=False):
     """Compare raw journals in memory, using only the trusted local Release installation."""
     def check_build():
         try:
@@ -219,20 +219,22 @@ def replay_lean(version, series, engine):
     check_build()
     for symbol in SYMBOLS:
         bars = [dict(day=b["day_utc"], close=b["close"], volume=b["volume"]) for b in series[symbol]]
-        request = dict(dataset=version, mode="development", symbol=symbol, bars=bars,
-                       rules=lean_replay.rules_for(symbol, False))
+        request = dict(dataset=version, mode="validation" if validation else "development", symbol=symbol, bars=bars,
+                       rules=lean_replay.rules_for(symbol, validation))
         raw = lean_replay.invoke(request, raw=True)
         require(sha(raw) == engine["files"][symbol[:3] + ".json"], "M1_LEAN_REPLAY")
     check_build()
 
 
-def check_lean(root, version, comparison, series, *, rerun=False):
+def check_lean(root, version, comparison, series, *, rerun=False, validation=False):
+    mode = "validation" if validation else "development"
+    scenarios, days = (36, 1095) if validation else (32, 731)
     if comparison is None:
         return dict(status="NOT_CHECKED")
     folder = root / "reports" / "comparison" / comparison
     dataset._check_release(folder, {"comparison.json"})
     saved = metadata(folder / "comparison.json", comparison)
-    require(saved["dataset"] == version and saved["mode"] == "development"
+    require(saved["dataset"] == version and saved["mode"] == mode
             and saved["status"] == "MATCH", "M1_COMPARISON")
     require(saved["code"] == code_hashes(COMPARISON_MODULES) and saved["python"] == sys.version.split()[0],
             "M1_ENVIRONMENT")
@@ -241,7 +243,7 @@ def check_lean(root, version, comparison, series, *, rerun=False):
     files = {symbol[:3] + ".json" for symbol in SYMBOLS}
     dataset._check_release(folder, files | {"manifest.json"})
     engine = metadata(folder / "manifest.json", replay)
-    require(engine["dataset"] == version and engine["mode"] == "development"
+    require(engine["dataset"] == version and engine["mode"] == mode
             and engine["engine"] == "LEAN portfolio" and set(engine["files"]) == files
             and set(engine["binaries"]) == {"StrategyLab.Lean.dll", "QuantConnect.Common.dll",
                                             "QuantConnect.Indicators.dll"}, "M1_LEAN")
@@ -253,15 +255,15 @@ def check_lean(root, version, comparison, series, *, rerun=False):
         doc = json.loads(verified(folder / name, engine["files"][name]),
                          object_pairs_hook=unique_object, parse_float=Decimal)
         require((doc["engine"], doc["dataset"], doc["symbol"], doc["mode"]) ==
-                ("QuantConnect", version, symbol, "development"), "M1_LEAN")
-        cases.extend(compare_lean.reconcile(symbol, series[symbol], False, doc["scenarios"]))
-    expected = dict(cases=cases, scenarios=32, bars=32 * 731, differences=0, first_error=None,
+                ("QuantConnect", version, symbol, mode), "M1_LEAN")
+        cases.extend(compare_lean.reconcile(symbol, series[symbol], validation, doc["scenarios"]))
+    expected = dict(cases=cases, scenarios=scenarios, bars=scenarios * days, differences=0, first_error=None,
                     tolerance_usdt=float(compare_lean.TOLERANCE))
-    require(len(cases) == 32 and all(not case["issues"] and case["bars"] == 731 for case in cases)
+    require(len(cases) == scenarios and all(not case["issues"] and case["bars"] == days for case in cases)
             and encode({key: saved[key] for key in expected}) == encode(expected), "M1_COMPARISON")
     if rerun:
-        replay_lean(version, series, engine)
-    return dict(status="MATCH", comparison=comparison, replay=replay, scenarios=32, bars=32 * 731,
+        replay_lean(version, series, engine, validation=validation)
+    return dict(status="MATCH", comparison=comparison, replay=replay, scenarios=scenarios, bars=scenarios * days,
                 engineRerun=rerun, binariesVerified=rerun)
 
 

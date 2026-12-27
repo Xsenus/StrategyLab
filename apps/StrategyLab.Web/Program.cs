@@ -57,6 +57,16 @@ if (args.Contains("--queue"))
 }
 var port = test ? 5189 : 5188;
 var origin = $"http://127.0.0.1:{port}";
+var evidence = args.Contains("--registry-evidence");
+if (evidence && (args is not ["--registry-evidence", "check" or "before" or "drill"] ||
+                 (!test && args[1] != "check") ||
+                 Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != database ||
+                 string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRATEGYLAB_PASSWORD"))))
+{
+    Console.Error.WriteLine("REGISTRY_EVIDENCE_CONFIGURATION");
+    Environment.ExitCode = 2;
+    return;
+}
 var check = args.Contains("--check-registry");
 if (check && (args.Length != 1 ||
               Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != database ||
@@ -90,6 +100,11 @@ var config = new NpgsqlConnectionStringBuilder
     MaxPoolSize = 10
 };
 Environment.SetEnvironmentVariable("STRATEGYLAB_PASSWORD", null);
+if (evidence)
+{
+    Environment.ExitCode = await RegistryEvidence.Run(config, args[1]);
+    return;
+}
 if (copy)
 {
     Environment.ExitCode = await RegistryCopy.Run(config, test);

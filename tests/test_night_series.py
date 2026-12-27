@@ -302,6 +302,47 @@ class NightSeriesTests(unittest.TestCase):
         with self.assertRaisesRegex(night.AuditError, "RESTART_WINDOW"):
             self.review()
 
+    def test_normal_night_must_not_overlap_the_offline_incident(self):
+        normal, offline, _ = self.items
+        # Full coverage or even one tick shared with the normal job.
+        for start in ("2020-02-27T18:00:00Z", "2020-02-27T19:00:54.9999999Z"):
+            with self.subTest(start=start), patch.dict(offline, {"from": start}), \
+                    self.assertRaisesRegex(night.AuditError, "OUTAGE_CONFLICT"):
+                self.review()
+        with patch.dict(offline, {"from": "2020-02-27T19:00:55Z"}):
+            self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+        # Swap the two cases to cover an outage extending into the next night.
+        normal.update({"case": "offline", "from": "2020-02-27T19:00:00Z",
+                       "until": "2020-02-28T19:00:02.0000001Z"})
+        offline["case"] = "normal"
+        del offline["from"], offline["until"]
+        with self.assertRaisesRegex(night.AuditError, "OUTAGE_CONFLICT"):
+            self.review()
+
+    def test_archived_registration_and_earlier_starts_are_rechecked(self):
+        fixture = self.examples[1]
+        fixture.task.update(startBoundary="2020-02-29T02:00:00+07:00",
+                            historyFrom="2020-02-28T17:00:00Z")
+        result = save(self.root, fixture)
+        self.assertEqual(result["scheduleCheck"], "BOUNDARY_AND_STARTS")
+        self.items[1]["evidence"] = result["evidence"]
+        rows = self.review()["nights"]
+        self.assertEqual([r["scheduleCheck"] for r in rows],
+                         ["LEGACY_WINDOW", "BOUNDARY_AND_STARTS", "LEGACY_WINDOW"])
+        original = night.parse(self.path(1).read_bytes())
+        earlier = dict(id=100, record=5, time="2020-02-28T18:01:00Z", instance=str(uuid.UUID(int=81)))
+        for change, error in ((dict(startBoundary="2020-03-01T02:00:00+07:00"), "SCHEDULE_WINDOW"),
+                              (dict(events=[earlier, *fixture.task["events"]]), "MULTIPLE_STARTS")):
+            with self.subTest(error=error), patch.dict(fixture.task, change):
+                with self.assertRaisesRegex(night.AuditError, error):
+                    save(self.root, fixture)
+                raw = encode(dict(original, task=fixture.task))
+                with patch.dict(self.items[1], evidence=sha(raw)):
+                    self.path(1).parent.mkdir()
+                    self.path(1).write_bytes(raw)
+                    with self.assertRaisesRegex(night.AuditError, error):
+                        self.review()
+
     def test_incident_windows_and_unexplained_retries(self):
         for i, change, error in ((1, {"from": "2020-02-28T19:00:03Z"}, "OUTAGE_WINDOW"),
                                  (1, {"until": "2020-02-28T19:00:54Z"}, "OUTAGE_WINDOW"),

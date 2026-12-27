@@ -1,0 +1,9 @@
+{
+  "name": "strategylab-pg17-rehearsal",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "0.3.15"
+  }
+}

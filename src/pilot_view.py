@@ -111,6 +111,10 @@ def detail(day, checks, snapshots):
         lines.append("Последняя запись · " + utc(day["controlRecordedUtc"]) + " UTC")
     if day["controlErrors"]:
         lines.append("Ошибки · " + " → ".join(map(escape, day["controlErrors"])))
+    if "verifiedControlSnapshots" in day:
+        lines.append("Оба снимка сверены с журналом.")
+        for symbol, info in sorted(day["verifiedControlSnapshots"].items()):
+            lines.append(f'{escape(symbol)} · доступность по описи {utc(info["availableUtc"])} UTC')
     controls = "".join(f"<p>{line}</p>" for line in lines)
     registry = ""
     if "registryLink" in day:
@@ -256,6 +260,12 @@ def evidence(result):
     if "replay" in reports:
         info = reports["replay"]
         texts.append(f'Пересчёт L27 · дат {info["days"]}, версий {info["versions"]}, вариантов {info["variants"]}.')
+    if "replay" in controls:
+        info = controls["replay"]
+        texts.append(f'Повторный импорт L48 · дат {info["days"]}, снимков {info["snapshots"]}, '
+                     f'строк с учётом перекрытия {info["rows"]}.')
+    elif controls["source"] == "local":
+        texts.append("Счета L48 пересчитаны по журналу. Исходные снимки повторно не проверялись.")
     if "registry" in result:
         reg = result["registry"]
         texts.append(f'Реестр · заданий за период {reg["inWindow"]}, совпавших итогов {reg["terminalMatches"]}.')

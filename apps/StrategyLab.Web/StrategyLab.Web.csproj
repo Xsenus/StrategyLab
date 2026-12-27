@@ -13,5 +13,6 @@
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="registry-access.sql" LogicalName="registry-access.sql" />
     <EmbeddedResource Include="registry-schema.sql" LogicalName="registry-schema.sql" />
+    <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
   </ItemGroup>
 </Project>
