@@ -5,6 +5,7 @@ from copy import deepcopy
 from io import StringIO
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import control_review  # noqa: E402
 import demo_controls as controls  # noqa: E402
+import demo_kit  # noqa: E402
 import vision  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
 
@@ -45,6 +47,20 @@ class DemoControls(unittest.TestCase):
         cls.source = source.rename(cls.base / "disconnected")
         cls.index = cls.root / controls.MANIFEST
         cls.manifest = json.loads(cls.index.read_bytes())
+
+    def test_diagnose_rejects_wrong_control_pin_before_any_environment_detail(self):
+        with tempfile.TemporaryDirectory(dir=self.base) as tmp:
+            root = Path(tmp)
+            shutil.copytree(self.root, root / demo_kit.CONTROLS)
+            shutil.copytree(self.source, root / demo_kit.DATA)
+            before = inventory(root)
+            wrong = sha(b"wrong pin")
+            self.assertNotEqual(wrong, self.digest)
+            with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                code = demo_kit.main(["verify", "--root", str(root), "--sha256", wrong, "--diagnose"])
+            self.assertEqual((code, out.getvalue(), json.loads(err.getvalue())),
+                             (2, "", {"error": "DIGEST_MISMATCH"}))
+            self.assertEqual(inventory(root), before)
 
     def replace(self, path, raw):
         original = path.read_bytes()
