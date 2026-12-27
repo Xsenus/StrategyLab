@@ -32,6 +32,8 @@ def check_packet(root, version, packet_pin, commit):
     packet = m1_review.metadata(folder / "packet.json", require_id(packet_pin))
     require(packet["dataset"] == version, "RESEARCH_DATASET")
     digest, comparison, replay = (require_id(packet[k]) for k in ("search", "comparison", "lean"))
+    expected_files = {"summary.json", "bootstrap.json", *(key + ".json" for key in explain_validation.choices())}
+    dataset._check_release(root / "search" / digest, expected_files)
     summary = validation_audit.document(root / "search" / digest / "summary.json", digest)
     review_packet.check_summary(plan, summary, version)
     expected = review_packet.describe(plan, summary, digest, comparison, replay)
@@ -62,6 +64,7 @@ def inspect(root, receipt, statements, commit, *, prepare=False, report=None, co
         # Even when both profiles were transferred, M1 never opens validation prices.
         intake.authorize(statements)
         intake_doc = intake.read_receipt(root, receipt)
+        intake.bind_statements(intake_doc, statements)
         profile = intake_doc["profiles"]["development"]
         version = require_id(profile["dataset"])
         proof = intake.inspect_release(root, statements, {"development": version})

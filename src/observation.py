@@ -7,7 +7,6 @@ import json
 import os
 import re
 import sqlite3
-import stat
 import subprocess
 import sys
 from contextlib import closing, contextmanager
@@ -95,24 +94,9 @@ def publication_time(value):
 def local_bytes(path):
     """Open only a single, ordinary file below a path without redirects."""
     try:
-        dataset._release_parents(path)
-        info = dataset._release_entry(path)
+        return dataset.bounded_bytes(path, 8 * 1024 * 1024, "OBS_SNAPSHOT")
     except DataError as exc:
         raise DataError("OBS_SNAPSHOT") from exc
-    # StrategyLab.Data also rejects sources above 8 MiB. Bound the read even
-    # if the file grows, and reject a replacement before consuming its bytes.
-    ensure(info.st_size <= 8 * 1024 * 1024, "OBS_SNAPSHOT")
-
-    def opener(name, flags):
-        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-
-    with open(path, "rb", opener=opener) as stream:
-        actual = os.fstat(stream.fileno())
-        ensure(os.path.samestat(info, actual) and stat.S_ISREG(actual.st_mode)
-               and actual.st_nlink == 1 and info.st_size == actual.st_size, "OBS_SNAPSHOT")
-        data = stream.read(info.st_size + 1)
-    ensure(len(data) == info.st_size, "OBS_SNAPSHOT")
-    return data
 
 
 def verified(path, digest):

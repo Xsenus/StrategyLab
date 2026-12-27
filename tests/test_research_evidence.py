@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -114,6 +115,15 @@ class ResearchEvidence(unittest.TestCase):
                 finally:
                     marker.unlink()
 
+    def test_replacement_statement_cannot_authorize_reading_any_saved_price(self):
+        file, _ = self.inputs["validation"]
+        other = self.base / "replacement.json"
+        raw = vision.encode(dict(json.loads(file.read_bytes()), basis="CHANGED"))
+        other.write_bytes(raw)
+        with patch.object(vision, "decode_page", side_effect=AssertionError("price opened")):
+            args = [*self.args, "--validation", str(other), vision.sha(raw), "--packet", "0"*64]
+            self.assertEqual(self.command(args, 2), "INTAKE_STATEMENT")
+
     def test_validation_requires_the_same_snapshot_and_reproduces_the_complete_packet(self):
         root = self.root
         version = dataset.latest(root / "validation")
@@ -126,6 +136,14 @@ class ResearchEvidence(unittest.TestCase):
             evidence.check_packet(root, dataset.latest(root), packet, self.rev)
         file, pin = self.inputs["validation"]
         args = [*self.args, "--validation", str(file), pin, "--packet", packet]
+        link = self.base / "linked"
+        os.link(root / "search" / digest / "bootstrap.json", link)
+        try:
+            with patch.object(evidence.explain_validation, "verify", side_effect=AssertionError("price opened")), \
+                    self.assertRaisesRegex(vision.DataError, "RELEASE_CONFLICT"):
+                evidence.check_packet(root, version, packet, self.rev)
+        finally:
+            link.unlink()
         before = sorted(root.rglob("*"))
         result = self.command(args)
         self.assertEqual(sorted(root.rglob("*")), before)
