@@ -43,9 +43,18 @@ function Get-LabQueueState {
 if ($Phase -in 'before','after') {
     # Prompt in psql. Neither the archive nor the command line contains a password.
     if ($env:PGSERVICE -or $env:PGHOSTADDR) { throw 'Use a direct local test connection.' }
-    $text = & psql -X -qAt -W -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5433 -U strategylab_test_app `
-        -d strategylab_test -f (Join-Path $PSScriptRoot queue_snapshot.sql)
-    if ($LASTEXITCODE -ne 0 -or !$text) { throw 'No test registry snapshot.' }
+    $prior = $env:PGCLIENTENCODING
+    $outputEncodingBefore = [Console]::OutputEncoding
+    try {
+        $env:PGCLIENTENCODING = 'UTF8'
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+        $text = & psql -X -qAt -W -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5433 -U strategylab_test_app `
+            -d strategylab_test -f (Join-Path $PSScriptRoot queue_snapshot.sql)
+        if ($LASTEXITCODE -ne 0 -or !$text -or $text -isnot [string]) { throw 'No test registry snapshot.' }
+    } finally {
+        $env:PGCLIENTENCODING = $prior
+        [Console]::OutputEncoding = $outputEncodingBefore
+    }
 } else {
     $web = @{NoProxy=$true; MaximumRedirection=0; SkipHttpErrorCheck=$true; TimeoutSec=10}
     $owner = Get-LabQueueOwner

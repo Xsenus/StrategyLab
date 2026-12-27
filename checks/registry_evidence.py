@@ -147,6 +147,7 @@ def review(dev, dev_digest, test, test_digest, *, before=None, before_digest=Non
     return dict(status="REGISTRY_EVIDENCE_CHECKED", accepted=False, migrationExecutionVerified=False,
                 devSha256=dev_digest, testSha256=test_digest, beforeSha256=before_digest,
                 devCheckedUtc=left["finishedUtc"], testCheckedUtc=right["finishedUtc"],
+                testOid=right["oids"]["test"], testStartedUtc=right["startedUtc"],
                 serverVersionNum=right["serverVersionNum"], build=right["build"],
                 permanent=right["permanent"], comparison=comparison,
                 drill="ROLLED_BACK" if restored else "NOT_RUN", restored=restored)

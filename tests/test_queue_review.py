@@ -173,26 +173,74 @@ class QueueReview(unittest.TestCase):
         self.reject("restarted.state.jobs.99.id", rows[-1]["id"], "QUEUE_WINDOW")
         self.reject("after.registry.jobs.105.progress", 1, "TRIAL_REGISTRY_CHANGED")
 
+    def make_receipts(self, home, digest, *, oid=12345, time=81, saved=None):
+        ids = dict(dev=12344, test=oid, devLogin=12346, testLogin=12347)
+        build = dict(commit="1"*40, assemblySha256="a"*64, **{key: "b"*64 for key in check.registry_evidence.SQL})
+        rows = dict(jobs=1, results=1, sha256=digest)
+        observations = []
+        for db, op in (("strategylab_dev", "check"), ("strategylab_test", "drill")):
+            stamp = clock(time + 0.1).replace("+00:00", "Z")
+            data = dict(schema="registry-evidence-v1", operation=op, status=check.registry_evidence.STATUS[op],
+                        database=db, login=db+"_app", serverVersionNum=170005, oids=ids,
+                        startedUtc=stamp, finishedUtc=stamp, build=build, permanent=None, restored=None)
+            if op == "drill":
+                data.update(permanent=rows if saved is None else dict(rows, sha256=saved), restored=rows)
+            directory = home / db
+            directory.mkdir(exist_ok=True)
+            raw = encode(data)
+            (directory / check.registry_evidence.RECEIPT).write_bytes(raw)
+            observations.append((directory, sha(raw)))
+        return observations
+
+    def test_drill_requires_exact_test_database_archive_time_and_persistent_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            archive = sha(encode(self.archive))
+            for patch, code in ((dict(oid=12340), "QUEUE_DRILL_DATABASE"), (dict(time=79), "QUEUE_DRILL_CLOCK"),
+                                (dict(saved="0"*64), "QUEUE_DRILL_ROWS")):
+                dev, drill = self.make_receipts(home, archive, **patch)
+                with self.subTest(patch=patch), self.assertRaisesRegex(DataError, code):
+                    check.check_drill(self.events["after"], archive, dev, drill)
+            with self.assertRaisesRegex(DataError, "EVIDENCE_ARCHIVE"):
+                check.check_drill(self.events["after"], "0"*64, dev, drill)
+
     def test_pinned_offline_cli_is_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             lines = []
             for phase in check.PHASES:
-                data = encode(self.events[phase])
+                event = deepcopy(self.events[phase])
+                if phase in ("before", "after"):
+                    event["registry"] = json.dumps(event["registry"], sort_keys=False, ensure_ascii=False)
+                data = encode(event)
                 (home / (phase + ".json")).write_bytes(data)
                 lines.append(f"{sha(data)}  {phase}.json\n")
             pins = home / "external.sha256"
             pins.write_bytes("".join(lines).encode())
 
-            def review(code, expected):
+            def review(code, expected, *options):
                 run = subprocess.run([sys.executable, "-I", "-B", CHECKS / "queue_review.py",
                                       "--root", self.root, "--evidence", home, "--pins", pins,
-                                      "--sha256", sha(pins.read_bytes())], capture_output=True, text=True)
+                                      "--sha256", sha(pins.read_bytes()), *options], capture_output=True, text=True)
                 self.assertEqual((run.returncode, run.stderr), (code, ""), run.stdout)
                 self.assertEqual(json.loads(run.stdout)["status"], expected)
                 self.assertNotIn(str(home), run.stdout)
 
-            review(0, "DEMO_CONSISTENT")
+                return json.loads(run.stdout)
+
+            original = review(0, "DEMO_CONSISTENT")
+            self.assertIsNone(original["drill"])
+            directory = home / "export"
+            receipt = review(0, "DEMO_CONSISTENT", "--export-after", directory)
+            raw = (directory / "queue.registry.local.json").read_bytes()
+            self.assertEqual(raw, json.dumps(self.archive, sort_keys=False).encode())
+            self.assertEqual(sha(raw), receipt["archiveSha256"])
+            review(1, "QUEUE_EXPORT", "--export-after", directory)
+            review(1, "QUEUE_OPTIONS", "--drill", home, "a"*64)
+            dev, drill = self.make_receipts(home, receipt["archiveSha256"])
+            linked = review(0, "DEMO_CONSISTENT", "--drill", *drill, "--dev", *dev)
+            self.assertEqual(linked["drill"]["status"], "ROLLBACK_MATCH")
+            self.assertFalse(linked["drill"]["accepted"])
             with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
                 check.load_evidence(home, pins, "0" * 64)
             (home / "expired.json").write_bytes(b"{}")
