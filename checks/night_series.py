@@ -152,7 +152,8 @@ def capture(root, scope, task, read=night.get, load=night.receipt):
     require(target.resolve().is_relative_to(root.resolve()), "OUTSIDE_ROOT")
     publish(target, {"night.json": raw})
     return dict(status="CAPTURED", scope=scope, sourceCheck=source, day=job["spec"]["day"],
-                instance=report["instance"], job=report["job"], evidence=digest)
+                scheduleCheck=report["scheduleCheck"], instance=report["instance"], job=report["job"],
+                evidence=digest)
 
 
 def verify_case(item, report):
@@ -177,7 +178,7 @@ def verify_case(item, report):
         require(report["attempts"] == 2, "RESTART_ATTEMPTS")
 
 
-def check_registry(root, observed, registry, digest, previous, previous_digest):
+def check_registry(root, observed, registry, digest, previous, previous_digest, *, restart):
     """Match the captured rows to the same pinned bytes checked by L21, without publishing a ledger."""
     # A basic three-night replay should not need the numerical engine.
     try:
@@ -222,6 +223,12 @@ def check_registry(root, observed, registry, digest, previous, previous_digest):
                 and earliest <= instant(published[entry["result"]]) <= updated
                 and ledger["results"][entry["result"]]["digest"] == job["digest"],
                 "NIGHT_REGISTRY_MISMATCH")
+        if job["spec"]["day"] == restart["day"]:
+            # The successful attempt was already publishing. A later stop
+            # cannot explain why it had to take over the first attempt.
+            # Another worker may take over before the original one returns.
+            require(timestamp(restart["from"]) <= night.job_timestamp(published[entry["result"]]),
+                    "RESTART_AFTER_RESULT")
     receipt = dict(checkedRegistry=ledger["registry"], registryJobs=len(requests))
     if previous is not None:
         receipt["checkedPreviousRegistry"] = previous_digest
@@ -238,11 +245,13 @@ def review(root, journal, digest, *, registry=None, registry_digest=None,
             and book["schema"] == 1 and book["scope"] in SCOPES, "INVALID_JOURNAL")
     items = book["nights"]
     require(isinstance(items, list) and len(items) == 3, "NIGHT_COUNT")
-    require({item["case"] for item in items} == CASES, "CASE_COUNT")
+    cases = {item["case"]: item for item in items}
+    require(cases.keys() == CASES, "CASE_COUNT")
     first = date.fromisoformat(items[0]["day"])
     seen = set()
     known = None
     summaries, observed = [], []
+    reports = {}
     for offset, item in enumerate(items):
         require(item["day"] == (first + timedelta(days=offset)).isoformat(), "DAY_SEQUENCE")
         key = item["evidence"]
@@ -256,16 +265,21 @@ def review(root, journal, digest, *, registry=None, registry_digest=None,
         require(known is None or previous == known, "HISTORY_GAP")
         known = previous | selected
         observed.append(record)
+        reports[item["case"]] = report
         summaries.append(dict(day=item["day"], case=item["case"], job=report["job"], sourceCheck=source,
-                              attempts=report["attempts"], variants=report["variants"],
-                              digest=report["digest"]))
+                              scheduleCheck=report["scheduleCheck"], attempts=report["attempts"],
+                              variants=report["variants"], digest=report["digest"]))
+    outage, normal = cases["offline"], reports["normal"]
+    require(timestamp(outage["until"]) <= timestamp(normal["jobCreated"])
+            or timestamp(normal["jobUpdated"]) <= timestamp(outage["from"]), "OUTAGE_CONFLICT")
     # Operator statements about connectivity / interruption are not telemetry.
     unchecked = any(s["sourceCheck"] == "UNCONFIRMED" for s in summaries)
     result = dict(status="DEMO_CONSISTENT" if book["scope"] == "demo" else "REVIEW_REQUIRED",
                   sourceCheck="UNCONFIRMED" if unchecked else summaries[0]["sourceCheck"],
                   journal=digest, nights=summaries, conditions="operator_declared", accepted=False)
     if registry is not None:
-        result.update(check_registry(root, observed, registry, registry_digest, previous_registry, previous_digest))
+        result.update(check_registry(root, observed, registry, registry_digest, previous_registry, previous_digest,
+                                     restart=cases["restart"]))
     return result
 
 

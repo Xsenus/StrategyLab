@@ -134,10 +134,14 @@ def _deny(root, operation, validation, symbol=None, first=None) -> NoReturn:
 class Client:
     """One reusable TLS connection per pair. No credentials or redirects."""
 
-    def __init__(self, root=None, *, validation=False):
+    def __init__(self, root=None, *, validation=False, proxy=None):
         self.root = root
         self.validation = validation
-        self.http = http.client.HTTPSConnection(HOST, timeout=12)
+        if proxy is None:
+            self.http = http.client.HTTPSConnection(HOST, timeout=12)
+        else:
+            self.http = http.client.HTTPSConnection(*proxy, timeout=12)
+            self.http.set_tunnel(HOST, port=443)
 
     def get(self, path):
         # Check the exact request target before the first transport attempt.
@@ -170,6 +174,8 @@ class Client:
             except ssl.SSLCertVerificationError as exc:
                 raise DataError("CERTIFICATE " + path) from exc
             except (OSError, http.client.HTTPException) as exc:
+                if str(exc).startswith("Tunnel connection failed:"):
+                    raise DataError("PROXY_REFUSED") from None
                 reason = type(exc).__name__
             self.http.close()
             if attempt < 4:
@@ -185,6 +191,8 @@ def decode_page(data, filename, first, validation=False):
             if archive.namelist() != [filename[:-4] + ".csv"]:
                 raise DataError("ZIP_MEMBER")
             info = archive.infolist()[0]
+            if info.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+                raise DataError("ZIP_COMPRESSION")
             if info.file_size > LIMIT:
                 raise DataError("ZIP_SIZE")
             body = archive.read(info).decode("ascii")
@@ -301,24 +309,26 @@ def load_month(root, symbol, first, get, refresh=False, validation=False):
     return rows, meta
 
 
+def collect_pair(root, symbol, get, refresh, validation):
+    records = [HEADER]
+    pages = []
+    for first in months(validation):
+        rows, page = load_month(root, symbol, first, get, refresh, validation)
+        pages.append(page)
+        records.extend(",".join(("BINANCE", symbol, *row)) for row in rows)
+    return ("\n".join(records) + "\n").encode(), pages
+
+
 def download(root, refresh=False, validation=False):
     if type(validation) is not bool:
         _deny(root, "download", validation)
 
     def collect(symbol):
         client = Client(root, validation=validation)
-        records = [HEADER]
-        pages = []
         try:
-            for first in months(validation):
-                rows, page = load_month(
-                    root, symbol, first, client.get, refresh, validation
-                )
-                pages.append(page)
-                records.extend(",".join(("BINANCE", symbol, *row)) for row in rows)
+            return collect_pair(root, symbol, client.get, refresh, validation)
         finally:
             client.http.close()
-        return ("\n".join(records) + "\n").encode(), pages
 
     with ThreadPoolExecutor(max_workers=len(SYMBOLS)) as pool:
         return dict(zip(SYMBOLS, pool.map(collect, SYMBOLS)))

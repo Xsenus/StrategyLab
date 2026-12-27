@@ -31,7 +31,8 @@ jobs:
             suite: Windows snapshots and worker lifecycle
             modules: >-
               test_snapshot_publication test_night_temp test_worker_environment
-              test_worker_budget test_registry_rollback
+              test_worker_budget test_registry_rollback test_registry_evidence test_queue_review
+              test_source_intake test_night_origin test_night_series test_night_audit test_night_registry
           - os: windows-2025
             suite: Windows model isolation
             modules: >-
@@ -41,6 +42,7 @@ jobs:
             suite: Windows grid and recovery
             modules: >-
               test_grid_container test_grid_queue test_research_queue test_recover_isolated
+              test_pilot_inputs test_pilot_registry
           - os: windows-2025
             suite: Windows operator rehearsal
             modules: >-
@@ -49,7 +51,7 @@ jobs:
             rehearsal: true
           - os: macos-15-intel
             suite: macOS immutable snapshots
-            modules: test_import test_snapshot_publication
+            modules: test_import test_snapshot_publication test_source_intake
     env:
       PYTHONUTF8: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -93,6 +95,10 @@ jobs:
         run: dotnet restore apps/StrategyLab.Lean --locked-mode
       - if: matrix.rehearsal
         run: dotnet build apps/StrategyLab.Lean -c Release --no-restore
+      - name: Replay both pinned profiles against synthetic archives and LEAN
+        if: matrix.rehearsal
+        working-directory: tests
+        run: python -B ../checks/platform_suite.py test_research_evidence
       - name: Rehearse, transfer and recheck the synthetic operator kit
         if: matrix.rehearsal
         shell: pwsh
