@@ -26,7 +26,12 @@ def private_path(path):
     require(".." not in path.parts and not path.drive.startswith("\\\\"), "INTAKE_PATH")
     dataset._release_parents(path)
     require(not path.is_relative_to(dataset.ROOT), "INTAKE_GIT")
-    for parent in path.parents:
+    parents = list(path.parents)
+    if os.path.lexists(path):
+        dataset._release_entry(path, folder=path.is_dir())
+        if path.is_dir():
+            parents.insert(0, path)
+    for parent in parents:
         git = parent / ".git"
         if os.path.lexists(git):
             # Cloud workspaces can have an empty .git placeholder outside every checkout.
@@ -113,6 +118,24 @@ def fetch(folder, statements):
                 accepted=False)
 
 
+def receipt_document(profiles):
+    require(set(profiles) in ({"development"}, set(review.PROFILES)), "INTAKE_PROFILES")
+    latest_profile = "validation" if "validation" in profiles else "development"
+    for name, info in profiles.items():
+        dataset.require_id(info["inventorySha256"])
+        dataset.require_id(info["statementSha256"])
+        dataset.require_id(info["dataset"])
+        require(info["status"] == "COVERAGE_MATCH" and info["decision"] == review.ALLOW
+                and info["storageDeclared"] is True and info["coverage"]["status"] == "MATCH"
+                and encode(info["scope"]) == encode(review.plan(name)["scope"])
+                and all(info[k] is False for k in ("accepted", "ownerIdentityVerified",
+                                                    "rightsVerified", "disclosureAuthorized")), "INTAKE_RECEIPT")
+    return dict(schema="source-intake-v1", archives=profiles[latest_profile]["scope"]["archives"],
+                inventorySha256=profiles[latest_profile]["inventorySha256"],
+                sharedArchives=58 if len(profiles) == 2 else 0, profiles=profiles, accepted=False,
+                originAuthenticated=False, disclosureAuthorized=False)
+
+
 def inspect_release(root, statements, versions):
     require(set(versions) == set(statements), "INTAKE_PROFILES")
     profiles, common = {}, {}
@@ -124,7 +147,6 @@ def inspect_release(root, statements, versions):
         version = versions[profile]
         result = review.check(profile, *statements[profile], root, version)
         require(result["status"] == "COVERAGE_MATCH", "INTAKE_PENDING")
-        profiles[profile] = result
         manifest = json.loads(dataset.verified(folder / "versions" / version / "manifest.json", version),
                               object_pairs_hook=unique_object)
         for symbol in vision.SYMBOLS:
@@ -138,9 +160,9 @@ def inspect_release(root, statements, versions):
                     if path in common:
                         require(common[path] == raw, "INTAKE_OVERLAP")
                     common[path] = raw
-    return dict(schema="source-intake-v1", archives=len(common) // 2, inventorySha256=inventory(common),
-                sharedArchives=58 if len(profiles) == 2 else 0, profiles=profiles, accepted=False,
-                originAuthenticated=False, disclosureAuthorized=False)
+        require(set(common) == set(paths(validation)), "INTAKE_SCOPE")
+        profiles[profile] = dict(result, inventorySha256=inventory(common))
+    return receipt_document(profiles)
 
 
 def read_receipt(root, pin):
@@ -149,7 +171,7 @@ def read_receipt(root, pin):
     raw = read_file(root / RECEIPT)
     require(sha(raw) == dataset.require_id(pin), "INTAKE_RECEIPT")
     saved = json.loads(raw, object_pairs_hook=unique_object)
-    require(saved["schema"] == "source-intake-v1" and encode(saved) == raw, "INTAKE_RECEIPT")
+    require(encode(receipt_document(saved["profiles"])) == raw, "INTAKE_RECEIPT")
     return saved
 
 

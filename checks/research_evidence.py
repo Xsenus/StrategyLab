@@ -52,8 +52,11 @@ def check_packet(root, version, packet_pin, commit):
 
 def inspect(root, receipt, statements, commit, *, prepare=False, report=None, comparison=None, packet=None):
     require((packet is not None) == ("validation" in statements), "RESEARCH_OPTIONS")
-    require((report is None) == (comparison is None) == prepare and not (prepare and packet),
+    require((report is None) == (comparison is None) == prepare and not (prepare and packet is not None),
             "RESEARCH_OPTIONS")
+    for pin in (report, comparison, packet, receipt):
+        if pin is not None:
+            require_id(pin)
     root = intake.private_path(root)
     if packet is None:
         # Even when both profiles were transferred, M1 never opens validation prices.
@@ -61,13 +64,18 @@ def inspect(root, receipt, statements, commit, *, prepare=False, report=None, co
         intake_doc = intake.read_receipt(root, receipt)
         profile = intake_doc["profiles"]["development"]
         version = require_id(profile["dataset"])
-        proof = source_review.check("development", *statements["development"], root, version)
-        require(proof["status"] == "COVERAGE_MATCH" and encode(proof) == encode(profile), "RESEARCH_SOURCE")
+        proof = intake.inspect_release(root, statements, {"development": version})
+        require(encode(proof["profiles"]["development"]) == encode(profile), "RESEARCH_SOURCE")
     else:
         intake_doc = intake.verify(root, receipt, statements)
         version = intake_doc["profiles"]["development"]["dataset"]
     if prepare:
         # Verify the proposed commit before writing any reports.
+        reports = root / "reports"
+        intake.private_path(reports)
+        if reports.exists():
+            for folder in ("lean", "comparison"):
+                intake.private_path(reports / folder)
         m1_review.producer(commit, m1_review.code_hashes(m1_review.HISTORY_MODULES))
         report = Path(history.backtest(root, version)["report"]).parent.name
         result = compare_lean.compare(root, lean_replay.replay(root, version))
