@@ -1,6 +1,6 @@
 """Synthetic L28 preflight. No real task, event log, database or credentials."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import io
 import json
@@ -132,6 +132,25 @@ class ReadinessTests(unittest.TestCase):
         leaf.unlink()
         leaf.mkdir()
         self.assertEqual(self.invoke("CHECKS_PASSED")["originDirectory"], "PRESENT")
+
+    def test_unreadable_receipt_directory_blocks_an_otherwise_ready_host(self):
+        target = self.root / "runs" / "night-origin"
+        target.mkdir()
+        original = Path.lstat
+
+        def denied(path):
+            if path == target:
+                raise PermissionError("private")
+            return original(path)
+
+        with patch.object(Path, "lstat", denied):
+            report = self.invoke("BLOCKED")
+            self.assertEqual(report["originDirectory"], "UNKNOWN")
+            self.assertEqual(report["registration"], "ENABLED")
+            self.assertEqual(report["eventLog"], "READABLE")
+            self.assertEqual(report["snapshot"], "VERIFIED")
+            self.assertTrue(all(report["launch"].values()))
+        self.assertEqual(self.invoke("CHECKS_PASSED")["originDirectory"], "NEW")
 
     def test_receipt_directory_cannot_be_blocked_or_redirected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -315,6 +334,20 @@ class LauncherTests(unittest.TestCase):
             status="LAUNCHER_UNAVAILABLE" if reason else "LAUNCHER_OK",
             reason=reason, executionPolicy=policy, databaseChecked=False, accepted=False))
 
+    def test_exactly_one_mode_is_required_before_any_probe(self):
+        for args in ([], ["--launcher-only", "--dataset", "a" * 64],
+                     ["--dataset", "a" * 64, "--launcher-only"]):
+            with self.subTest(args=args):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                    ready.main(args)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("--launcher-only", err.getvalue())
+                self.assertIn("--dataset", err.getvalue())
+        self.temp.assert_not_called()
+        self.run.assert_not_called()
+
     def test_only_stock_check_can_confirm_the_launcher(self):
         self.run.return_value = subprocess.CompletedProcess([], 0, b"STRATEGYLAB_LAUNCHER_OK\r\n", b"")
         self.invoke(None)
@@ -325,6 +358,17 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn("STRATEGYLAB_DATA", kwargs["env"])
         self.assertEqual(kwargs["cwd"], self.root)
         self.assertGreater(kwargs["timeout"], 0)
+
+    def test_success_without_pwsh_needs_no_policy_query(self):
+        self.run.return_value = subprocess.CompletedProcess([], 0, b"STRATEGYLAB_LAUNCHER_OK\r\n", b"")
+        with patch.object(shutil, "which", return_value=None):
+            self.invoke(None)
+        self.run.assert_called_once()
+        args, kwargs = self.run.call_args
+        self.assertEqual(args[0], [str(self.exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                                   str(self.root / "Set-NightSchedule.ps1"), "-Action", "CheckLauncher"])
+        self.assertNotIn("PSMODULEPATH", {k.upper() for k in kwargs["env"]})
+        self.assertEqual(ready.os.environ["PSModulePath"], "private")
 
     def test_without_pwsh_only_the_task_interpreter_is_used(self):
         with patch.object(shutil, "which", return_value=None):
