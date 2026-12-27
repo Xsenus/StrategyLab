@@ -24,16 +24,19 @@ class NightExit(unittest.TestCase):
             self.assertEqual(source.count(exe), 1)
             source = source.replace(exe, "'" + PWSH.replace("'", "''") + "'")
             (root / script.name).write_text(source, encoding="utf-8")
-            for reply, code in (("STRATEGYLAB_LAUNCHER_OK", 0), ("STRATEGYLAB_LAUNCHER_OK", 1),
-                                ("UNKNOWN", 0)):
+            for reply, code, error_stream in (("STRATEGYLAB_LAUNCHER_OK", 0, False),
+                                               ("STRATEGYLAB_LAUNCHER_OK", 1, False),
+                                               ("STRATEGYLAB_LAUNCHER_OK", 0, True),
+                                               ("UNKNOWN", 0, False)):
+                emit = f"[Console]::Error.WriteLine('{reply}')" if error_stream else f"Write-Output '{reply}'"
                 (root / START.name).write_text(
                     "param([switch] $CheckLauncher)\nif (-not $CheckLauncher) {exit 99}\n"
-                    f"Write-Output '{reply}'\nexit {code}\n", encoding="ascii")
+                    f"{emit}\nexit {code}\n", encoding="ascii")
                 proc = subprocess.run(
                     [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
                      str(root / script.name), "-Action", "CheckLauncher"],
                     cwd=root, capture_output=True, timeout=30)
-                expected = reply == "STRATEGYLAB_LAUNCHER_OK" and code == 0
+                expected = not error_stream and reply == "STRATEGYLAB_LAUNCHER_OK" and code == 0
                 self.assertEqual(proc.returncode == 0, expected, proc.stderr[-250:])
                 self.assertIn(b"STRATEGYLAB_LAUNCHER_OK" if expected else b"LAUNCHER_UNAVAILABLE",
                               proc.stdout if expected else proc.stderr)

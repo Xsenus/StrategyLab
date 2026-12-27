@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import stat
 import subprocess
 import sys
 
-from night_audit import AuditError, parse
+from night_audit import AuditError, PROTOCOL_SHA, parse
 from night_series import manifest_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,91 @@ def diagnostic_temp():
     return (re.match(r"[A-Za-z]:[\\/]", path) is not None
             and len(path.encode("utf-16-le", "surrogatepass")) <= 260 * 2
             and os.path.isdir(path))
+
+
+def launcher_probe():
+    """Run only the stock probe. Never substitute another task interpreter."""
+    if sys.platform != "win32":
+        return "WINDOWS_REQUIRED", None
+    if not diagnostic_temp():
+        return "DIAGNOSTIC_TEMP", None
+    system = Path(os.environ.get("SystemRoot", ""))
+    if not system.is_absolute():
+        return "HOST_UNAVAILABLE", None
+    exe = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    wrapper = ROOT / "Set-NightSchedule.ps1"
+
+    def run(host, *args):
+        # A PowerShell 7 module path can prevent Windows PowerShell from
+        # loading its own Get-ExecutionPolicy. Only adjust the child environment.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("STRATEGYLAB_")
+               and not (host == str(exe) and k.upper() == "PSMODULEPATH")}
+        return subprocess.run(
+            [host, "-NoLogo", "-NoProfile", "-NonInteractive", *args],
+            cwd=ROOT, timeout=15, stdin=subprocess.DEVNULL, capture_output=True, env=env,
+        )
+
+    try:
+        for path in (exe, wrapper, ROOT / "Start-Lab.ps1"):
+            try:
+                if not stat.S_ISREG(path.stat().st_mode):
+                    return "INVALID_FILE", None
+            except FileNotFoundError:
+                return ("POWERSHELL_MISSING" if path == exe else "SCRIPT_MISSING"), None
+        # The wrapper verifies the installed Start-Lab supports -CheckLauncher
+        # before invoking it via the Windows PowerShell path used by the task.
+        shell = shutil.which("pwsh.exe") or str(exe)
+        result = run(shell, "-File", str(wrapper), "-Action", "CheckLauncher")
+    except PermissionError:
+        return "ACCESS_DENIED", None
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT", None
+    except (OSError, subprocess.SubprocessError):
+        return "HOST_UNAVAILABLE", None
+    if (result.returncode == 0 and not result.stderr
+            and result.stdout.splitlines() == [b"STRATEGYLAB_LAUNCHER_OK"]):
+        return None, None
+    # Observe the effective policy only as context for a failed probe. Never
+    # infer a policy denial from localized stderr or change the execution policy.
+    try:
+        policy = run(str(exe), "-Command", "Get-ExecutionPolicy")
+        known = ("Restricted", "AllSigned", "RemoteSigned", "Unrestricted", "Bypass", "Undefined")
+        if policy.returncode == 0 and not policy.stderr:
+            for name in known:
+                if policy.stdout.splitlines() == [name.encode("ascii")]:
+                    return "CHECK_FAILED", name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "CHECK_FAILED", None
+
+
+def origin_directory(root):
+    # NightOrigin.Record creates these directories only on the first INSERT.
+    # Inspect the existing prefix without creating files or following redirects.
+    path = root
+    for part in ("runs", "night-origin", "strategylab_dev"):
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return "NEW"
+        except OSError:
+            return "UNKNOWN"
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return "INVALID"
+    return "PRESENT"
+
+
+def protocol_matches(root):
+    path = root / "protocol/search-v1.json"
+    try:
+        if not regular(path):
+            return False
+        with path.open("rb") as stream:
+            return file_digest(stream, "sha256").hexdigest() == PROTOCOL_SHA
+    except OSError:
+        return False
 
 
 def environment():
@@ -207,12 +293,14 @@ def check(expected):
     launch = {key: facts[key] for key in SYSTEM}
     launch["diagnosticTemp"] = diagnostic
     launch["release"] = release_present(root)
+    launch["protocol"] = protocol_matches(root)
     launch["credentialFile"] = regular(root / "strategylab_dev.dpapi")
     data = snapshot(root, expected) if diagnostic else "PROBE_UNAVAILABLE"
     gate = queue(root)
     sync = marker(root, task)
     local = all(launch.values()) and data == "VERIFIED" and gate in ("NEW", "OPEN")
-    evidence = facts["eventLog"] == "READABLE"
+    origin = origin_directory(root)
+    evidence = facts["eventLog"] == "READABLE" and origin in ("PRESENT", "NEW")
     if not local or not evidence or sync != "CONSISTENT":
         status = "BLOCKED"
     elif task != "ENABLED":
@@ -220,13 +308,22 @@ def check(expected):
     else:
         status = "CHECKS_PASSED"
     return dict(status=status, host=host, launch=launch, snapshot=data, queue=gate, registration=task,
-                marker=sync, eventLog=facts["eventLog"], databaseChecked=False, accepted=False)
+                marker=sync, eventLog=facts["eventLog"], originDirectory=origin,
+                databaseChecked=False, accepted=False)
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--dataset", required=True, help="Independently pinned development version (SHA-256)")
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dataset", help="Independently pinned development version (SHA-256)")
+    mode.add_argument("--launcher-only", action="store_true", help="Check the Windows launcher without a dataset")
     args = cli.parse_args(argv)
+    if args.launcher_only:
+        reason, policy = launcher_probe()
+        report = dict(status="LAUNCHER_UNAVAILABLE" if reason else "LAUNCHER_OK",
+                      reason=reason, executionPolicy=policy, databaseChecked=False, accepted=False)
+        print(json.dumps(report, sort_keys=True))
+        return int(reason is not None)
     try:
         report = check(args.dataset)
     except DataError:

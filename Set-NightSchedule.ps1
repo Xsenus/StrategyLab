@@ -14,7 +14,8 @@ if ($Action -in 'Enable','CheckLauncher') {
     $probe = & {
         $PSNativeCommandUseErrorActionPreference = $false
         $reply = & $exe -NoLogo -NoProfile -NonInteractive -File $script -CheckLauncher 2>&1
-        $LASTEXITCODE -eq 0 -and [string]$reply -ceq 'STRATEGYLAB_LAUNCHER_OK'
+        # A redirected stderr record must never count as a stdout acknowledgement.
+        $LASTEXITCODE -eq 0 -and $reply -is [string] -and $reply -ceq 'STRATEGYLAB_LAUNCHER_OK'
     }
     if (-not $probe) {
         throw 'LAUNCHER_UNAVAILABLE. Check Windows PowerShell script permissions for this task account. No changes made.'
