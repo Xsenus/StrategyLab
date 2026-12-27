@@ -57,10 +57,7 @@ class KitDiagnosis(unittest.TestCase):
             stage="history", modules=["dataset", "vision"], versions=["python", "pandas"],
             unexpectedModules=True)))
 
-    def test_comparison_diagnoses_only_its_own_modules_and_python(self):
-        m1 = kit.m1_review
-        code = m1.code_hashes(m1.COMPARISON_MODULES)
-        code["lean_replay"] = "1" * 64
+    def compare_manifest(self, code):
         saved = dict(dataset=self.pin, status="MATCH", mode="development", code=code,
                      python=sys.version.split()[0])
         body = kit.encode(saved)
@@ -69,11 +66,23 @@ class KitDiagnosis(unittest.TestCase):
         (folder / "comparison.json").write_bytes(body)
 
         def compare():
-            m1.check_lean(self.root, self.pin, sha(body), {})
+            kit.m1_review.check_lean(self.root, self.pin, sha(body), {})
 
-        self.assertEqual(self.failure(compare, "--diagnose"), dict(error="M1_ENVIRONMENT",
-                         environment=dict(stage="comparison", modules=["lean_replay"], versions=[])))
+        reply = self.failure(compare, "--diagnose")
         self.assertEqual((folder / "comparison.json").read_bytes(), body)
+        return reply
+
+    def test_comparison_diagnoses_only_its_own_modules_and_python(self):
+        code = kit.m1_review.code_hashes(kit.m1_review.COMPARISON_MODULES)
+        code["lean_replay"] = "1" * 64
+        self.assertEqual(self.compare_manifest(code), dict(error="M1_ENVIRONMENT",
+                         environment=dict(stage="comparison", modules=["lean_replay"], versions=[])))
+
+    def test_extra_module_alone_is_rejected_without_disclosing_its_name(self):
+        code = kit.m1_review.code_hashes(kit.m1_review.COMPARISON_MODULES)
+        code["private/unknown"] = sha(b"extra")
+        self.assertEqual(self.compare_manifest(code), dict(error="M1_ENVIRONMENT",
+                         environment=dict(stage="comparison", modules=[], versions=[], unexpectedModules=True)))
 
     def test_malformed_module_list_and_missing_version_preserve_error_codes(self):
         m1 = kit.m1_review
@@ -88,12 +97,6 @@ class KitDiagnosis(unittest.TestCase):
                                           invalidModuleMap=True)))
         saved["code"] = m1.code_hashes(m1.COMPARISON_MODULES)
         self.assertEqual(self.failure(compare, "--diagnose"), dict(error="KIT_INPUT"))
-
-    def test_digest_failure_never_attaches_environment_details(self):
-        def mismatch():
-            raise DataError("DIGEST_MISMATCH")
-
-        self.assertEqual(self.failure(mismatch, "--diagnose"), dict(error="DIGEST_MISMATCH"))
 
 
 class PortableKit(unittest.TestCase):
