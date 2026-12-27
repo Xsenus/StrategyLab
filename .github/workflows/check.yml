@@ -23,6 +23,10 @@ jobs:
           python -I -m pip --isolated --disable-pip-version-check download --only-binary=:all: --require-hashes --dest "$wheels" -r checks/requirements-control-linux311.txt
           python -I -B checks/offline_control.py --wheels "$wheels"
           python -I -m pip --isolated --disable-pip-version-check install --no-index --only-binary=:all: --require-hashes --find-links "$wheels" -r checks/requirements-control-linux311.txt
+      - name: Install the pinned embedded PostgreSQL engine for the SQL rehearsal
+        run: npm ci --prefix checks/pg17 --ignore-scripts --no-audit --no-fund
+      - name: Check migration, lease recovery and temporary restore in memory
+        run: node checks/pg17/registry.mjs
       - run: python -B -m checks.platform_suite --discover src
       - run: python -B src/lab.py --validate-only
       - run: python -B src/lab.py
