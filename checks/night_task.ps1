@@ -16,14 +16,20 @@ if (!(Test-LabNightTask $task $root $exe $identity.Name $identity.User.Value)) {
 }
 $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $name
 $start = $info.LastRunTime
+# LastRunTime records only the most recent invocation. Include earlier
+# launches of this task on the same Novosibirsk date, even before 02:00.
+$historyFrom = $start.ToUniversalTime().AddHours(7).Date.AddHours(-7)
+$boundary = [string]$task.Triggers[0].StartBoundary
+if ($boundary -cnotmatch '(Z|[+-]\d\d:\d\d)\z') { $boundary += '+07:00' }
 . (Join-Path $PSScriptRoot 'night_events.ps1')
 $history = @{events=@(); processes=@()}
 try {
     if ((Get-WinEvent -ListLog $log).IsEnabled) {
-        $filter = @{ LogName=$log; Id=100,102,107,110,129; StartTime=$start.AddSeconds(-30)
+        $filter = @{ LogName=$log; Id=100,102,107,110,129; StartTime=$historyFrom
                      EndTime=$start.AddMinutes(41) }
         $history = ConvertTo-LabNightHistory @(Get-WinEvent -FilterHashtable $filter) $name $exe
     }
 } catch { $history = @{events=@(); processes=@()} } # No proof from an incomplete history.
 @{ state=[string]$task.State; start=$start.ToUniversalTime().ToString('o')
+   startBoundary=$boundary; historyFrom=$historyFrom.ToString('o')
    result=$info.LastTaskResult; events=$history.events; processes=$history.processes } | ConvertTo-Json -Compress -Depth 3

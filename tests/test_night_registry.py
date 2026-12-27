@@ -131,6 +131,22 @@ class NightRegistryTests(unittest.TestCase):
         self.data["jobs"].insert(0, duplicate)
         self.assertEqual(self.run_review(code=1), {"status": "TRIAL_DAY"})
 
+    def test_restart_must_explain_the_retry_before_publication(self):
+        self.data["results"].reverse()
+        self.data["results"][0]["created_at"] = "2020-02-29T19:00:35Z"
+        # A different process can complete the retry during the original
+        # executor's outage, which ends at 02:00:40 local time.
+        self.assertEqual(self.run_review()["status"], "DEMO_CONSISTENT")
+        self.journal = self.root / "restart-window.json"
+        book = json.loads(self.book)
+        for local, code in (("35.0000000", 0), ("35.0000001", 1), ("39", 1)):
+            with self.subTest(local=local):
+                book["nights"][2]["from"] = f"2020-03-01T02:00:{local}+07:00"
+                self.book = encode(book)
+                self.journal.write_bytes(self.book)
+                result = self.run_review(code=code)
+                self.assertEqual(result["status"], "RESTART_AFTER_RESULT" if code else "DEMO_CONSISTENT")
+
     def test_otherwise_valid_export_disagrees_with_observed_job(self):
         job = self.data["jobs"][2]
         for field, value in (("id", str(uuid.UUID(int=800))), ("attempts", 2),

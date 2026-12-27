@@ -20,6 +20,7 @@ from vision import (
     TERMS,
     VALIDATION_END,
     DataError,
+    collect_pair,
     download,
     encode,
     replace,
@@ -73,6 +74,27 @@ def _release_parents(directory, *, create=False):
                 raise
             parent.mkdir(exist_ok=True)
             _release_entry(parent, folder=True)
+
+
+def bounded_bytes(path, limit, code):
+    """Check the open descriptor before reading a bounded, regular local file."""
+    _release_parents(path)
+    info = _release_entry(path)
+    if info.st_size > limit:
+        raise DataError(code)
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=opener) as stream:
+        actual = os.fstat(stream.fileno())
+        if (not os.path.samestat(info, actual) or not stat.S_ISREG(actual.st_mode)
+                or actual.st_nlink != 1 or info.st_size != actual.st_size):
+            raise DataError(code)
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise DataError(code)
+    return data
 
 
 def _check_release(directory, names):
@@ -206,13 +228,15 @@ def _scope(root, validation, demo):
     _current_release(other, demo)
 
 
-def sync(root, refresh=False, *, validation=False, demo_inputs=None):
+def sync(root, refresh=False, *, validation=False, demo_inputs=None, local_archives=None):
     """Only a marked DEMO tree can receive generated inputs. Never refresh it online."""
     from search_storage import publication_lock
 
     demo = demo_inputs is not None
-    if demo and refresh:
+    if demo and (refresh or local_archives is not None):
         raise DataError("DEMO_SCOPE")
+    if local_archives is not None and refresh:
+        raise DataError("OFFLINE_REFRESH")
     _scope(root, validation, demo)
     root.mkdir(parents=True, exist_ok=True)
     if not DLL.is_file():
@@ -227,13 +251,24 @@ def sync(root, refresh=False, *, validation=False, demo_inputs=None):
     with publication_lock(lock):
         _release_entry(lock)
         previous, old = _current_release(root, demo)
-        return _sync_locked(root, refresh, validation, demo_inputs, previous, old)
+        if local_archives is not None:
+            # A local inventory must never borrow an older archive or a cached proof.
+            if previous or any(os.path.lexists(root / name) for name in ("archives", "cache", "versions")):
+                raise DataError("OFFLINE_CONFLICT")
+            # Local ingestion is not a same-day check against the publisher.
+            with TemporaryDirectory(dir=root) as staging:
+                inputs = {symbol: collect_pair(Path(staging), symbol, local_archives.__getitem__, True, validation)
+                          for symbol in SYMBOLS}
+                (Path(staging) / "archives").rename(root / "archives")
+        elif demo:
+            inputs = demo_inputs
+        else:
+            inputs = download(root, refresh, validation)
+        return _publish_inputs(root, validation, demo, inputs, previous, old)
 
 
-def _sync_locked(root, refresh, validation, demo_inputs, previous, old):
+def _publish_inputs(root, validation, demo, inputs, previous, old):
     stop = VALIDATION_END if validation else STOP
-    demo = demo_inputs is not None
-    inputs = demo_inputs if demo else download(root, refresh, validation)
     series, quality = {}, {}
     for symbol in SYMBOLS:
         raw, pages = inputs[symbol]

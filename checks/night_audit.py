@@ -126,6 +126,18 @@ def job_timestamp(value):
     return instant
 
 
+def schedule_check(task, planned):
+    # Older archives only queried the 30 seconds preceding LastRunTime.
+    if "startBoundary" not in task and "historyFrom" not in task:
+        return "LEGACY_WINDOW"
+    require("startBoundary" in task and "historyFrom" in task, "SCHEDULE_WINDOW")
+    boundary = timestamp(task["startBoundary"])
+    # A schedule valid for the *next* night may not cover this execution.
+    require(boundary <= planned and boundary.local.time() == planned.local.time() and not boundary.tick
+            and timestamp(task["historyFrom"]) == planned.shift(-timedelta(hours=2)), "SCHEDULE_WINDOW")
+    return "BOUNDARY_AND_STARTS"
+
+
 def trigger(events, start):
     # Event 100 alone is also produced by a manual launch. Require the same instance.
     unknown = ("unknown", None, None, None)
@@ -248,6 +260,7 @@ def audit(task, read=get, load=receipt):
                      trigger=cause, lastTaskResult=task["result"])
         require(task["state"] == "Ready", "TASK_NOT_READY")
         require(type(task["result"]) is int and task["result"] == 0, "TASK_FAILED")
+        schedule = schedule_check(task, planned)
         state = parse(read("state"))
         require(state["test"] is False, "TEST_DATABASE")
         key = daily_id(day)
@@ -277,7 +290,13 @@ def audit(task, read=get, load=receipt):
         # not across the operator's incident or the scheduler's entire run.
         require(created.shift(MIN_REISSUE * (job["attempts"] - 1)) <= updated, "RETRY_WINDOW")
         facts["launcherPid"] = origin(task, instance, job, launched, created, load)
-        return dict(facts, status="MATCH")
+        # A second invocation may have exited before INSERT, or found the
+        # very same daily job. The registry alone cannot expose that replay.
+        require(sum(e["id"] == 100 and timestamp(e["time"]).date() == start.date()
+                    for e in task["events"]) == 1
+                and sum(timestamp(p["time"]).date() == start.date()
+                        for p in task["processes"]) == 1, "MULTIPLE_STARTS")
+        return dict(facts, scheduleCheck=schedule, status="MATCH")
     except AuditError as exc:
         return dict(facts, status=str(exc))
     except (OSError, HTTPException):

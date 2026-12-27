@@ -5,13 +5,14 @@ from datetime import date, datetime, time
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 
 import morning
 import morning_calendar
 import observation
 from dataset import ROOT, require_id, verified
-from vision import DAY, DataError
+from vision import DAY, DataError, encode
 
 
 def compare_day(row, control, started):
@@ -37,6 +38,43 @@ def verdict(reports, controls, together):
     return "DEMO_ONLY" if "DEMO_ONLY" in statuses else "REVIEW_REQUIRED"
 
 
+def replay_controls(root, controls, days, first):
+    """Bind saved L48 inputs to the exact local releases from each successful day."""
+    morning.require(controls["spec"]["source"] == "local", "PILOT_CONTROL_SOURCE")
+    morning.require(not root.drive.startswith("\\\\") and not str(root).startswith("//"), "PILOT_CONTROL_ROOT")
+    try:
+        observation.calendar_folder(root)
+    except (DataError, OSError) as exc:
+        raise DataError("PILOT_CONTROL_ROOT") from exc
+    records = controls.pop("recorded_batches")
+    ready = {row["day"]: row for row in days if row["controlStatus"] == "READY"}
+    morning.require(records.keys() == ready.keys(), "PILOT_CONTROL_DAYS")
+    history = []
+    for day, row in ready.items():
+        # A later check must not legitimize a release unavailable at the time
+        # of the recorded attempt. No inbox entry is needed for a failed day.
+        when = observation.saved_utc(row["controlRecordedUtc"])
+        expected = records[day]
+        pins = {name: values["snapshot"] for name, values in expected.items()}
+        try:
+            batch = observation.inputs(root, "local", first, when, history=history, expected_snapshots=pins)
+        except DataError as exc:
+            code = str(exc).partition(" ")[0]
+            raise DataError(f"{code}@{day}") from exc
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ArithmeticError) as exc:
+            raise DataError(f"PILOT_CONTROL_INPUT@{day}") from exc
+        # The importer normalizes publication times to UTC. Compare all
+        # closes, including warm-up, and the last candle's execution flag.
+        morning.require(encode(batch) == encode(expected), f"PILOT_CONTROL_MISMATCH@{day}")
+        history.append(dict(status="READY", candle=str(when.date() - DAY), batch=batch))
+        row["verifiedControlSnapshots"] = {
+            symbol: dict(snapshot=item["snapshot"], availableUtc=item["available_utc"])
+            for symbol, item in batch.items()
+        }
+    count = len(ready) * len(observation.PAIRS)
+    return dict(days=len(ready), snapshots=count, rows=count * observation.WINDOW)
+
+
 def ledger_tools():
     # The standalone L21 tools live beside src. Keep the calendar-only CLI
     # independent of checks until the operator explicitly supplies an export.
@@ -59,7 +97,7 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
     from registry_backup import NightIdentityError, RegistryClockError
 
     by_id = {morning.night_id(date.fromisoformat(d["day"])): d["day"] for d in reports["calendar"]}
-    days = set(by_id.values())
+    days = {d["day"]: d["checks"] for d in reports["calendar"]}
     try:
         ledger = tools.build(root, raw, declarations, previous=earlier)
     except (NightIdentityError, RegistryClockError) as exc:
@@ -99,8 +137,17 @@ def registry_days(root, path, digest, previous, prior_digest, reports, *, declar
             # A unique night inserts a fresh row with now() at transaction
             # start. The fenced update samples clock_timestamp() later.
             stamp = morning.timestamp(published[row["fingerprint"]], error)
-            earliest = created + morning_calendar.MIN_REISSUE * (job["attempts"] - 1)
-            morning.require(earliest <= stamp <= updated, error)
+            morning.require(stamp <= updated, error)
+            # Runner awaits its last Pulse before Complete starts. Every
+            # reissue since a previous pulse must also fit *before* now(),
+            # even when a stale running receipt was read after completion.
+            publication = dict(job, updated=stamp)
+            morning_calendar.check_attempt(publication, None, error)
+            for check in days[day]:
+                saved = check["job"]
+                if saved is not None and saved["state"] == "running":
+                    pulse = dict(saved, updated=morning.timestamp(saved["updated"], error))
+                    morning_calendar.check_attempt(publication, pulse, error)
         selected[day] = job
     # Non-night jobs can reuse an existing result. Check its publication time
     # independently, without imposing the night-only lower bound.
@@ -185,7 +232,7 @@ def summarize_events(days, data, started, checked, digest, previous_digest):
 
 def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None, registry_root=None,
            previous_registry=None, previous_digest=None, events=None, event_digest=None,
-           previous_events=None, previous_event_digest=None, html=None):
+           previous_events=None, previous_event_digest=None, html=None, control_root=None):
     morning.require((registry is None) == (registry_digest is None)
                     and (previous_registry is None) == (previous_digest is None)
                     and (registry is not None or all(arg is None for arg in (
@@ -193,7 +240,8 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
                     ))), "PILOT_REGISTRY_ARGUMENTS")
     require_id(head)
     require_id(digest)
-    controls = observation.report(pilot, first_30=True, include_checked=True, daily_shadow=True)
+    controls = observation.report(pilot, first_30=True, include_checked=True, daily_shadow=True,
+                                  include_batches=control_root is not None)
     # An anchor anywhere in the chain would allow a stale revision.
     morning.require(head == controls["head"], "PILOT_HEAD")
     spec = controls["spec"]
@@ -230,6 +278,8 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
         for day, report in zip(days, reports["calendar"], strict=True):
             if "verifiedSnapshot" in report:
                 day["verifiedSnapshot"] = report["verifiedSnapshot"]
+    if control_root is not None:
+        result["controls"]["replay"] = replay_controls(control_root, controls, days, first)
     if registry is not None:
         # A restored L27 copy may omit snapshots or results belonging only
         # to other jobs. Resolve every registry dependency from one root.
@@ -251,13 +301,14 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
         # Use the verified read snapshots, including the balances at the end
         # of the first window. A second read could include newer events.
         from pilot_view import save
-        save(html, result, reports, controls, protected=(pilot, root, registry_root))
+        save(html, result, reports, controls, protected=(pilot, root, registry_root, control_root))
     return result
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--pilot", type=Path, required=True, help="L48 journal directory")
+    cli.add_argument("--control-root", type=Path, help="Reimport local L48 inbox and snapshots for days 1–30")
     cli.add_argument("--head", required=True, help="Pinned current L48 journal head")
     cli.add_argument("--root", type=Path, required=True, help="L27 report directory")
     cli.add_argument("--index", type=Path, required=True, help="L27 calendar index")
@@ -280,7 +331,7 @@ def main(argv=None):
                         previous_registry=args.previous_registry, previous_digest=args.previous_sha256,
                         events=args.events, event_digest=args.events_sha256,
                         previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256,
-                        html=args.html)
+                        html=args.html, control_root=args.control_root)
     except DataError as error:
         code = str(error).partition(" ")[0]
         print(error if code == "PILOT_REGISTRY_MISMATCH" else code, file=sys.stderr)

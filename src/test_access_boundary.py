@@ -51,6 +51,15 @@ class AccessBoundary(unittest.TestCase):
                         self.assertEqual(self.http.request.call_args.args, ("GET", path))
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_connect_tunnel_stays_on_vision_and_stops_on_proxy_refusal(self):
+        client = vision.Client(self.root, proxy=("proxy.invalid", 8080))
+        self.connection.assert_called_once_with("proxy.invalid", 8080, timeout=12)
+        self.http.set_tunnel.assert_called_once_with("data.binance.vision", port=443)
+        self.http.request.side_effect = OSError("Tunnel connection failed: 403 Forbidden")
+        with self.assertRaisesRegex(vision.DataError, "^PROXY_REFUSED$"):
+            client.get(target("2019-01"))
+        self.http.request.assert_called_once()
+
     def test_closed_periods_denied_before_cache_even_on_refresh(self):
         get = Mock(side_effect=AssertionError("transport"))
         expected = []
