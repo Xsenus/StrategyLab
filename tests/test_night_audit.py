@@ -241,6 +241,16 @@ class AuditTests(unittest.TestCase):
                         self.task, {field: [extra, *self.task[field]]}):
                     self.check("SCHEDULE_WINDOW")
 
+    def test_process_at_query_end_is_in_range_but_too_late_to_launch(self):
+        self.task.update(startBoundary="2026-12-23T02:00:00+07:00",
+                         historyFrom="2026-12-22T17:00:00Z")
+        # This is the only process between the timer and completion records.
+        # It also has to agree with the launch and the INSERT, not just the query.
+        self.process["time"] = "2026-12-23T02:41:01+07:00"
+        self.check("ORIGIN_UNCONFIRMED")
+        self.process["time"] = "2026-12-22T19:41:01.0000001Z"
+        self.check("SCHEDULE_WINDOW")
+
     def test_manual_launch_cannot_hide_behind_an_alternate_guid_spelling(self):
         manual = dict(id=110, record=9, instance=OTHER, time=self.task["start"])
         self.task["events"].append(manual)
@@ -252,10 +262,22 @@ class AuditTests(unittest.TestCase):
         manual.update(id=129)
         self.check("TIMER_UNCONFIRMED")
 
+    def test_process_can_lack_activity_when_the_record_interval_is_unique(self):
+        self.process.pop("activity")
+        self.check("MATCH")
+        self.process["activity"] = None
+        self.check("MATCH")
+        self.task["processes"].append(dict(self.process, record=12))
+        self.task["events"][1]["record"] = 13
+        self.task["events"][2]["record"] = 14
+        self.check("ORIGIN_UNCONFIRMED")
+
     def test_event_log_record_numbers_are_unique_across_both_lists(self):
         extra = dict(id=102, record=9, instance=OTHER, time=self.task["start"])
         self.task["events"].append(extra)
         self.check("MATCH")
+        with patch.dict(extra, record=2**63 - 1):
+            self.check("MATCH")
         for record in (0, -1, True, 8.0, 9, 2**63):
             with self.subTest(record=record), patch.dict(
                     self.task, events=[dict(extra, record=record), *self.task["events"]]):

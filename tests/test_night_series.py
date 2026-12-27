@@ -354,8 +354,13 @@ class NightSeriesTests(unittest.TestCase):
         events = fixture.task["events"]
         manual = dict(id=110, record=9, instance="{" + instance + "}", time=fixture.task["start"])
         early = dict(fixture.process, record=8, time="2020-02-29T16:59:59.9999999Z")
+        # An unrelated instance outside the matched interval must still have
+        # distinct RecordIds in the same Windows log.
+        duplicate = [dict(id=i, record=7, instance=str(uuid.UUID(int=81)), time=fixture.task["start"])
+                     for i in (107, 102)]
         for task, receipt, error in (
                 (dict(events=[manual, *events]), {}, "TIMER_UNCONFIRMED"),
+                (dict(events=[*duplicate, *events]), {}, "ORIGIN_UNCONFIRMED"),
                 (dict(processes=[fixture.process, early]), {}, "SCHEDULE_WINDOW"),
                 (dict(processes=[dict(fixture.process, pid=2**31)]), dict(pid=2**31), "ORIGIN_UNCONFIRMED")):
             with self.subTest(error=error), patch.dict(fixture.task, task), patch.dict(fixture.receipt, receipt):
