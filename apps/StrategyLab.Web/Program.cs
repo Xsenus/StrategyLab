@@ -213,3 +213,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
+await language.Drain();

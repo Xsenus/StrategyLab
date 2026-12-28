@@ -64,22 +64,29 @@ internal sealed class ModelProfiles : IAsyncDisposable
         return Listen(start, "STRATEGYLAB_RESEARCH_PIPE", 2, checkInstallation: false);
     }
 
-    static ModelProfiles Listen(ProcessStartInfo start, string key, int calls, bool checkInstallation)
+    internal static ModelProfiles PrepareLanguage(ProcessStartInfo start, string workspace)
+    {
+        foreach (var key in new[] { "TMP", "TEMP", "TMPDIR" }) start.Environment[key] = workspace;
+        return Listen(start, "STRATEGYLAB_MODEL_PIPE", 1, checkInstallation: false, workspace);
+    }
+
+    static ModelProfiles Listen(ProcessStartInfo start, string key, int calls, bool checkInstallation,
+                                string? workspace = null)
     {
         bool expected = !checkInstallation || Installed();
         var name = $"StrategyLab.Model.{Guid.NewGuid():N}";
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         start.Environment[key] = name;
-        return new ModelProfiles(pipe, expected, calls, checkInstallation);
+        return new ModelProfiles(pipe, expected, calls, checkInstallation, workspace);
     }
 
-    ModelProfiles(NamedPipeServerStream pipe, bool expected, int calls, bool checkInstallation)
+    ModelProfiles(NamedPipeServerStream pipe, bool expected, int calls, bool checkInstallation, string? workspace)
     {
         this.calls = calls;
         this.checkInstallation = checkInstallation;
         this.expected = expected;
-        serving = Serve(pipe, stop.Token);
+        serving = Serve(pipe, stop.Token, workspace);
     }
 
     public async ValueTask DisposeAsync()
@@ -93,7 +100,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
         finally { stop.Dispose(); }
     }
 
-    async Task<bool> Serve(NamedPipeServerStream pipe, CancellationToken token)
+    async Task<bool> Serve(NamedPipeServerStream pipe, CancellationToken token, string? workspace)
     {
         using (pipe)
         {
@@ -111,7 +118,7 @@ internal sealed class ModelProfiles : IAsyncDisposable
                     requested++;
                     if (!expected || await pipe.ReadAsync(signal, token) != 1 || signal[0] != 1)
                         return false;
-                    if (!await Lend(pipe, signal, token)) return false;
+                    if (!await Lend(pipe, signal, token, workspace)) return false;
                     // Acknowledge only after both resources have been released.
                     Interlocked.Increment(ref released);
                     await pipe.WriteAsync(new byte[] { 1 }, token);
@@ -157,9 +164,12 @@ internal sealed class ModelProfiles : IAsyncDisposable
         return start;
     }
 
-    static async Task<bool> Lend(NamedPipeServerStream pipe, byte[] signal, CancellationToken token)
+    static async Task<bool> Lend(NamedPipeServerStream pipe, byte[] signal, CancellationToken token, string? workspace)
     {
-        using var owner = Process.Start(OwnerStart()) ?? throw new IOException("Model owner unavailable");
+        var start = OwnerStart();
+        if (workspace != null)
+            foreach (var key in new[] { "TMP", "TEMP" }) start.Environment[key] = workspace;
+        using var owner = Process.Start(start) ?? throw new IOException("Model owner unavailable");
         var error = owner.StandardError.ReadToEndAsync();
         bool finished = false;
         try

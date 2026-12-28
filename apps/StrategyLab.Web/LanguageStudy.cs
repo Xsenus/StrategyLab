@@ -36,7 +36,7 @@ sealed class LanguageStudy(Storage storage, QueueGate gate, bool test)
         var path = Path.Combine(parent, day);
         Direct(path);
         hash = System.Text.Encoding.ASCII.GetString(Read(Path.Combine(path, "sha256"), 64));
-        var bytes = Read(Path.Combine(path, name), 128 * 1024);
+        var bytes = Read(Path.Combine(path, name), name == "plan.json" ? 1024 * 1024 : 128 * 1024);
         if (!Storage.IsDigest(hash) ||
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) != hash)
             throw new InvalidDataException();
@@ -82,6 +82,11 @@ sealed class LanguageStudy(Storage storage, QueueGate gate, bool test)
         }
     }
 
+    public Task Drain()
+    {
+        lock (sync) return (Task?)active ?? Task.CompletedTask;
+    }
+
     async Task<bool> Execute(CancellationToken stop)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -100,6 +105,11 @@ sealed class LanguageStudy(Storage storage, QueueGate gate, bool test)
             foreach (var key in new[] { "SystemRoot", "WINDIR", "TMP", "TEMP" })
                 if (Environment.GetEnvironmentVariable(key) is string value) start.Environment[key] = value;
             start.Environment["OPENBLAS_NUM_THREADS"] = "1";
+            // The independent profile owner cleans up even if the worker is
+            // killed on timeout. Keep its temporary model copy on the data disk.
+            var assets = Path.Combine(storage.Root, "language-assets");
+            Direct(assets);
+            await using var profiles = ModelProfiles.PrepareLanguage(start, assets);
             using var worker = new Process { StartInfo = start };
             using (var admission = await gate.Enter(token))
             {
@@ -120,7 +130,7 @@ sealed class LanguageStudy(Storage storage, QueueGate gate, bool test)
                 if (!worker.HasExited) worker.Kill(entireProcessTree: true);
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or TimeoutException
                                    or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return false;

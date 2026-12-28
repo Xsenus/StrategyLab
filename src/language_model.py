@@ -49,6 +49,20 @@ def stage(assets, folder):
 
 
 @contextmanager
+def workspace(assets):
+    if "STRATEGYLAB_MODEL_PIPE" in os.environ:
+        from model_windows import _workspace
+
+        with _workspace() as (root, profile):
+            if not profile or root.parent != assets.resolve():
+                raise ValueError("MODEL_WORKSPACE")
+            yield root, profile
+    else:
+        with tempfile.TemporaryDirectory(dir=assets) as tmp:
+            yield Path(tmp), None
+
+
+@contextmanager
 def offline(assets):
     if os.name != "nt":
         raise ValueError("WINDOWS_REQUIRED")
@@ -56,9 +70,9 @@ def offline(assets):
 
     if shutil.disk_usage(assets).free < 22 * 1024**3:
         raise ValueError("DISK_RESERVE")
-    with tempfile.TemporaryDirectory(dir=assets) as workspace:
-        folder = Path(workspace) / "inference"
-        with container(folder) as sid:
+    with workspace(assets) as (root, profile):
+        folder = root / "inference"
+        with container(folder, profile) as sid:
             stage(assets, folder)
 
             def complete(prompt, grammar, seed):
@@ -82,7 +96,7 @@ def offline(assets):
                     "-c",
                     "3072",
                     "-n",
-                    "360",
+                    "640",
                     "--temp",
                     "0.65",
                     "--seed",
@@ -184,7 +198,7 @@ def questions(groups):
     )
     return prompt, grammar(
         slots
-    ) + 'reason ::= "\\"" [А-ЯЁ] [а-яё]+ (" " [а-яё]+){3,12} ".\\""\n'
+    ) + 'reason ::= "\\"" [А-ЯЁ] [а-яё]{1,16} (" " [а-яё]{1,17}){3,10} ".\\""\n'
 
 
 def challenge(ideas):
@@ -213,7 +227,7 @@ def run_agent(groups, seed, complete):
             and type(idea[1]) is int
             and idea[1] in choices[idea[0]]
             and type(idea[2]) is str
-            and re.fullmatch(r"[А-ЯЁ][А-ЯЁа-яёA-Za-z ,.\-]{14,98}", idea[2])
+            and re.fullmatch(r"[А-ЯЁ][а-яё]{1,16}( [а-яё]{1,17}){3,10}\.", idea[2])
         ):
             raise ValueError("INVALID_HYPOTHESIS")
     second, grammar2 = challenge(ideas)

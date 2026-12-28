@@ -35,12 +35,11 @@ ZONE = timezone(timedelta(hours=7))
 
 def neighbors(n):
     step = max(1, round(n / 10))
-    return sorted(
-        sorted(
-            (v for v in range(5, 121) if v != n),
-            key=lambda v: (abs(abs(v - n) - step), abs(v - n), v),
-        )[:2]
-    )
+    if n == 5:
+        return [6, 7]
+    if n == 120:
+        return [n - 2 * step, n - step]
+    return [max(5, n - step), min(120, n + step)]
 
 
 def freeze(day, dataset, previous, complete):
@@ -104,7 +103,7 @@ def freeze(day, dataset, previous, complete):
     )
 
 
-def validate_plan(plan):
+def validate_plan(plan, *, replay_existing=False):
     # Reconstruct both groups and the paired stress choices without inference.
     # Do not accept edits to the periods, controls or stress tests after freezing.
     picks = plan["picks"][::2]
@@ -120,6 +119,11 @@ def validate_plan(plan):
         plan["excluded"],
         lambda *_: json.dumps(next(replies)),
     )
+    if replay_existing:
+        # The verified report already pins the complete original plan. A newer
+        # decoder need not reproduce old prompt bytes to replay the trades.
+        for field in ("code", "promptHashes"):
+            expected[field] = plan[field]
     if compact(plan) != compact(expected):
         raise ValueError("PLAN_OR_CODE_CHANGED")
 
@@ -221,11 +225,19 @@ def locked(folder):
 
 def package(directory, name, value):
     body = compact(value)
+    if len(body) > size_limit(name):
+        raise ValueError("LANGUAGE_PACKAGE_LIMIT")
     publish(directory, {name: body, "sha256": sha(body).encode()})
 
 
+def size_limit(name):
+    # A plan may eventually refer to every one of the 18,096 catalog IDs.
+    # Keep the published six-row summary independently bounded.
+    return 1024 * 1024 if name == "plan.json" else 128 * 1024
+
+
 def checked(directory, name):
-    body = bounded_bytes(directory / name, 128 * 1024, "DAMAGED_REPORT")
+    body = bounded_bytes(directory / name, size_limit(name), "DAMAGED_REPORT")
     if sha(body).encode() != bounded_bytes(directory / "sha256", 64, "DAMAGED_REPORT"):
         raise ValueError("DAMAGED_REPORT")
     return json.loads(body)
@@ -263,7 +275,7 @@ def run(root, day, *, verify_only=False, inference=offline):
             if not verify_only:
                 return existing
         # Data are opened only after both model contexts have been destroyed.
-        validate_plan(plan)
+        validate_plan(plan, replay_existing=verify_only)
         series = read_dataset(root, plan["dataset"], validation=False)
         summary = evaluate(plan, series)
         if verify_only:

@@ -118,6 +118,32 @@ class LanguageTests(unittest.TestCase):
             pair = lab.neighbors(n)
             self.assertEqual(len({n, *pair}), 3)
             self.assertTrue(5 <= min(pair) < max(pair) <= 120)
+            if 5 < n < 120:
+                self.assertTrue(pair[0] < n < pair[1])
+        self.assertEqual(lab.neighbors(110), [99, 120])
+
+    def test_full_exclusion_history_fits_plan_but_not_summary(self):
+        ids = [
+            model.key(s, f, n)
+            for s in model.SYMBOLS
+            for f in model.FAMILIES
+            for n in range(5, 121)
+        ]
+        value = {"excluded": ids}
+        lab.package(self.root / "test", "plan.json", value)
+        self.assertEqual(lab.checked(self.root / "test", "plan.json"), value)
+        with self.assertRaisesRegex(ValueError, "LANGUAGE_PACKAGE_LIMIT"):
+            lab.package(self.root / "result", "summary.json", value)
+        self.assertFalse((self.root / "result").exists())
+
+    def test_decoder_length_and_alphabet(self):
+        proposals, risks = fixture()
+        proposals[0][2] = "Длинная" + " проверкадлины" * 10 + "."
+        lab.freeze(DAY, VERSION, [], fake(proposals, risks))
+        for text in ["Да.", "Длинная" + " проверкадлины" * 11 + "."]:
+            proposals[0][2] = text
+            with self.assertRaisesRegex(ValueError, "INVALID_HYPOTHESIS"):
+                lab.freeze(DAY, VERSION, [], fake(proposals, risks))
 
     def test_bad_proposal_or_critic_cannot_run(self):
         for pos, value in (
