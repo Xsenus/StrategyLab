@@ -77,6 +77,9 @@
         <div class="line tabsRow">
           <div class="switch" role="group" aria-label="Разделы отчёта">
             <button data-pane="leaders">Кандидаты</button>
+            <button data-pane="compare">
+              Сравнение <span id="picked" aria-live="polite">0</span>
+            </button>
             <button data-pane="paper">Симулятор</button>
             <button data-pane="method">Методика</button>
           </div>
@@ -85,36 +88,48 @@
         <section id="leaders" class="box part">
           <div class="line">
             <h2>Победители эволюции</h2>
-            <div class="actions">
-              <label
-                >Контракт<input
-                  type="search"
-                  id="search"
-                  placeholder="BTC"
-                  autocomplete="off"
-                  maxlength="20"
-              /></label>
-              <label
-                >Отбор<select id="filter">
-                  <option value="all">Все</option>
-                  <option value="up">В плюсе</option>
-                  <option value="stress">В плюсе при стрессе</option>
-                  <option value="ok">Допущены</option>
-                  <option value="blocked">Без допуска</option>
-                </select></label
-              >
-              <label
-                >Порядок<select id="order">
-                  <option value="name">По алфавиту</option>
-                  <option value="netPct">Доходность ↓</option>
-                  <option value="stressPct">Стресс ↓</option>
-                  <option value="trades">Сделки ↓</option>
-                  <option value="drawdownPct">Просадка ↑</option>
-                </select></label
-              >
-            </div>
+            <button id="clear" class="link" hidden>Сбросить фильтры</button>
+          </div>
+          <div class="filters">
+            <label
+              >Контракт<input
+                type="search"
+                id="search"
+                placeholder="BTC"
+                autocomplete="off"
+                maxlength="20"
+            /></label>
+            <label
+              >Отбор<select id="filter">
+                <option value="all">Все</option>
+                <option value="up">В плюсе</option>
+                <option value="stress">В плюсе при стрессе</option>
+                <option value="ok">Допущены</option>
+                <option value="blocked">Без допуска</option>
+              </select></label
+            >
+            <label
+              >Причина отказа<select id="blocker">
+                <option value="">Все причины</option>
+              </select></label
+            >
+            <label
+              >Порядок<select id="order">
+                <option value="name">По алфавиту</option>
+                <option value="netPct">Доходность ↓</option>
+                <option value="stressPct">Стресс ↓</option>
+                <option value="trades">Сделки ↓</option>
+                <option value="drawdownPct">Просадка ↑</option>
+                <option value="costsPct">Расходы ↓</option>
+                <option value="score">Балл обучения ↓</option>
+              </select></label
+            >
           </div>
           <p class="note muted" id="found" role="status"></p>
+          <p class="muted">
+            Раскройте контракт, чтобы увидеть условия и источники. Отметьте
+            до трёх правил для <a class="link" href="#compare">сравнения</a>.
+          </p>
           <div
             class="scroll"
             id="rows"
@@ -122,11 +137,26 @@
             aria-label="Показатели кандидатов"
             tabindex="0"
           ></div>
-          <button id="clear" hidden>Сбросить фильтры</button>
           <p class="note muted">
-            Раскройте контракт, чтобы увидеть параметры, ход эволюции и причины
-            решения. Стресс удваивает все расчётные расходы.
+            Расходы приведены в процентах от начального капитала на проверке.
+            Стресс удваивает все расчётные расходы. Одному правилу могут
+            соответствовать несколько причин отказа.
           </p>
+        </section>
+        <section id="compare" class="box part" hidden>
+          <div class="line">
+            <h2>Сравнение правил</h2>
+            <a class="link" href="#leaders">К кандидатам</a>
+          </div>
+          <p id="selection" class="note muted" role="status"></p>
+          <div
+            class="scroll"
+            id="matrix"
+            role="region"
+            aria-label="Сравнение результатов отбора и проверки"
+            tabindex="0"
+          ></div>
+          <p id="sampling" class="note muted"></p>
         </section>
         <section id="paper" class="box part" hidden>
           <h2>Виртуальный счёт</h2>
@@ -142,6 +172,16 @@
             aria-label="Журнал сделок"
             tabindex="0"
           ></div>
+          <details id="ledgerDays">
+            <summary>Капитал по закрытым дням</summary>
+            <div
+              class="scroll"
+              id="daily"
+              role="region"
+              aria-label="Изменения капитала за выпуск"
+              tabindex="0"
+            ></div>
+          </details>
         </section>
         <section id="method" class="box part" hidden>
           <h2>Условия допуска</h2>

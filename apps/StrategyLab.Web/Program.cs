@@ -202,6 +202,7 @@ var allocator = new DirectorStudy(paths, gate, test, DailyMode.Allocator);
 var team = new DirectorStudy(paths, gate, test, DailyMode.Team);
 var forward = new DirectorStudy(paths, gate, test, DailyMode.Forward);
 app.MapGet("/api/forward", forward.State);
+app.MapGet("/api/forward/snapshot", forward.Snapshot);
 app.MapPost("/api/forward/run", async () =>
 {
     if (test || await gate.IsStopped() || forward.Launch(app.Lifetime.ApplicationStopping) == null)
