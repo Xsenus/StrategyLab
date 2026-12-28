@@ -27,7 +27,7 @@ def synthetic(_, plan):
     return dict(report(plan), summary={})
 
 
-class IntradayBatchTests(unittest.TestCase):
+class BatchFixture:
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root = self.work / "local study"
@@ -72,6 +72,8 @@ class IntradayBatchTests(unittest.TestCase):
         self.path = self.folder / "batches" / pin
         return pin
 
+
+class IntradayBatchTests(BatchFixture, unittest.TestCase):
     def test_one_snapshot_to_verified_index_without_latest_or_cache(self):
         before = snapshot(self.source)
         pin = self.prepare()
