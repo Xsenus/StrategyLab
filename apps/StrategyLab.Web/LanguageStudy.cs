@@ -130,7 +130,8 @@ sealed class LanguageStudy(Storage storage, QueueGate gate, bool test)
                 if (!worker.HasExited) worker.Kill(entireProcessTree: true);
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or TimeoutException
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException
+                                   or UnauthorizedAccessException or TimeoutException
                                    or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return false;

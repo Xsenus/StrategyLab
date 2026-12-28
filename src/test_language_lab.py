@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import date
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import language_lab as lab
+import catalog_search
 from catalog_search import batch
 import language_model as model
 from test_night import candles
@@ -64,6 +66,26 @@ class LanguageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "latest").write_text(VERSION, encoding="ascii")
+
+    def test_manual_cli_publishes_all_160_rows_without_raising_web_limit(self):
+        argv = ["catalog_search", "--rules", "ema", "--periods"]
+        argv.extend(str(n) for n in range(5, 85))
+        output = io.StringIO()
+        rows = [{"id": n, "detail": "ж" * 800} for n in range(160)]
+        with (
+            patch("sys.argv", argv),
+            patch("sys.stdout", output),
+            patch("catalog_search.default_root", return_value=self.root),
+            patch("catalog_search.read_dataset"),
+            patch("catalog_search.evaluate", return_value={"rows": rows}),
+        ):
+            catalog_search.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["variants"], 160)
+        path = Path(result["report"])
+        self.assertGreater(path.stat().st_size, lab.size_limit("summary.json"))
+        saved = lab.checked(path.parent, path.name, manual=True)
+        self.assertEqual(saved, {"schema": "manual-results-v1", "rows": rows})
 
     def test_replay_without_model_and_no_double_spend(self):
         series = candles()
