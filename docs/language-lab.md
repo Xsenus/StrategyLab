@@ -50,3 +50,5 @@ python -B src/language_lab.py --verify 2026-12-28
 python -B src/catalog_search.py --list
 python -B src/catalog_search.py --symbol BTC --rules ema obv reversion stochastic volume-and-obv --periods 10 20 40
 ```
+
+Сразу после расчёта [сохраните контрольные суммы плана и отчёта для независимой сверки](verify-catalog.md).
