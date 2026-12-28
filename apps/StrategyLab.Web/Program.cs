@@ -179,6 +179,16 @@ app.Use(async (ctx, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapStudyApi(paths, registry);
+var evolution = new EvolutionStudy(paths, gate, test);
+app.MapGet("/api/evolution/{asset}/{frame}", (string asset, string frame) =>
+    EvolutionStudy.Valid(asset, frame) ? Results.Ok(evolution.State(asset, frame)) : Results.BadRequest());
+app.MapPost("/api/evolution/{asset}/{frame}/{seed:int}", async (string asset, string frame, int seed) =>
+{
+    if (!EvolutionStudy.Valid(asset, frame) || seed < 0) return Results.BadRequest();
+    if (test || await gate.IsStopped() || !evolution.Start(asset, frame, seed, app.Lifetime.ApplicationStopping))
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/language", () => language.State());
 app.MapPost("/api/language", async () =>
 {
@@ -213,4 +223,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
-await language.Drain();
+await Task.WhenAll(language.Drain(), evolution.Drain());
