@@ -41,7 +41,8 @@ class Market:
         self.folds = {}
         for leg, weights in grid.LEGS.items():
             trades, adverse = (
-                engine.payoff(prep, *weights, cost=c) for c in (1, stress)
+                engine.payoff(prep, *weights, cost=c, intrabar=c == 1)
+                for c in (1, stress)
             )
             self.payoffs[leg] = trades, adverse
             y = trades["net"] > 0
@@ -113,7 +114,8 @@ def run(root, pins, config, council, previous, workers):
     )
     allocation = choose(leaders, weights)
     size = len(ref.calendar) - ref.cut
-    portfolio, exposure, benchmark = (np.zeros(size) for _ in range(3))
+    portfolio, benchmark = np.zeros(size), np.zeros(size)
+    intrabar = np.zeros((size, engine.HORIZON + 1))
     selected = []
     overview = {}
     for asset, market in markets.items():
@@ -130,12 +132,12 @@ def run(root, pins, config, council, previous, workers):
             endTrain=market.calendar[market.cut - 2],
         )
         for rule, row in leaders[asset]:
-            test, returns, draw = grid.path(rule, market, slice(market.cut, None))
+            test, returns, path = grid.path(rule, market, slice(market.cut, None))
             weight = (
                 weights.get(asset, 0.0) if allocation.get(asset) == rule.key else 0.0
             )
             portfolio += returns * weight
-            exposure += draw * weight
+            intrabar += path * weight
             row.update(test=test, asset=asset, weight=weight)
             selected.append((row, returns))
     # Compare only the six selected rules and the frozen decision in this test.
@@ -151,7 +153,9 @@ def run(root, pins, config, council, previous, workers):
     records = []
     for (row, _), mc in zip(selected, scenarios[:-1], strict=True):
         records.append(dict(**row, mc=mc))
-    total, dd = grid.curve(portfolio, exposure)
+    # Minimize after combining matching 5m slots. The actual exit is checked
+    # separately by curve, including any gap from the last mark to the fill.
+    total, dd = grid.curve(portfolio, np.maximum(0.0, -intrabar.min(axis=1)))
 
     def daily(path):
         equity = np.cumprod(1 + path)

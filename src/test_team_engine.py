@@ -26,6 +26,24 @@ def series(length=49):
 
 
 class FuturesTests(unittest.TestCase):
+    def test_signed_path_alignment_and_funding_after_entry(self):
+        spot, perp = series(97)
+        perp[12]["high"] = 108.0
+        perp[36].update(high=98.0, mark=98.0, low=97.0)
+        perp[48].update(funding=0.001)
+        perp[48]["tradable"] = False
+        batch = engine.prepare(spot, perp, [0, 48])
+        with self.assertRaisesRegex(ValueError, "TEAM_EXIT"):
+            engine.payoff(batch, 0.0, 0.5, cost=0, intrabar=True)
+        perp[48]["tradable"] = True
+        result = engine.payoff(
+            engine.prepare(spot, perp, [0, 48]), 0.0, 0.5, cost=0, intrabar=True
+        )
+        path = result["intrabar"]
+        self.assertEqual(path.shape, (2, 49))
+        np.testing.assert_allclose(path[0, [12, 36, 48]], [-0.04, 0.01, 0.0005])
+        np.testing.assert_array_equal(path[1], np.zeros(49))
+
     def test_bear_move_at_actual_notionals_including_both_sides(self):
         spot, perp = series()
         spot[-1].update(close="90", low="89")

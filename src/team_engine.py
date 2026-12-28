@@ -108,7 +108,7 @@ def prepare(spot, perp, entries):
         )
 
 
-def payoff(prepared, spot_weight, short_weight, cost=1):
+def payoff(prepared, spot_weight, short_weight, cost=1, *, intrabar=False):
     """Return one vector per metric. A positive funding amount pays the short."""
     if not all(
         isinstance(x, Real) and not isinstance(x, bool) and np.isfinite(x)
@@ -122,10 +122,10 @@ def payoff(prepared, spot_weight, short_weight, cost=1):
     scale = max(1.0, (s + f) * (1 + drag))
     s, f = s / scale, f / scale
     with np.errstate(over="raise", divide="raise", invalid="raise"):
-        return _settle(prepared, s, f, c, drag)
+        return _settle(prepared, s, f, c, drag, intrabar)
 
 
-def _settle(p, s, f, c, drag):
+def _settle(p, s, f, c, drag, intrabar):
     active = ((s == 0) | p["spot_entry"]) & ((f == 0) | p["short_entry"]) & (s + f > 0)
     # Fully paid spot units are separate. Unspent cash covers short losses.
     cash = max(0.0, 1 - s * (1 + drag))
@@ -155,9 +155,10 @@ def _settle(p, s, f, c, drag):
         np.arange(HORIZON + 1) <= stop[:, None], np.maximum(-cash, path), paid[:, None]
     )
     low = p["spot_low"]
-    worst = (s * (low - 1 - drag * (1 + low)) + short_path).min(axis=1)
+    path = s * (low - 1 - drag * (1 + low)) + short_path
+    worst = path.min(axis=1)
     adverse = np.maximum(0.0, -np.minimum(worst, net))
-    return dict(
+    result = dict(
         net=np.where(active, np.maximum(-1.0, net), 0.0),
         fee=np.where(active, turnover * FEE * c, 0.0),
         slip=np.where(active, turnover * SLIP * c, 0.0),
@@ -166,3 +167,7 @@ def _settle(p, s, f, c, drag):
         active=active,
         adverse=np.where(active, np.minimum(1.0, adverse), 0.0),
     )
+    if intrabar:
+        # Keep signed P&L so a concurrent gain can offset the other leg's loss.
+        result["intrabar"] = np.where(active[:, None], np.maximum(-1.0, path), 0.0)
+    return result

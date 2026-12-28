@@ -41,6 +41,7 @@ def fake():
         slip=path,
         funding=path,
         adverse=path,
+        intrabar=np.zeros((n, grid.HORIZON + 1)),
         liquidated=np.zeros(n, dtype=bool),
         active=np.ones(n, dtype=bool),
     )
@@ -168,6 +169,12 @@ class Workflow(unittest.TestCase):
 
         from contextlib import nullcontext
 
+        other = fake()
+        # Each asset loses 4% in a different five-minute slot. The other
+        # asset gains 1% then, so equal weights lose 1.5% at each trough.
+        for one, second in zip(market.payoffs.values(), other.payoffs.values()):
+            one[0]["intrabar"][market.cut, [12, 36]] = [-0.04, 0.01]
+            second[0]["intrabar"][other.cut, [12, 36]] = [0.01, -0.04]
         real_generate = grid.generate
         start = ["2026-12-28"]
         pins = {a: ["a", "b"] for a in ("BTC", "ETH")}
@@ -177,7 +184,7 @@ class Workflow(unittest.TestCase):
             patch.object(study, "snapshots", return_value=pins),
             patch.object(study.spot_market, "load", return_value=[]),
             patch.object(study.futures, "load", return_value=[]),
-            patch.object(study, "Market", return_value=market),
+            patch.object(study, "Market", side_effect=[market, other] * 4),
             patch.object(team.ai, "advisor", side_effect=lambda *_: nullcontext(serve)),
             patch.object(
                 grid,
@@ -193,6 +200,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(
                 first["study"]["decision"]["weights"], dict(BTC=0.5, ETH=0.5)
             )
+            self.assertAlmostEqual(first["study"]["decision"]["drawdownPct"], 1.5)
             self.assertEqual(team.verify(root, start[0], 1), pin)
             start[0] = "2026-12-29"
             second, key = team.run(root, 2)

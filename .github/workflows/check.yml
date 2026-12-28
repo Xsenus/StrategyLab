@@ -49,6 +49,7 @@ jobs:
       - run: node --check apps/StrategyLab.Web/wwwroot/director.js
       - run: node --check apps/StrategyLab.Web/wwwroot/allocator.js
       - run: node --check apps/StrategyLab.Web/wwwroot/team.js
+      - run: node tests/team_selection.cjs
       - run: node --check src/paper_view.js
       - run: node --check src/lab_view.js
       - run: node --check src/lab_comparison.js

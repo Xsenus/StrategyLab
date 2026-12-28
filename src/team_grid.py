@@ -199,7 +199,7 @@ def path(rule, market, span):
             wins=int((net > 0).sum()),
         ),
         net,
-        adverse,
+        np.where(hit[:, None], normal["intrabar"][span], 0.0),
     )
 
 

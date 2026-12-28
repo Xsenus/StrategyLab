@@ -143,6 +143,18 @@ function formula(r) {
     ),
     node(
       "p",
+      "На обучении сделок " +
+        num(r.train.trades) +
+        ", результат при стрессе " +
+        percent(r.train.stressPct) +
+        ", просадка " +
+        percent(r.train.drawdownPct) +
+        ", при стрессе " +
+        percent(r.train.stressDrawdownPct) +
+        ".",
+    ),
+    node(
+      "p",
       "Издержки на проверке в USDT при старте с 10 000. Комиссия " +
         num(r.test.fees, 2) +
         ", проскальзывание " +
@@ -164,9 +176,9 @@ function formula(r) {
     node(
       "p",
       "Скорректированное p против USDT " +
-        num(r.mc.pCashAdj, 4) +
+        (r.mc.cashValid ? num(r.mc.pCashAdj, 4) : "нет оценки") +
         " · против спота " +
-        num(r.mc.pExcessAdj, 4) +
+        (r.mc.excessValid ? num(r.mc.pExcessAdj, 4) : "нет оценки") +
         ".",
     ),
     node("p", "Код правила · " + r.key.slice(0, 12)),
@@ -241,6 +253,26 @@ function quality() {
       " рядов с обучением ошибка ниже базовой. Качество вероятностей само по себе не определяет доходность.",
   );
 }
+function explainSelection(study) {
+  const totals = Object.values(study.counts);
+  if (totals.some((a) => a.passed))
+    return "Распределение зафиксировано до проверки. На один инструмент отведено не более 50% капитала.";
+  const robust = totals.reduce((n, a) => n + a.robust, 0);
+  if (!robust)
+    return "При повышенных издержках ни одно правило не принесло прибыли на обучении.";
+  // Compact TRAIN rows have eight decimals. Do not infer exact counts from rounded ties.
+  const trades = Object.values(study.trials)
+    .flat()
+    .filter((row) => row[5] > 0)
+    .map((row) => row[3]);
+  if (trades.length === robust && Math.max(...trades) < 12)
+    return (
+      "У всех правил с прибылью при стрессе слишком мало сделок. Максимум за период отбора — " +
+      num(Math.max(...trades)) +
+      ", для допуска нужно хотя бы 12."
+    );
+  return "Все правила отсеяны на обучении. Результаты шести лидеров показаны отдельно от решения портфеля.";
+}
 function show(res) {
   const changed = state?.digest !== res.digest;
   const date = $("issue").value;
@@ -294,12 +326,7 @@ function show(res) {
   const active = r.agents.filter((row) => row.mode === "model").length;
   set("who", active + " из 5 ролей с ИИ");
   set("action", r.agents.at(-1).decision);
-  set(
-    "reason",
-    count("passed")
-      ? "Распределение зафиксировано до проверки. На один инструмент отведено не более 50% капитала."
-      : "Все правила отсеяны на обучении. Результаты шести лидеров показаны отдельно от решения портфеля.",
-  );
+  set("reason", explainSelection(s));
   $("counts").replaceChildren(
     ...[
       ["Проверено", "tested"],
