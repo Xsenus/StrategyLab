@@ -95,6 +95,11 @@ def preflight(root, rows):
         if frame != "1d" and plan["snapshot"] != reference["snapshot"]:
             raise MatrixError("SNAPSHOT_MISMATCH", frame)
 
+    return plans, check_markets(folder, plans)
+
+
+def check_markets(folder, plans):
+    reference = plans["5m"]
     # Daily warm-up requires five additional months. Snapshot digests cannot
     # match, so compare the actual source archives by UTC month, not position.
     short = archive_ids(folder, reference)
@@ -102,7 +107,7 @@ def preflight(root, rows):
     for month, digest in short.items():
         if long.get(month) != digest:
             raise MatrixError("MONTH_MISMATCH", month)
-    return plans, list(short)
+    return list(short)
 
 
 def compare(root, path, pin):
