@@ -168,16 +168,16 @@ def _receive(process, reader, feed=None, seconds=15 * 60):
             return bytes(reply)
 
 
-def launch(folder, sid, source, *, feed=None, seconds=15 * 60):
+def launch(folder, sid, source, *, feed=None, seconds=15 * 60, completion=None):
     with ExitStack() as stack:
         r, wfd = os.pipe()
         reader = stack.enter_context(os.fdopen(r, "rb", buffering=0))
         answer = stack.enter_context(os.fdopen(wfd, "wb", buffering=0))
         error = stack.enter_context(open(os.devnull, "wb"))
-        return _launch(folder, sid, source, answer, error, reader, feed, seconds)
+        return _launch(folder, sid, source, answer, error, reader, feed, seconds, completion)
 
 
-def _launch(folder, sid, source, answer, error, reader, feed=None, seconds=15 * 60):
+def _launch(folder, sid, source, answer, error, reader, feed=None, seconds=15 * 60, completion=None):
     handles = (P * 3)(*(msvcrt.get_osfhandle(f.fileno()) for f in (source, answer, error)))
     capabilities = Capabilities(sid, None, 0, 0)
     size = Size()
@@ -188,9 +188,14 @@ def _launch(folder, sid, source, answer, error, reader, feed=None, seconds=15 * 
     info = Startup(cb=c.sizeof(Startup), flags=0x100, stdin=handles[0], stdout=handles[1],
                    stderr=handles[2], attributes=c.addressof(buf))
     process = Process()
-    exe = str(folder / "python.exe")
-    command = c.create_unicode_buffer(subprocess.list2cmdline(
-        [exe, "-I", "-S", "-B", "-X", "utf8", "entry.py"]))
+    if completion is None:
+        exe = str(folder / "python.exe")
+        args = ["-I", "-S", "-B", "-X", "utf8", "entry.py"]
+    else:
+        # Only the separate language experiment supplies this fixed CLI.
+        exe = str(folder / "llama-completion.exe")
+        args = completion
+    command = c.create_unicode_buffer(subprocess.list2cmdline([exe, *args]))
     envpaths = {k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP", "WINDIR") if k in os.environ}
     envpaths["LOCALAPPDATA"] = str(folder)
     envpaths["OPENBLAS_NUM_THREADS"] = "1"

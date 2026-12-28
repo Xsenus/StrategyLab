@@ -26,9 +26,21 @@ function Test-LabNightTask {
     if ($action.Execute -ne $Interpreter -or $action.WorkingDirectory -ne $Root -or
         $action.Arguments -ne $expected) { return $false }
     $owner = $Task.Principal
-    if (!$Account -or !$AccountSid -or $owner.UserId -notin @($Account, $AccountSid) -or
+    if (!$Account -or !$AccountSid -or $owner.UserId -isnot [string] -or !$owner.UserId -or
+        $owner.GroupId -or
         [string]$owner.LogonType -ne 'Interactive' -or [string]$owner.RunLevel -ne 'Limited') {
         return $false
+    }
+    if ($owner.UserId -notin @($Account, $AccountSid)) {
+        # Task Scheduler can return just the local login. A matching name
+        # alone cannot distinguish the local account from a domain account.
+        if ($owner.UserId -ne ($Account -split '\\')[-1]) { return $false }
+        try {
+            $login = [Security.Principal.NTAccount]::new($owner.UserId)
+            if ($login.Translate([Security.Principal.SecurityIdentifier]).Value -ne $AccountSid) {
+                return $false
+            }
+        } catch { return $false }
     }
     if ($Task.State -eq 'Disabled') {
         if (!$AllowDisabled) { return $false }

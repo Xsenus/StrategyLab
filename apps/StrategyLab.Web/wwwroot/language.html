@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StrategyLab · Гипотезы</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="language.css" />
+    <script defer src="language.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a
+          ><a href="language.html" aria-current="page">Гипотезы</a>
+        </nav>
+        <div class="right muted">Локальная модель</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Гипотезы ИИ</h1>
+          <p class="muted">
+            Разработка · 2019 год для сравнения, 2020 год для проверки
+          </p>
+        </div>
+        <div class="actions">
+          <select id="date" aria-label="Дата исследования" hidden></select
+          ><button id="update">Обновить</button
+          ><button id="launch" class="primary" disabled>Запустить</button>
+        </div>
+      </div>
+      <p id="message" role="status">Получаем отчёты…</p>
+      <section id="studyView" hidden>
+        <div class="box score">
+          <div>
+            <b id="name"></b
+            ><small>Исследователь и критик · без платных вызовов</small>
+          </div>
+          <div><b id="generated"></b><small>Идеи ИИ выше удержания</small></div>
+          <div><b id="random"></b><small>Контроль выше удержания</small></div>
+          <div><b id="screen"></b><small>Прошли все проверки</small></div>
+        </div>
+        <div class="workspace">
+          <article class="box" id="options">
+            <h2>Проверенные стратегии</h2>
+            <p class="muted">Разница с удержанием, б.п. в день</p>
+            <div id="list"></div>
+          </article>
+          <article
+            class="box"
+            id="evidence"
+            aria-live="polite"
+            aria-atomic="true"
+          ></article>
+        </div>
+        <div class="footnote">
+          <p>
+            Одни и те же даты 2020 года используются повторно. Поправка
+            учитывает 18 вариантов в рамках одного запуска. Для подтверждения
+            нужен новый период.
+          </p>
+          <button id="download">Скачать JSON</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
