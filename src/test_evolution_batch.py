@@ -1,16 +1,23 @@
 """Exercise bounded offline batches on synthetic experiment records."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import evolution as lab
 import evolution_batch as batch
+import evolution_market as market
 from search_checkpoint import compact
+from test_evolution_market import SYMBOL, fixture
 from test_verify_evolution_matrix import report, snapshot
 from verify_evolution_matrix import compare
 from vision import sha
@@ -143,6 +150,126 @@ class BatchTests(unittest.TestCase):
         self.invoke("run", pin, error="INDEX_CONFLICT")
         self.assertEqual(self.calc.call_count, 18)
 
+    def space(self, free):
+        return patch.object(batch.shutil, "disk_usage", return_value=SimpleNamespace(free=free))
+
+    def test_reserve_applies_before_planning_and_before_any_calculation(self):
+        with self.space(0):
+            self.invoke("plan", self.source, error="DISK_LIMIT")
+        self.assertFalse((self.folder / "batches").exists())
+        pin = self.plan()
+        with patch.dict(os.environ, {"STRATEGYLAB_RESERVE_MIB": "256"}):
+            with self.space(256 * batch.storage.MIB + lab.LIMIT):
+                self.invoke("run", pin, error="DISK_LIMIT BTC/USDT 1h")
+        self.calc.assert_not_called()
+        self.assertFalse((self.folder / "plans").exists())
+        self.assertEqual(self.invoke("status", pin)["completed"], 0)
+
+    def test_invalid_reserve_does_not_disable_readonly_status(self):
+        pin = self.plan()
+        self.invoke("run", pin)
+        with patch.dict(os.environ, {"STRATEGYLAB_RESERVE_MIB": "-1"}):
+            self.invoke("run", pin, error="DISK_CONFIG BTC/USDT 4h")
+            self.assertEqual(self.invoke("status", pin)["completed"], 1)
+        self.assertEqual(self.calc.call_count, 1)
+
+    def test_actual_disk_full_at_marker_is_recoverable(self):
+        pin = self.plan()
+        publish = batch.publish
+
+        def full(path, files):
+            if path.parent.name == "parts":
+                raise OSError(errno.ENOSPC, "private path")
+            publish(path, files)
+
+        with patch.object(batch, "publish", side_effect=full):
+            self.invoke("run", pin, error="DISK_LIMIT BTC/USDT 1h")
+        self.assertEqual(self.invoke("status", pin)["completed"], 0)
+        self.assertEqual(self.invoke("run", pin)["completed"], 1)
+        self.assertEqual(len(list((self.folder / "studies").iterdir())), 1)
+
+    def test_disk_rechecked_after_calculation_before_report(self):
+        pin = self.plan()
+        with self.space(1024 * batch.storage.MIB) as disk:
+            def consume(_, plan):
+                disk.return_value.free = 0
+                return report(plan)
+
+            self.calc.side_effect = consume
+            self.invoke("run", pin, error="DISK_LIMIT BTC/USDT 1h")
+        self.assertFalse((self.folder / "studies").exists())
+        self.assertEqual(self.invoke("status", pin)["completed"], 0)
+
+    def test_full_volume_allows_completed_batch_and_defers_missing_index(self):
+        pin = self.plan()
+        done = self.invoke("run", pin, "--limit", 18)
+        with self.space(0):
+            self.assertEqual(self.invoke("run", pin), dict(done, computed=0))
+            (self.path / "complete").rename(self.work / "saved")
+            self.invoke("run", pin, error="DISK_LIMIT")
+            status = self.invoke("status", pin)
+            self.assertEqual((status["remaining"], status["indexSha256"]), (0, None))
+        self.assertEqual(self.invoke("run", pin), dict(done, computed=0))
+        self.assertEqual(self.calc.call_count, 18)
+
+    def test_invalid_time_limit_performs_no_work(self):
+        pin = self.plan()
+        for seconds in (0, -1, 901):
+            self.invoke("run", pin, "--seconds", seconds, error="TIME_CONFIG")
+        self.calc.assert_not_called()
+        self.assertFalse((self.folder / "plans").exists())
+
+    def test_budget_is_shared_across_cells_and_resume_skips_successes(self):
+        pin = self.plan()
+        now = [100.0]
+        budgets = []
+
+        def worker(cmd, *, input, timeout, **kwargs):
+            budgets.append(timeout)
+            if len(budgets) == 2:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            now[0] += 3
+            return subprocess.CompletedProcess(cmd, 0, compact(report(json.loads(input))))
+
+        with (
+            patch.object(batch.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(batch.subprocess, "run", side_effect=worker),
+        ):
+            self.invoke("run", pin, "--limit", 3, "--seconds", 5,
+                        error="TIME_LIMIT BTC/USDT 4h")
+        self.assertEqual(budgets, [5.0, 2.0])
+        self.assertEqual(self.invoke("status", pin)["completed"], 1)
+        result = self.invoke("run", pin)
+        self.assertEqual((result["computed"], result["completed"]), (1, 2))
+        self.assertEqual(self.calc.call_args.args[1]["frame"], "4h")
+
+    def test_expired_before_first_study_never_starts_worker(self):
+        pin = self.plan()
+        with (
+            patch.object(batch.time, "monotonic", side_effect=[100, 103]),
+            patch.object(batch.subprocess, "run", side_effect=AssertionError),
+        ):
+            self.invoke("run", pin, "--seconds", 3, error="TIME_LIMIT BTC/USDT 1h")
+        self.assertFalse((self.folder / "plans").exists())
+
+    def test_late_worker_result_is_not_committed(self):
+        pin = self.plan()
+        with (
+            patch.object(batch.time, "monotonic", side_effect=[15, 15, 15, 18]),
+            patch.object(batch.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"{}")),
+        ):
+            self.invoke("run", pin, "--seconds", 3, error="TIME_LIMIT BTC/USDT 1h")
+        self.assertEqual(self.invoke("status", pin)["completed"], 0)
+
+    def test_worker_failure_is_not_retried_without_deadline(self):
+        pin = self.plan()
+        for status, data in [(2, b"private path"), (0, b"{}"), (0, b"x" * (lab.LIMIT + 1))]:
+            worker = subprocess.CompletedProcess([], status, data)
+            with patch.object(batch.subprocess, "run", return_value=worker):
+                self.invoke("run", pin, "--seconds", 900, error="STUDY_FAILED BTC/USDT 1h")
+        self.calc.assert_not_called()
+        self.assertFalse((self.folder / "studies").exists())
+
     def test_writer_lock_blocks_parallel_runs(self):
         pin = self.plan()
         with lab.locked(self.folder):
@@ -190,6 +317,30 @@ class BatchTests(unittest.TestCase):
         self.invoke("run", pin, error="INDEX_CONFLICT")
         self.assertEqual(index.read_bytes(), b"corrupt")
         self.assertEqual(self.calc.call_count, 18)
+
+
+class TimedWorkerTests(unittest.TestCase):
+    def test_subprocess_repeats_a_real_daily_calculation_without_publishing(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with patch.object(market, "_get", side_effect=fixture):
+            digest = market.sync(root, SYMBOL)
+        plan = lab.plan(SYMBOL, "1d", digest, 7, 4, 2)
+        expected = compact(lab.evaluate(root, plan))
+        before = snapshot(root)
+        result = batch.timed_evaluation(root, compact(plan), time.monotonic() + 90)
+        self.assertEqual(compact(result), expected)
+        self.assertEqual(snapshot(root), before)
+
+    def test_worker_refuses_different_fee_on_an_available_market(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        with patch.object(market, "_get", side_effect=fixture):
+            digest = market.sync(root, SYMBOL)
+        before = snapshot(root)
+        plan = lab.plan(SYMBOL, "1d", digest, 7, 4, 2)
+        plan["feeBps"] += 1
+        with self.assertRaisesRegex(ValueError, "WORKER_FAILED"):
+            batch.timed_evaluation(root, compact(plan), time.monotonic() + 90)
+        self.assertEqual(snapshot(root), before)
 
 
 if __name__ == "__main__":
