@@ -1,10 +1,11 @@
 # One independent daily job after the UTC candle closes. No database credentials.
-param([ValidateSet('Enable','Disable','Status','Run','Allocator','Team','EnableTeam','DisableTeam','Probe','Scheduled')][string]$Action = 'Status')
+param([ValidateSet('Enable','Disable','Status','Run','Allocator','Team','EnableTeam','DisableTeam','Forward','EnableForward','DisableForward','Probe','Scheduled')][string]$Action = 'Status')
 $ErrorActionPreference = 'Stop'
 $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $name = 'StrategyLab-Director'
 $marker = Join-Path $PSScriptRoot 'director.local.json'
 $teamMarker = Join-Path $PSScriptRoot 'team.local.json'
+$forwardMarker = Join-Path $PSScriptRoot 'forward.local.json'
 $assembly = Join-Path $PSScriptRoot 'apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll'
 function Get-DirectorDataRoot {
     $config = Join-Path $PSScriptRoot 'history.local.json'
@@ -19,16 +20,17 @@ function Get-DirectorDataRoot {
         ($windowsHost -and $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)')) { throw 'Expected absolute data path.' }
     return [IO.Path]::GetFullPath($value)
 }
-function Test-TeamWorkspace([string]$Path) {
-    if (!(Test-Path -LiteralPath $teamMarker -PathType Leaf)) { return $false }
-    $bound = (Get-Content -Raw -Encoding UTF8 -LiteralPath $teamMarker | ConvertFrom-Json).root
+function Test-StudyWorkspace([string]$Path, [string]$Binding) {
+    if (!(Test-Path -LiteralPath $Binding -PathType Leaf)) { return $false }
+    $bound = (Get-Content -Raw -Encoding UTF8 -LiteralPath $Binding | ConvertFrom-Json).root
     return $bound -and ([IO.Path]::GetFullPath($bound).TrimEnd('\','/') -eq $Path.TrimEnd('\','/'))
 }
-if ($Action -eq 'DisableTeam') {
-    if (Test-Path -LiteralPath $teamMarker) { Remove-Item -LiteralPath $teamMarker }
+if ($Action -in 'DisableTeam','DisableForward') {
+    $binding = if ($Action -eq 'DisableTeam') { $teamMarker } else { $forwardMarker }
+    if (Test-Path -LiteralPath $binding) { Remove-Item -LiteralPath $binding }
     return
 }
-if ($Action -in 'Run','Allocator','Team','Probe','Scheduled') {
+if ($Action -in 'Run','Allocator','Team','Forward','Probe','Scheduled') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $root = Get-DirectorDataRoot
@@ -51,9 +53,13 @@ if ($Action -in 'Run','Allocator','Team','Probe','Scheduled') {
             & $dotnet $assembly --allocator
             if ($LASTEXITCODE -ne 0) { $failed += 'allocator' }
         }
-        if ($Action -eq 'Team' -or ($Action -eq 'Scheduled' -and (Test-TeamWorkspace $root))) {
+        if ($Action -eq 'Team' -or ($Action -eq 'Scheduled' -and (Test-StudyWorkspace $root $teamMarker))) {
             & $dotnet $assembly --team
             if ($LASTEXITCODE -ne 0) { $failed += 'team' }
+        }
+        if ($Action -eq 'Forward' -or ($Action -eq 'Scheduled' -and (Test-StudyWorkspace $root $forwardMarker))) {
+            & $dotnet $assembly --forward
+            if ($LASTEXITCODE -ne 0) { $failed += 'forward' }
         }
         if ($failed.Count) { throw ("Failed daily studies or stopped queue (" + ($failed -join ', ') + ").") }
     } finally {
@@ -81,7 +87,8 @@ function Get-DirectorJob {
 }
 $task = Get-DirectorJob
 $enableTeam = $Action -eq 'EnableTeam'
-if ($enableTeam) {
+$enableForward = $Action -eq 'EnableForward'
+if ($enableTeam -or $enableForward) {
     $teamPython = Join-Path (Get-DirectorDataRoot) 'team/python/Scripts/python.exe'
     if (!(Test-Path -LiteralPath $teamPython -PathType Leaf)) { throw 'Install the separate environment described in docs/team-ml.md first.' }
     & $teamPython -I -B -c "import catboost, lightgbm, numpy, pandas"
@@ -94,8 +101,10 @@ if ($Action -eq 'Enable') {
     if ($LASTEXITCODE -ne 0 -or $reply -cne 'DIRECTOR_OK') { throw 'Director launcher unavailable.' }
     $dataRoot = Get-DirectorDataRoot
     $run = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $PSScriptRoot
-    # Two 14 minute studies, optional 20 minute team study, plus startup time.
-    $limit = if ($enableTeam -or (Test-TeamWorkspace $dataRoot)) { New-TimeSpan -Minutes 55 } else { New-TimeSpan -Minutes 35 }
+    $minutes = 35
+    if ($enableTeam -or (Test-StudyWorkspace $dataRoot $teamMarker)) { $minutes += 20 }
+    if ($enableForward -or (Test-StudyWorkspace $dataRoot $forwardMarker)) { $minutes += 35 }
+    $limit = New-TimeSpan -Minutes $minutes
     if ($task) {
         $current = [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit)
         if ($current -gt [TimeSpan]::Zero -and $current -lt $limit) {
@@ -125,6 +134,7 @@ if ($task -and $task.State -ne 'Disabled') {
         $json = @{time='07:15';zone='Asia/Novosibirsk';root=$dataRoot} | ConvertTo-Json -Compress
         $bindings = @($marker)
         if ($enableTeam) { $bindings += $teamMarker }
+        if ($enableForward) { $bindings += $forwardMarker }
         foreach ($binding in $bindings) {
             $pending = "$binding.$([Guid]::NewGuid().ToString('N'))"
             [IO.File]::WriteAllText($pending,$json)
