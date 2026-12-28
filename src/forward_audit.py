@@ -1,15 +1,17 @@
 """Replay a pinned prefix of Forward reports offline, starting with an empty account."""
 
 import argparse
+import json
 from datetime import date
 from pathlib import Path
 import sys
 
-from dataset import _release_entry, _release_parents, require_id
+from dataset import _release_entry, _release_parents, bounded_bytes, require_id
 import forward
 import forward_rules as rules
+from forward_attempts import _training_only
 from search_checkpoint import compact
-from vision import sha
+from vision import encode, sha
 
 
 class Difference(ValueError):
@@ -74,6 +76,7 @@ def audit(root, day, sha256, *, refit=False):
     plan, key, pins = history(root, day, sha256)
     rules.validate(plan)
     if refit:
+        _training_only(root, plan["rows"])
         training = {a: r["training"] for a, r in plan["rows"].items()}
         rebuilt = rules.fit(root, training)
         if sha(compact(rebuilt)) != key:
@@ -91,13 +94,29 @@ def audit(root, day, sha256, *, refit=False):
         if type(inputs) is not dict or not inputs.keys() <= plan["rows"].keys():
             raise Difference("FORWARD_INPUTS", name, "snapshots")
         try:
-            for value in inputs.values():
-                require_id(value)
+            # feed.load rebuilds every archive up to the manifest boundary.
+            # Check all contracts for this release before opening the first ZIP.
+            end = max(date.fromisoformat(name) - forward.DAY, rules.FIRST_END)
+            for asset, value in inputs.items():
+                folder = root / "forward" / "market" / "snapshots" / require_id(value)
+                raw = bounded_bytes(folder / "manifest.json", 2**20, "FORWARD_SIZE")
+                meta = json.loads(raw)
+                if (
+                    sha(raw) != value
+                    or type(meta) is not dict
+                    or raw != encode(meta)
+                    or meta.get("asset") != asset
+                    or meta.get("schema") != rules.feed.SCHEMA
+                    or meta.get("first") != rules.START.isoformat()
+                    or meta.get("until") != end.isoformat()
+                ):
+                    raise ValueError("FORWARD_SCOPE")
             rebuilt = forward.build(
                 root, name, plan, key, prior, previous, replay=inputs
             )
         except (
             OSError,
+            RecursionError,
             ArithmeticError,
             RuntimeError,
             ValueError,

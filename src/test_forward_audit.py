@@ -16,7 +16,7 @@ import forward
 import forward_audit as audit
 import forward_rules as rules
 from search_checkpoint import compact
-from vision import sha
+from vision import encode, sha
 
 
 class History(unittest.TestCase):
@@ -38,13 +38,16 @@ class History(unittest.TestCase):
         self.enterContext(
             patch.object(rules, "simulate_period", side_effect=self.simulate)
         )
+        self.ends = {}
+        self.training = self.snapshot(rules.CUT)
         self.plan = dict(
             schema="forward-plan-v1",
             config=rules.CONFIG,
             versions={},
             rows={
                 "BTC": dict(
-                    training="a" * 64,
+                    training=self.training,
+                    seed=rules.CONFIG["seed"],
                     key="k",
                     prefix=rules.fingerprint(self.bars(None, None, None), rules.CUT),
                 )
@@ -56,11 +59,7 @@ class History(unittest.TestCase):
         previous = digest = None
         for day in self.days:
             self.end = max(date.fromisoformat(day) - forward.DAY, rules.FIRST_END)
-            snapshots = (
-                {}
-                if day == self.days[1]
-                else {"BTC": self.end.strftime("%Y%m%d").zfill(64)}
-            )
+            snapshots = {} if day == self.days[1] else {"BTC": self.snapshot(self.end)}
             report = forward.build(
                 self.root, day, self.plan, self.key, previous, digest, replay=snapshots
             )
@@ -68,8 +67,24 @@ class History(unittest.TestCase):
             self.records.append((report, digest))
         self.last = digest
 
+    def snapshot(self, end):
+        raw = encode(
+            dict(
+                schema=rules.feed.SCHEMA,
+                asset="BTC",
+                first=rules.START.isoformat(),
+                until=end.isoformat(),
+            )
+        )
+        digest = sha(raw)
+        path = self.folder / "market" / "snapshots" / digest
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "manifest.json").write_bytes(raw)
+        self.ends[digest] = end
+        return digest
+
     def bars(self, root, asset, pin):
-        end = rules.CUT if pin is None else date.fromisoformat(pin[-8:])
+        end = rules.CUT if pin is None else self.ends[pin]
         size = (end - rules.START).days * 24
         data = {k: np.ones(size) for k in ("open", "high", "low", "close", "volume")}
         data["time"] = rules.seconds(rules.START) + np.arange(size) * 3600
@@ -104,7 +119,7 @@ class History(unittest.TestCase):
         self.assertEqual(result["equity"], 10100)
         self.assertEqual(result["fills"], 1)
         self.assertEqual([r["missing"] for r in result["gaps"]], [1, 32])
-        self.fit.assert_called_once_with(self.root, {"BTC": "a" * 64})
+        self.fit.assert_called_once_with(self.root, {"BTC": self.training})
 
     def test_old_balance_is_recomputed_even_if_tail_and_links_are_consistent(self):
         paper = dict(self.records[1][0]["paper"], equity=10001)
@@ -154,8 +169,14 @@ class History(unittest.TestCase):
         self.assertNotIn(str(self.root), err.getvalue())
 
     def test_unused_snapshot_and_bad_replay_date_block(self):
-        pin = self.rewrite(1, snapshots={"BTC": "c" * 64})
+        pin = self.rewrite(1, snapshots={"BTC": self.snapshot(rules.FIRST_END)})
         with self.assertRaisesRegex(audit.Difference, "FORWARD_REPLAY"):
             audit.audit(self.root, self.days[-1], pin)
         with self.assertRaises(ValueError):
             audit.audit(self.root, "20261228", pin)
+
+    def test_reject_future_snapshot_before_loading_any_archive(self):
+        pin = self.rewrite(0, snapshots={"BTC": self.snapshot(date(2027, 1, 1))})
+        with patch.object(rules.feed, "load", side_effect=AssertionError("archive")):
+            with self.assertRaisesRegex(audit.Difference, "FORWARD_BUILD"):
+                audit.audit(self.root, self.days[-1], pin)
