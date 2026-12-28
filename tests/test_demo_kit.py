@@ -1,7 +1,11 @@
 """Publication checks on tiny file inventories. The operator job runs the full rehearsal."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -9,6 +13,90 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import demo_kit as kit  # noqa: E402
 from vision import DataError, sha  # noqa: E402
+
+
+class KitDiagnosis(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = base / "copy"
+        self.root.mkdir()
+        self.pin = sha(b"controls")
+        self.output = base / "out.zip"
+
+    def failure(self, check, *options, action="verify"):
+        args = [action, "--root", str(self.root), "--sha256", self.pin, *options]
+        if action == "pack":
+            args += ["--output", str(self.output)]
+        out, err = StringIO(), StringIO()
+        # The control review runs M1 before the kit's own HTML rendering step.
+        with patch.object(kit.control_review, "build", side_effect=lambda *a: check()), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = kit.main(args)
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertFalse(self.output.exists())
+        return json.loads(err.getvalue())
+
+    def test_only_diagnosed_verification_reports_changes_in_history(self):
+        m1 = kit.m1_review
+        code = m1.code_hashes(m1.HISTORY_MODULES)
+        del code["dataset"]
+        code["vision"] = "0" * 64
+        code["untrusted/path"] = "private"
+        saved = dict(demo=True, dataset=self.pin, files=dict.fromkeys(m1.OUTPUTS),
+                     code=code, python="private", numpy=m1.np.__version__, pandas="private")
+
+        def history():
+            with patch.object(m1.dataset, "_check_release"), patch.object(m1, "rights"), \
+                    patch.object(m1, "metadata", return_value=saved):
+                m1.check_history(self.root, self.pin, self.pin, SimpleNamespace(demo=True), {})
+
+        plain = dict(error="M1_ENVIRONMENT")
+        self.assertEqual(self.failure(history), plain)
+        self.assertEqual(self.failure(history, action="pack"), plain)
+        self.assertEqual(self.failure(history, "--diagnose"), dict(plain, environment=dict(
+            stage="history", modules=["dataset", "vision"], versions=["python", "pandas"],
+            unexpectedModules=True)))
+
+    def compare_manifest(self, code):
+        saved = dict(dataset=self.pin, status="MATCH", mode="development", code=code,
+                     python=sys.version.split()[0])
+        body = kit.encode(saved)
+        folder = self.root / "reports" / "comparison" / sha(body)
+        folder.mkdir(parents=True)
+        (folder / "comparison.json").write_bytes(body)
+
+        def compare():
+            kit.m1_review.check_lean(self.root, self.pin, sha(body), {})
+
+        reply = self.failure(compare, "--diagnose")
+        self.assertEqual((folder / "comparison.json").read_bytes(), body)
+        return reply
+
+    def test_comparison_diagnoses_only_its_own_modules_and_python(self):
+        code = kit.m1_review.code_hashes(kit.m1_review.COMPARISON_MODULES)
+        code["lean_replay"] = "1" * 64
+        self.assertEqual(self.compare_manifest(code), dict(error="M1_ENVIRONMENT",
+                         environment=dict(stage="comparison", modules=["lean_replay"], versions=[])))
+
+    def test_extra_module_alone_is_rejected_without_disclosing_its_name(self):
+        code = kit.m1_review.code_hashes(kit.m1_review.COMPARISON_MODULES)
+        code["private/unknown"] = sha(b"extra")
+        self.assertEqual(self.compare_manifest(code), dict(error="M1_ENVIRONMENT",
+                         environment=dict(stage="comparison", modules=[], versions=[], unexpectedModules=True)))
+
+    def test_malformed_module_list_and_missing_version_preserve_error_codes(self):
+        m1 = kit.m1_review
+        saved = dict(dataset=self.pin, mode="development", status="MATCH", code=["private"])
+
+        def compare():
+            with patch.object(m1.dataset, "_check_release"), patch.object(m1, "metadata", return_value=saved):
+                m1.check_lean(self.root, self.pin, self.pin, {})
+
+        self.assertEqual(self.failure(compare, "--diagnose"), dict(error="M1_ENVIRONMENT",
+                         environment=dict(stage="comparison", modules=[], versions=["python"],
+                                          invalidModuleMap=True)))
+        saved["code"] = m1.code_hashes(m1.COMPARISON_MODULES)
+        self.assertEqual(self.failure(compare, "--diagnose"), dict(error="KIT_INPUT"))
 
 
 class PortableKit(unittest.TestCase):
@@ -45,7 +133,11 @@ class PortableKit(unittest.TestCase):
             self.assertNotIn(str(self.root).encode(), archive.read(kit.CHECKSUMS))
             self.assertEqual(len(archive.namelist()), result["files"])
             archive.extractall(target)
-        self.assertEqual(kit.execute(target, self.pin)["status"], "DEMO_KIT_VERIFIED")
+        verified = kit.execute(target, self.pin)
+        self.assertEqual(verified["status"], "DEMO_KIT_VERIFIED")
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertEqual(kit.main(["verify", "--root", str(target), "--sha256", self.pin, "--diagnose"]), 0)
+        self.assertEqual((json.loads(out.getvalue()), err.getvalue()), (verified, ""))
         second = self.output.with_name("second.zip")
         kit.execute(self.root, self.pin, output=second)
         self.assertEqual(second.read_bytes(), self.output.read_bytes())

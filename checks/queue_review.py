@@ -1,6 +1,7 @@
 """Reconcile one interrupted DEMO job and one idle STOP refusal without a live service."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import timedelta
 import json
 import os
@@ -21,6 +22,19 @@ from vision import DataError, encode, sha  # noqa: E402
 
 PHASES = ("before", "interrupted", "restarted", "expired", "recovered", "blocked", "resumed", "after")
 LEASE = timedelta(seconds=30)
+INPUT_ERRORS = registry.INPUT_ERRORS + (IndexError, ArithmeticError)
+
+
+@contextmanager
+def checking(stage, phase=None):
+    """Attach only the check name and the expected phase, never file or record contents."""
+    try:
+        yield
+    except INPUT_ERRORS as error:
+        error.queue_location = {"stage": stage}
+        if phase is not None:
+            error.queue_location["phase"] = phase
+        raise
 
 
 def require(ok, code):
@@ -38,25 +52,29 @@ def invalid_number(_):
 
 def load_evidence(directory, pins, digest, *, include_archive=False):
     # Record the output of each capture separately. Never discover a set by glob.
-    raw = verified(regular(pins), digest)
-    lines = raw.decode("ascii").splitlines()
-    require(len(lines) == len(PHASES), "QUEUE_PINS")
-    regular(directory, folder=True)
+    with checking("pins"):
+        raw = verified(regular(pins), digest)
+        lines = raw.decode("ascii").splitlines()
+        require(len(lines) == len(PHASES), "QUEUE_PINS")
+        regular(directory, folder=True)
     records = {}
     for phase, line in zip(PHASES, lines):
         name = phase + ".json"
-        require(re.fullmatch("[a-f0-9]{64}  " + re.escape(name), line), "QUEUE_PINS")
-        data = verified(regular(directory / name), line[:64])
-        records[phase] = json.loads(data, object_pairs_hook=registry.unique_fields, parse_constant=invalid_number)
+        with checking("pins", phase):
+            require(re.fullmatch("[a-f0-9]{64}  " + re.escape(name), line), "QUEUE_PINS")
+        with checking("observation", phase):
+            data = verified(regular(directory / name), line[:64])
+            records[phase] = json.loads(data, object_pairs_hook=registry.unique_fields, parse_constant=invalid_number)
     # Keep the UTF-8 bytes of doc::text. Re-encoding the parsed JSON with
     # Python would give a different digest from the one computed by PostgreSQL.
     for phase in ("before", "after"):
-        text = records[phase]["registry"]
-        require(isinstance(text, str), "QUEUE_SNAPSHOT_TEXT")
-        if phase == "after":
-            archive = text.encode("utf-8")
-        records[phase]["registry"] = json.loads(text, object_pairs_hook=registry.unique_fields,
-                                                 parse_constant=invalid_number)
+        with checking("snapshot", phase):
+            text = records[phase]["registry"]
+            require(isinstance(text, str), "QUEUE_SNAPSHOT_TEXT")
+            if phase == "after":
+                archive = text.encode("utf-8")
+            records[phase]["registry"] = json.loads(text, object_pairs_hook=registry.unique_fields,
+                                                     parse_constant=invalid_number)
     return (records, archive) if include_archive else records
 
 
@@ -64,7 +82,7 @@ def reconcile(root, before, after):
     for export in (before, after):
         require(set(export) == {"database", "role", "oid", "serverStarted", "observed", "registry"}
                 and export["database"] == "strategylab_test" and export["role"] == "strategylab_test_app"
-                and type(export["oid"]) is int and export["oid"] > 0
+                and type(export["oid"]) is int and 0 < export["oid"] < 2**32
                 and clock(export["serverStarted"]) <= clock(export["observed"]), "QUEUE_DATABASE")
     require(before["oid"] == after["oid"] and before["serverStarted"] == after["serverStarted"],
             "QUEUE_DATABASE")
@@ -133,7 +151,8 @@ def check_probe(probe, archive, job):
 
 
 def review(root, records):
-    archive, job, result = reconcile(root, records["before"], records["after"])
+    with checking("registry"):
+        archive, job, result = reconcile(root, records["before"], records["after"])
     results = {r["fingerprint"]: r for r in archive["results"]}
     # Explore progress is emitted after each variant and on final verification.
     count = result["variants"]
@@ -141,51 +160,57 @@ def review(root, records):
     latest = clock(records["before"]["observed"])
     observed = {}
     for phase in PHASES[1:-1]:
-        event = records[phase]
-        fields = {"owner", "begin", "end", "state"}
-        if phase == "blocked":
-            fields.update(("probe", "followup"))
-        require(set(event) == fields, "QUEUE_RECORD")
-        begin, end = clock(event["begin"]), clock(event["end"])
-        owner = event["owner"]
-        require(set(owner) == {"pid", "started"} and type(owner["pid"]) is int and owner["pid"] > 0
-                and clock(owner["started"]) <= begin and latest < begin <= end, "QUEUE_CLOCK")
-        if phase == "interrupted":
-            require(clock(owner["started"]) <= clock(job["created_at"]), "QUEUE_RESTART")
-        elif phase == "restarted":
-            # Windows may reuse a PID. Require a fresh listener creation time.
-            require(clock(owner["started"]) > latest, "QUEUE_RESTART")
-        else:
-            require(owner == records["restarted"]["owner"], "QUEUE_RESTART")
-        stopped = phase not in ("recovered", "resumed")
-        row = check_window(event["state"], archive, job, results, stopped)
-        updated = clock(row["updated"])
-        require(clock(job["created_at"]) <= updated <= end, "QUEUE_CLOCK")
-        if phase in ("blocked", "resumed"):
-            require(row["state"] == "completed" and updated <= begin, "QUEUE_IDLE")
+        with checking("sequence", phase):
+            event = records[phase]
+            fields = {"owner", "begin", "end", "state"}
             if phase == "blocked":
-                check_probe(event["probe"], archive, job)
-                followup = check_window(event["followup"], archive, job, results, True)
-                require(followup == row, "QUEUE_IDLE")
-        else:
-            progress = row["progress"]
-            require(type(progress) is int and progress in progress_marks, "QUEUE_PROGRESS")
-            check_job(row, job, dict(state="running", attempts=2 if phase == "recovered" else 1,
-                                     progress=progress, error=None, digest=None, variants=0))
+                fields.update(("probe", "followup"))
+            require(set(event) == fields, "QUEUE_RECORD")
+            begin, end = clock(event["begin"]), clock(event["end"])
+            owner = event["owner"]
+            require(set(owner) == {"pid", "started"} and type(owner["pid"]) is int and 0 < owner["pid"] < 2**31
+                    and clock(owner["started"]) <= begin and latest < begin <= end, "QUEUE_CLOCK")
             if phase == "interrupted":
-                require(1 < progress < 88 and updated + LEASE >= begin, "QUEUE_INTERRUPT")
+                # The operator checks this listener before recording the baseline.
+                require(clock(owner["started"]) <= latest, "QUEUE_RESTART")
             elif phase == "restarted":
-                previous = observed["interrupted"]
-                require(clock(previous["updated"]) <= updated <= clock(owner["started"])
-                        and progress >= previous["progress"], "QUEUE_RESTART")
-            elif phase == "expired":
-                require(row == observed["restarted"] and updated + LEASE < begin, "QUEUE_EXPIRY")
+                # Windows may reuse a PID. Require a fresh listener creation time.
+                require(clock(owner["started"]) > latest, "QUEUE_RESTART")
             else:
-                require(latest < updated <= clock(result["created_at"]) and updated + LEASE >= begin,
-                        "QUEUE_REISSUE")
-        observed[phase] = row
-        latest = end
-    require(latest < clock(records["after"]["observed"]), "QUEUE_CLOCK")
+                require(owner == records["restarted"]["owner"], "QUEUE_RESTART")
+            stopped = phase not in ("recovered", "resumed")
+            row = check_window(event["state"], archive, job, results, stopped)
+            updated = clock(row["updated"])
+            require(clock(job["created_at"]) <= updated <= end, "QUEUE_CLOCK")
+            if phase in ("blocked", "resumed"):
+                require(row["state"] == "completed" and updated <= begin, "QUEUE_IDLE")
+                if phase == "blocked":
+                    check_probe(event["probe"], archive, job)
+                    followup = check_window(event["followup"], archive, job, results, True)
+                    require(followup == row, "QUEUE_IDLE")
+            else:
+                progress = row["progress"]
+                require(type(progress) is int and progress in progress_marks, "QUEUE_PROGRESS")
+                check_job(row, job, dict(state="running", attempts=2 if phase == "recovered" else 1,
+                                         progress=progress, error=None, digest=None, variants=0))
+                if phase == "interrupted":
+                    require(1 < progress < 88 and updated + LEASE >= begin, "QUEUE_INTERRUPT")
+                elif phase == "restarted":
+                    previous = observed["interrupted"]
+                    require(clock(previous["updated"]) <= updated <= clock(owner["started"])
+                            and progress >= previous["progress"], "QUEUE_RESTART")
+                elif phase == "expired":
+                    require(row == observed["restarted"] and updated + LEASE < begin, "QUEUE_EXPIRY")
+                else:
+                    # The worker commits its 95% pulse before Complete starts. A running
+                    # row can still show 95% while that publication is uncommitted.
+                    published = clock(result["created_at"])
+                    require(latest < updated <= published and updated + LEASE >= begin
+                            and (progress == 95 or begin <= published), "QUEUE_REISSUE")
+            observed[phase] = row
+            latest = end
+    with checking("sequence", "after"):
+        require(latest < clock(records["after"]["observed"]), "QUEUE_CLOCK")
     return dict(status="DEMO_CONSISTENT", accepted=False, conditions="operator_recorded", demo=True,
                 job=job["id"], attempts=job["attempts"], dataset=job["dataset"], digest=result["digest"],
                 fingerprint=result["fingerprint"], variants=result["variants"], newResults=1,
@@ -221,25 +246,33 @@ def main(argv=None):
     cli.add_argument("--export-after", type=Path, help="New private directory for a test-only SQL restore")
     cli.add_argument("--dev", nargs=2, metavar=("DIRECTORY", "SHA256"))
     cli.add_argument("--drill", nargs=2, metavar=("DIRECTORY", "SHA256"))
+    cli.add_argument("--diagnose", action="store_true", help="Identify the failing check and observation on error")
     args = cli.parse_args(argv)
     try:
-        require((args.dev is None) == (args.drill is None)
-                and not (args.dev and args.export_after), "QUEUE_OPTIONS")
+        with checking("options"):
+            require((args.dev is None) == (args.drill is None)
+                    and not (args.dev and args.export_after), "QUEUE_OPTIONS")
         records, raw = load_evidence(args.evidence, args.pins, args.sha256, include_archive=True)
         result = review(args.root, records)
         digest = sha(raw)
         result.update(pins=args.sha256, archiveSha256=digest, drill=None)
         if args.export_after:
-            registry.verify(args.root, raw)
-            export_archive(args.export_after, args.root, raw)
+            with checking("export"):
+                registry.verify(args.root, raw)
+                export_archive(args.export_after, args.root, raw)
         elif args.dev:
-            result["drill"] = check_drill(records["after"], digest, args.dev, args.drill)
-    except DataError as exc:
-        result = dict(status=str(exc).split()[0])
-    except OSError:
-        result = dict(status="SOURCE_UNAVAILABLE")
-    except registry.INPUT_ERRORS + (IndexError, ArithmeticError):
-        result = dict(status="INVALID_DATA")
+            with checking("drill"):
+                result["drill"] = check_drill(records["after"], digest, args.dev, args.drill)
+    except INPUT_ERRORS as exc:
+        if isinstance(exc, DataError):
+            status = str(exc).split()[0]
+        elif isinstance(exc, OSError):
+            status = "SOURCE_UNAVAILABLE"
+        else:
+            status = "INVALID_DATA"
+        result = dict(status=status)
+        if args.diagnose:
+            result.update(getattr(exc, "queue_location", {}))
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "DEMO_CONSISTENT" else 1
 

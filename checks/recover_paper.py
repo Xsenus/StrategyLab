@@ -10,6 +10,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+if not __package__:
+    # -I omits the script directory, including sibling recovery helpers.
+    sys.path.insert(1, str(Path(__file__).resolve().parent))
+
 from atomic_directory import publish_new  # noqa: E402
 from dataset import PROFILE, require_id, verified  # noqa: E402
 from paper import Journal, inputs, read_record  # noqa: E402
@@ -33,6 +37,11 @@ def member(root, relative):
 
 def snapshot(root, destination, version, files):
     """Include just the pinned development release and the two series it requires."""
+    if __package__:
+        from . import snapshot_copy
+    else:
+        import snapshot_copy
+
     def take(relative, checksum):
         data = verified(member(root, relative), checksum)
         files.add(relative)
@@ -51,6 +60,10 @@ def snapshot(root, destination, version, files):
         meta = json.loads(take(pair / "manifest.json", item["manifest_sha256"]))
         for name in ("source", "bars"):
             take(pair / (name + ".csv"), meta[name + "_sha256"])
+
+    # A matching journal covers the chosen account, not every candle in both
+    # series. Check the staged source bytes before replay and again on readback.
+    snapshot_copy.check_copy(destination or root, version, False, {})
 
 
 def rebuild(source, root, destination, head, files):
