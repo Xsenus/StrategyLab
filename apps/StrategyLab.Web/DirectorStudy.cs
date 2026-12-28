@@ -6,9 +6,10 @@ using System.Text.Json;
 using StrategyLab.Data;
 
 // A separate daily paper portfolio. It never enqueues a validation or a broker order.
-sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
+sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allocator = false)
 {
-    readonly string folder = Path.Combine(storage.Root, "director", "reports");
+    readonly string name = allocator ? "allocator" : "director";
+    readonly string folder = Path.Combine(storage.Root, allocator ? "allocator" : "director", "reports");
     readonly object sync = new();
     Task<bool>? worker;
     static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -66,10 +67,10 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
                 if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
                     throw new InvalidDataException();
                 var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
-                if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!="director-v1")
+                if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!=name+"-v1")
                     throw new InvalidDataException();
                 if (download == true)
-                    return Results.File(raw, "application/json", $"StrategyLab-director-{selected}.json");
+                    return Results.File(raw, "application/json", $"StrategyLab-{name}-{selected}.json");
                 report = data;
             }
         }
@@ -102,7 +103,7 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
             {
                 UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true,
-                ArgumentList = { "-B","-E","-s","-X","utf8","src/director.py","--root",storage.Root,"run" }
+                ArgumentList = { "-B","-E","-s","-X","utf8",$"src/{name}.py","--root",storage.Root,"run" }
             };
             if (!useModel) start.ArgumentList.Add("--no-model");
             start.Environment.Clear();

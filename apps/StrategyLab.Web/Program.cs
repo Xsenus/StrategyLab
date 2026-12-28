@@ -17,7 +17,7 @@ if (args.Contains("--recover-research"))
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);
-if (args.Contains("--director"))
+if (args.Contains("--director") || args.Contains("--allocator"))
 {
     if (args.Length != 1 || test || Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != "strategylab_dev"
         || Environment.GetEnvironmentVariable("STRATEGYLAB_DATA") is not string data || !Path.IsPathFullyQualified(data))
@@ -25,7 +25,7 @@ if (args.Contains("--director"))
         Environment.ExitCode = 2;
         return;
     }
-    var daily = new DirectorStudy(new Storage(data), gate, false);
+    var daily = new DirectorStudy(new Storage(data), gate, false, allocator:args[0]=="--allocator");
     var launched = daily.Launch(CancellationToken.None);
     Environment.ExitCode = launched != null && await launched ? 0 : 3;
     return;
@@ -195,6 +195,14 @@ app.MapStudyApi(paths, registry);
 var evolution = new EvolutionStudy(paths, gate, test);
 var fleet = new FleetStudy(paths, gate, test, app.Lifetime.ApplicationStopping);
 var director = new DirectorStudy(paths, gate, test);
+var allocator = new DirectorStudy(paths, gate, test, allocator:true);
+app.MapGet("/api/allocator", allocator.State);
+app.MapPost("/api/allocator/run", async () =>
+{
+    if (test || await gate.IsStopped() || allocator.Launch(app.Lifetime.ApplicationStopping) == null)
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/director", director.State);
 app.MapPost("/api/director/run", async () =>
 {
@@ -270,4 +278,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
-await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain(), director.Drain());
+await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain(), director.Drain(), allocator.Drain());

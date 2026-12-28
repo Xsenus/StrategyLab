@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · ИИ-управляющий</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="director.css" />
+    <link rel="stylesheet" href="allocator.css" />
+    <script defer src="allocator.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html">Симулятор</a><a href="director.html">Директор</a
+          ><a href="allocator.html" aria-current="page">Управление</a>
+        </nav>
+        <div class="right muted">Только симуляция</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>ИИ-управляющий портфелем</h1>
+          <p class="muted" id="calendar">
+            Дневные закрытия · Binance Spot · USDT
+          </p>
+        </div>
+        <div class="actions">
+          <label
+            >Выпуск
+            <select id="issue" disabled>
+              <option value="">Последний</option>
+            </select></label
+          ><button id="reload">Обновить</button
+          ><button id="startDay" class="primary" disabled>
+            Запустить за сегодня
+          </button>
+        </div>
+      </div>
+      <div role="status" id="loading">Проверяем журнал…</div>
+      <section class="box" id="blank" hidden>
+        <h2>Ещё нет решений</h2>
+        <p>
+          Первый запуск загрузит историю рынка, проверит формулы и сформирует
+          две виртуальные цели. Биржевые заявки не отправляются.
+        </p>
+      </section>
+      <div id="report" hidden>
+        <div class="layout overview">
+          <section id="decision" class="box">
+            <div class="line">
+              <h2>Основной счёт</h2>
+              <span class="tag" id="source"></span>
+            </div>
+            <p class="headline" id="intent"></p>
+            <p id="reason"></p>
+            <div id="numbers" class="facts"></div>
+          </section>
+          <section class="box">
+            <div class="line">
+              <h2>Состояние рынка</h2>
+              <span class="tag" id="regime"></span>
+            </div>
+            <p class="headline" id="breadth"></p>
+            <div id="strip" aria-hidden="true"></div>
+            <p id="marketNote" class="muted"></p>
+          </section>
+        </div>
+        <div class="line tabsRow">
+          <div class="switch" role="group" aria-label="Раздел отчёта">
+            <button data-tab="accounts">Счета</button
+            ><button data-tab="trials">Монте-Карло</button
+            ><button data-tab="market">Рынок</button
+            ><button data-tab="memory">Память</button>
+          </div>
+          <a class="link" id="download" download>Скачать JSON ↓</a>
+        </div>
+        <section id="accounts" class="panel box">
+          <div class="line">
+            <h2>Распределение капитала</h2>
+            <label
+              >Счёт
+              <select id="account">
+                <option value="paper">Основной</option>
+                <option value="shadow">Наблюдение</option>
+              </select></label
+            >
+          </div>
+          <p id="policy" class="muted"></p>
+          <div class="facts" id="balance"></div>
+          <div id="mix"></div>
+          <div id="legendMix"></div>
+          <h3>Стратегии на следующее закрытие</h3>
+          <p id="noPositions"></p>
+          <div class="scroll" id="rules"></div>
+          <h3>Позиции и целевые доли</h3>
+          <div id="positions" class="scroll"></div>
+          <details>
+            <summary>Последние исполнения</summary>
+            <div id="events" class="scroll"></div>
+          </details>
+          <p class="note muted">
+            Цель фиксируется после дневного закрытия. При пропуске исследования
+            новые решения задним числом не формируются. Отдельные счета с
+            начальным капиталом 10 000 USDT не связаны с биржей.
+          </p>
+        </section>
+        <section id="trials" class="panel box" hidden>
+          <div class="line">
+            <h2>Проверка устойчивости</h2>
+            <label
+              >Показать
+              <select id="filter">
+                <option value="all">Все формулы</option>
+                <option value="passed">Прошли фильтр</option>
+                <option value="shadow">В наблюдении</option>
+              </select></label
+            >
+          </div>
+          <p class="muted" id="range"></p>
+          <div class="facts" id="stats"></div>
+          <p class="note">
+            Раскройте номер формулы, чтобы увидеть правило, издержки, оценку
+            просадки и причины отказа. Интервал охватывает центральные 90%
+            смоделированных доходностей.
+          </p>
+          <div class="scroll" id="candidates"></div>
+          <details>
+            <summary>Как читать статистику</summary>
+            <p>
+              Сценарии собраны из общих для всех правил семидневных блоков с
+              повторениями. Риск убытка — доля сценариев с отрицательным
+              результатом. Столбцы p показывают одностороннюю проверку средней
+              дневной доходности против денег и равновзвешенной корзины с
+              поправкой maxT на все формулы текущего запуска.
+            </p>
+            <p>
+              Оба скорректированных p должны быть не выше 0,05. Повторный поиск
+              по перекрывающимся дням и составу выживших монет ограничивает
+              выводы. Это исследовательская оценка, не гарантия преимущества.
+            </p>
+          </details>
+        </section>
+        <section id="market" class="panel box" hidden>
+          <div class="line">
+            <h2>Ликвидность монет</h2>
+            <label
+              >Найти
+              <input type="search" id="ticker" maxlength="20" placeholder="BTC"
+            /></label>
+          </div>
+          <p class="muted" id="universe"></p>
+          <div class="scroll" id="coins"></div>
+        </section>
+        <section id="memory" class="panel box" hidden>
+          <div class="line">
+            <h2>Память исследований</h2>
+            <span class="tag" id="generator"></span>
+          </div>
+          <div class="facts" id="recall"></div>
+          <p class="note" id="learn"></p>
+          <h3>Предложения модели до отбора</h3>
+          <div id="proposals"></div>
+          <h3>Последние семь выпусков</h3>
+          <div class="scroll" id="sessions"></div>
+          <p class="muted note">
+            Запоминаются результаты обучения, отдельная проверка последних 90
+            дней в память отбора не попадает. После семи выпусков запрет на
+            повтор снимается. Веса языковой модели не меняются.
+          </p>
+          <details>
+            <summary>Контрольные суммы</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
