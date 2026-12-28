@@ -1,0 +1,293 @@
+"""Separate, daily, development-only language experiment. Does not mutate the registry."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+
+from dataset import bounded_bytes, latest, publish, read_dataset, require_id
+from history import default_root
+from language_model import (
+    ENGINE,
+    GGUF_SHA,
+    MODEL,
+    RISKS,
+    STRESSES,
+    ZIP_SHA,
+    key,
+    menu,
+    offline,
+    run_agent,
+)
+from overfit import diagnose
+from search_checkpoint import compact, replay
+from strategy_catalog import LABELS, RULES, strategy
+from verify_research import verify
+from vision import SCORE, START, STOP, sha
+
+FIRST = (SCORE - START).days
+SPLIT = (date(2020, 1, 1) - START).days
+ZONE = timezone(timedelta(hours=7))
+
+
+def neighbors(n):
+    step = max(1, round(n / 10))
+    return sorted(
+        sorted(
+            (v for v in range(5, 121) if v != n),
+            key=lambda v: (abs(abs(v - n) - step), abs(v - n), v),
+        )[:2]
+    )
+
+
+def freeze(day, dataset, previous, complete):
+    seed = date.fromisoformat(day).toordinal()
+    groups = menu(seed, previous)
+    prompts = []
+
+    def record(text, grammar, seed):
+        prompts.append(sha(compact([text, grammar, seed])))
+        return complete(text, grammar, seed)
+
+    ideas, risks = run_agent(groups, seed, record)
+    picks = []
+    for (symbol, _, control), (f, n, why), risk in zip(
+        groups, ideas, risks, strict=True
+    ):
+        for arm, (family, period), text in (
+            ("language", (f, n), why),
+            ("control", control, None),
+        ):
+            picks.append(
+                dict(
+                    id=key(symbol, family, period),
+                    symbol=symbol,
+                    family=family,
+                    period=period,
+                    arm=arm,
+                    why=text,
+                    neighbors=neighbors(period),
+                    challenge=risk,
+                )
+            )
+    return dict(
+        schema="language-plan-v1",
+        day=day,
+        dataset=require_id(dataset),
+        seed=seed,
+        promptHashes=prompts,
+        model=MODEL,
+        modelSha=GGUF_SHA,
+        runtime=ENGINE,
+        runtimeSha=ZIP_SHA,
+        picks=picks,
+        excluded=sorted(previous),
+        paidCalls=0,
+        source="StrategyLab · strategy_catalog.py",
+        code={
+            f: sha(Path(__file__).with_name(f + ".py").read_bytes())
+            for f in (
+                "language_lab",
+                "language_model",
+                "strategy_catalog",
+                "overfit",
+                "indicators",
+                "portfolio",
+                "search",
+                "search_checkpoint",
+                "verify_research",
+            )
+        },
+    )
+
+
+def validate_plan(plan):
+    # Reconstruct both groups and the paired stress choices without inference.
+    # Do not accept edits to the periods, controls or stress tests after freezing.
+    picks = plan["picks"][::2]
+    replies = iter(
+        (
+            [[p["family"], p["period"], p["why"]] for p in picks],
+            [p["challenge"] for p in picks],
+        )
+    )
+    expected = freeze(
+        plan["day"],
+        plan["dataset"],
+        plan["excluded"],
+        lambda *_: json.dumps(next(replies)),
+    )
+    if compact(plan) != compact(expected):
+        raise ValueError("PLAN_OR_CODE_CHANGED")
+
+
+def simulate(bars, family, n, start, fee=10, delay=0):
+    prices = [float(b["close"]) for b in bars]
+    tradable = [b["tradable"] == "true" for b in bars]
+    weights = strategy(bars, family, n) if family else [1] * len(bars)
+    if delay:
+        weights = [0] * delay + weights[:-delay]
+    metrics, ledger, _, daily = replay(prices, weights, tradable, start, fee)
+    verify(prices, weights, tradable, start, fee, metrics, ledger)
+    return metrics, daily
+
+
+def evaluate(plan, series):
+    if getattr(series, "demo", False):
+        raise ValueError("DEMO_SNAPSHOT")
+    benchmarks = {}
+    cases, rows = [], []
+    for p in plan["picks"]:
+        symbol, family, n = p["symbol"], p["family"], p["period"]
+        bars = series[symbol]
+        if len(bars) != (STOP - START).days or bars[-1]["day_utc"] != "2020-12-31":
+            raise ValueError("DEVELOPMENT_ONLY")
+
+        def excess(window, start=SPLIT, fee=10, delay=0):
+            data = bars[:SPLIT] if start == FIRST else bars
+            k = (symbol, start, fee)
+            if k not in benchmarks:
+                benchmarks[k] = simulate(data, None, None, start, fee)
+            values, path = simulate(data, family, window, start, fee, delay)
+            return values, ((path - benchmarks[k][1]) * 10000).tolist()
+
+        train = excess(n, FIRST)[1]
+        metrics, test = excess(n)
+        nearby = [excess(v)[1] for v in p["neighbors"]]
+        cases.append(
+            dict(
+                id=p["id"],
+                train=train,
+                test=test,
+                neighbors=nearby,
+                cycles=metrics["cycles"],
+            )
+        )
+        stresses = {}
+        for risk, (fee, delay) in STRESSES.items():
+            delta = excess(n, fee=fee, delay=delay)[1]
+            stresses[risk] = sum(delta) / len(delta)
+        codes = family.split("-and-")
+        rows.append(
+            dict(
+                **p,
+                label=" + ".join(LABELS[c] for c in codes),
+                rules=[RULES[c] for c in codes],
+                risk=RISKS[p["challenge"]],
+                stresses=stresses,
+                net=metrics["net_pct"],
+                dd=metrics["max_dd_pct"],
+                cycles=metrics["cycles"],
+                hold=benchmarks[(symbol, SPLIT, 10)][0]["net_pct"],
+            )
+        )
+    audits = diagnose(cases, plan["seed"])
+    for row in rows:
+        row["audit"] = audits[row["id"]]
+        row["review"] = (
+            row["audit"]["verdict"] == "PASS" and min(row["stresses"].values()) > 0
+        )
+    return dict(
+        schema="language-study-v1",
+        day=plan["day"],
+        dataset=plan["dataset"],
+        planHash=sha(compact(plan)),
+        model=plan["model"],
+        runtime=plan["runtime"],
+        paidCalls=0,
+        rows=rows,
+    )
+
+
+@contextmanager
+def locked(folder):
+    """One writer across the launcher and the web process. OS releases on exit."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "writer.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def package(directory, name, value):
+    body = compact(value)
+    publish(directory, {name: body, "sha256": sha(body).encode()})
+
+
+def checked(directory, name):
+    body = bounded_bytes(directory / name, 128 * 1024, "DAMAGED_REPORT")
+    if sha(body).encode() != bounded_bytes(directory / "sha256", 64, "DAMAGED_REPORT"):
+        raise ValueError("DAMAGED_REPORT")
+    return json.loads(body)
+
+
+def run(root, day, *, verify_only=False, inference=offline):
+    if date.fromisoformat(day).isoformat() != day:
+        raise ValueError("INVALID_DAY")
+    lab = root / "language"
+    with locked(lab):
+        frozen = lab / "plans" / day
+        result = lab / "reports" / day
+        if verify_only and not result.is_dir():
+            raise ValueError("NO_REPORT")
+        if not frozen.exists():
+            if result.exists() or verify_only:
+                raise ValueError("NO_PLAN")
+            version = latest(root)
+            previous = set()
+            for folder in (lab / "plans").glob("????-??-??"):
+                earlier = checked(folder, "plan.json")
+                if earlier["day"] != folder.name or folder.name >= day:
+                    raise ValueError("PLAN_ORDER")
+                previous.update(p["id"] for p in earlier["picks"])
+            with inference(root / "language-assets") as complete:
+                plan = freeze(day, version, previous, complete)
+            package(frozen, "plan.json", plan)
+        plan = checked(frozen, "plan.json")
+        if plan["day"] != day or plan["schema"] != "language-plan-v1":
+            raise ValueError("PLAN_DATE")
+        if result.exists():
+            existing = checked(result, "summary.json")
+            if existing["planHash"] != sha(compact(plan)):
+                raise ValueError("PLAN_CHANGED")
+            if not verify_only:
+                return existing
+        # Data are opened only after both model contexts have been destroyed.
+        validate_plan(plan)
+        series = read_dataset(root, plan["dataset"], validation=False)
+        summary = evaluate(plan, series)
+        if verify_only:
+            if compact(summary) != compact(existing):
+                raise ValueError("REPLAY_MISMATCH")
+        else:
+            package(result, "summary.json", summary)
+        return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", metavar="YYYY-MM-DD")
+    parser.add_argument("--root", type=Path)
+    args = parser.parse_args()
+    try:
+        day = args.verify or datetime.now(ZONE).date().isoformat()
+        report = run(args.root or default_root(), day, verify_only=bool(args.verify))
+        print(day, sha(compact(report)), "verified" if args.verify else "completed")
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, ArithmeticError) as err:
+        print("LANGUAGE_FAILED", type(err).__name__, file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

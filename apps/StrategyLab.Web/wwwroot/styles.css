@@ -1183,6 +1183,9 @@ code {
     flex: none;
   }
 }
+@media (max-width: 420px) {
+  nav a svg { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
