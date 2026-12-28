@@ -61,9 +61,8 @@ def configure(symbol, through, daily, short, seed, population, generations, isla
     return raw, plans
 
 
-def prepare(root, daily, seed, population, generations, islands):
-    folder = root / "intraday"
-    source = folder / "markets" / require_id(daily)
+def snapshots(source, daily, seed, population, generations, islands):
+    """Derive both immutable market inputs from the same verified daily bytes."""
     manifest = bounded_bytes(source / "manifest.json", 32 * 1024, "MANIFEST_SIZE")
     if sha(manifest) != daily:
         raise MatrixError("MANIFEST_DIGEST", "1d")
@@ -85,6 +84,14 @@ def prepare(root, daily, seed, population, generations, islands):
                                     lambda _, name: (files[name], files[name + ".CHECKSUM"]))
     except INPUT_ERRORS as err:
         raise MatrixError("SOURCE_INVALID") from err
+    return symbol, through, files, subset
+
+
+def prepare(root, daily, seed, population, generations, islands):
+    folder = root / "intraday"
+    source = folder / "markets" / require_id(daily)
+    params = seed, population, generations, islands
+    symbol, through, _, subset = snapshots(source, daily, *params)
     short = sha(subset["manifest.json"])
     body, plans = configure(symbol, through, daily, short, *params)
     pin = sha(body)
@@ -105,6 +112,10 @@ def prepare(root, daily, seed, population, generations, islands):
 
 def read_plans(batch, pin):
     raw = bounded_bytes(batch / "input" / "batch.json", 4096, "BATCH_SIZE")
+    return decode_plans(raw, pin)
+
+
+def decode_plans(raw, pin):
     if sha(raw) != pin:
         raise MatrixError("BATCH_DIGEST")
     spec = json.loads(raw, object_pairs_hook=unique_object)
@@ -195,6 +206,18 @@ def calculate(root, batch, rows, frame, plan, deadline):
     return updated
 
 
+def checked_calculation(root, batch, rows, frame, plan, deadline):
+    try:
+        with disk_errors():
+            return calculate(root, batch, rows, frame, plan, deadline)
+    except MatrixError as err:
+        raise MatrixError(*err.args, frame) from err
+    except DataError:
+        raise
+    except INPUT_ERRORS as err:
+        raise MatrixError("STUDY_FAILED", frame) from err
+
+
 def progress(pin, rows, computed):
     count = len(rows)
     done = count == len(FRAMES)
@@ -223,15 +246,7 @@ def resume(root, pin, limit=None, *, seconds=None, expected=None):
         if start < len(FRAMES):
             check_markets(folder, plans)
         for frame in FRAMES[start:start + limit]:
-            try:
-                with disk_errors():
-                    rows = calculate(root, batch, rows, frame, plans[frame], deadline)
-            except MatrixError as err:
-                raise MatrixError(*err.args, frame) from err
-            except DataError:
-                raise
-            except INPUT_ERRORS as err:
-                raise MatrixError("STUDY_FAILED", frame) from err
+            rows = checked_calculation(root, batch, rows, frame, plans[frame], deadline)
         if checkpoint(folder, batch, pin, plans) != rows:
             raise MatrixError("CHECKPOINT_CHANGED")
         return progress(pin, rows, len(rows) - start)
