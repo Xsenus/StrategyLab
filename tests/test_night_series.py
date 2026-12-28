@@ -343,6 +343,41 @@ class NightSeriesTests(unittest.TestCase):
                     with self.assertRaisesRegex(night.AuditError, error):
                         self.review()
 
+    def test_capture_and_replay_reject_inconsistent_scheduler_history(self):
+        fixture = self.examples[2]
+        fixture.task.update(startBoundary="2020-03-01T02:00:00+07:00",
+                            historyFrom="2020-02-29T17:00:00Z")
+        self.items[2]["evidence"] = save(self.root, fixture)["evidence"]
+        self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+        original = night.parse(self.path(2).read_bytes())
+        instance = self.items[2]["instance"]
+        events = fixture.task["events"]
+        manual = dict(id=110, record=9, instance="{" + instance + "}", time=fixture.task["start"])
+        early = dict(fixture.process, record=8, time="2020-02-29T16:59:59.9999999Z")
+        # An unrelated instance outside the matched interval must still have
+        # distinct RecordIds in the same Windows log.
+        duplicate = [dict(id=i, record=7, instance=str(uuid.UUID(int=81)), time=fixture.task["start"])
+                     for i in (107, 102)]
+        for task, receipt, error in (
+                (dict(events=[manual, *events]), {}, "TIMER_UNCONFIRMED"),
+                (dict(events=[*duplicate, *events]), {}, "ORIGIN_UNCONFIRMED"),
+                (dict(processes=[fixture.process, early]), {}, "SCHEDULE_WINDOW"),
+                (dict(processes=[dict(fixture.process, pid=2**31)]), dict(pid=2**31), "ORIGIN_UNCONFIRMED")):
+            with self.subTest(error=error), patch.dict(fixture.task, task), patch.dict(fixture.receipt, receipt):
+                folder = self.path(2).parent.parent
+                before = set(folder.iterdir())
+                with self.assertRaisesRegex(night.AuditError, error):
+                    save(self.root, fixture)
+                self.assertEqual(set(folder.iterdir()), before)
+                # Recompute both hashes so replay must check the records themselves.
+                raw = encode(dict(original, task=fixture.task, origin=fixture.receipt))
+                with patch.dict(self.items[2], evidence=sha(raw)):
+                    self.path(2).parent.mkdir()
+                    self.path(2).write_bytes(raw)
+                    with self.assertRaisesRegex(night.AuditError, error):
+                        self.review()
+        self.assertEqual(self.review()["status"], "DEMO_CONSISTENT")
+
     def test_incident_windows_and_unexplained_retries(self):
         for i, change, error in ((1, {"from": "2020-02-28T19:00:03Z"}, "OUTAGE_WINDOW"),
                                  (1, {"until": "2020-02-28T19:00:54Z"}, "OUTAGE_WINDOW"),
