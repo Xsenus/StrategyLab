@@ -8,6 +8,7 @@ import math
 import ssl
 from threading import Lock
 import time
+from urllib.parse import quote
 
 from intraday_market import FRAMES as HISTORY_FRAMES, SYMBOLS
 from vision import NUMBER
@@ -188,6 +189,48 @@ def _snapshot(client, assets, frame, after, warmup):
                 _get(client, path, 1024 * count + 1024), first, count, step
             )
     return dict(serverMs=server, closedMs=closed, bars=bars)
+
+
+def ticker(assets):
+    """Latest indicative prices, never an input to a decision or a fill."""
+    if (
+        not isinstance(assets, (tuple, list))
+        or not 1 <= len(assets) <= len(ASSETS)
+        or any(type(a) is not str or a not in ASSETS for a in assets)
+        or len(assets) != len(set(assets))
+    ):
+        raise QuoteError("FLEET_ASSETS")
+    pairs = {a + "USDT": a for a in assets}
+    encoded = quote(json.dumps(list(pairs), separators=(",", ":")), safe="")
+    with _LOCK:
+        delay = _pause_until - time.monotonic()
+        if delay > 0:
+            raise QuoteError(
+                "FLEET_RATE_LIMIT", status=_pause_status, retry_after=math.ceil(delay)
+            )
+        try:
+            client = http.client.HTTPSConnection(HOST, timeout=8)
+            try:
+                rows = _get(client, "/api/v3/ticker/price?symbols=" + encoded, 16384)
+            finally:
+                client.close()
+        except (OSError, http.client.HTTPException) as exc:
+            raise QuoteError("FLEET_NETWORK") from exc
+    if not isinstance(rows, list) or len(rows) != len(pairs):
+        raise QuoteError("FLEET_TICKER")
+    result = {}
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or type(row.get("symbol")) is not str
+            or row["symbol"] not in pairs
+            or type(row.get("price")) is not str
+            or not NUMBER.fullmatch(row["price"])
+            or not 0 < float(row["price"]) <= 1e16
+        ):
+            raise QuoteError("FLEET_TICKER")
+        result[pairs.pop(row["symbol"])] = float(row["price"])
+    return result
 
 
 def poll(
