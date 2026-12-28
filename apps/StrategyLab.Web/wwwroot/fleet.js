@@ -376,6 +376,7 @@ function openSession(digest) {
   } else url.searchParams.delete("study");
   navigate(true, true);
 }
+const needsNewSession = (error) => ["FLEET_LAG", "PAPER_LIMIT"].includes(error);
 function monitoring() {
   const watching = state.watching;
   const active = !!watching && watching === state.digest;
@@ -390,10 +391,7 @@ function monitoring() {
     !state.enabled ||
     !snapshot ||
     (!!watching && !active) ||
-    (!active &&
-      ["FLEET_LAG", "FLEET_FUTURE", "PAPER_LIMIT"].includes(
-        snapshot.status?.error,
-      )) ||
+    (!active && needsNewSession(snapshot.status?.error)) ||
     (!active && !state.report?.model.leaders);
   $("openOther").hidden = !savedSessions.some((s) => s.digest === watching);
   $("stopOther").disabled = busy;
@@ -418,29 +416,29 @@ function ledger() {
     s = status?.session;
   const active = monitoring();
   $("session").hidden = $("logBox").hidden = !s;
-  const terminal = ["FLEET_LAG", "FLEET_FUTURE", "PAPER_LIMIT"].includes(
-    status?.error,
-  );
+  const terminal = needsNewSession(status?.error);
   const stale = status && Date.now() - status.checkedMs > 60000;
   const text = !state.report.model.leaders
     ? "Архив предыдущей версии. Для запуска выберите новый расчёт."
     : terminal
-      ? "Достигнут лимит или нарушена хронология. Нужна новая сессия."
-      : snapshot.failed
-        ? "Процесс остановлен с ошибкой. Проверьте журнал."
-        : status?.error
-          ? "Нет свежей котировки · " +
-            status.error +
-            (active && status.retryAt
-              ? " · повтор после " + utc(status.retryAt)
-              : "")
-          : active
-            ? s
-              ? "Наблюдение включено · обновление цен примерно каждые 15 секунд"
-              : "Подготовка истории и проверка данных…"
-            : s
-              ? "Наблюдение остановлено. Показано сохранённое состояние."
-              : "При запуске будут загружены 240 закрытых свечей. Первое исполнение возможно на следующем закрытии.";
+      ? "Превышен лимит сессии или пропущено более 500 интервалов. Нужна новая сессия."
+      : status?.error === "FLEET_FUTURE"
+        ? "Время биржи отстаёт от последней записи. Возобновите наблюдение, когда время синхронизируется. Счета сохранены."
+        : snapshot.failed
+          ? "Процесс остановлен с ошибкой. Проверьте журнал."
+          : status?.error
+            ? "Нет свежей котировки · " +
+              status.error +
+              (active && status.retryAt
+                ? " · повтор после " + utc(status.retryAt)
+                : "")
+            : active
+              ? s
+                ? "Наблюдение включено · обновление цен примерно каждые 15 секунд"
+                : "Подготовка истории и проверка данных…"
+              : s
+                ? "Наблюдение остановлено. Показано сохранённое состояние."
+                : "При запуске будут загружены 240 закрытых свечей. Первое исполнение возможно на следующем закрытии.";
   put("liveState", text + (stale && active ? " Цены устарели." : ""));
   $("liveState").classList.toggle(
     "loss",
