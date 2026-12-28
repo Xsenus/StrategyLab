@@ -250,11 +250,11 @@ def run(root, day, *, verify_only=False, inference=offline):
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError("INVALID_DAY")
     lab = root / "language"
+    result = lab / "reports" / day
+    if verify_only and not result.is_dir():
+        raise ValueError("NO_REPORT")
     with locked(lab):
         frozen = lab / "plans" / day
-        result = lab / "reports" / day
-        if verify_only and not result.is_dir():
-            raise ValueError("NO_REPORT")
         if not frozen.exists():
             if result.exists() or verify_only:
                 raise ValueError("NO_PLAN")
@@ -271,7 +271,7 @@ def run(root, day, *, verify_only=False, inference=offline):
         plan = checked(frozen, "plan.json")
         if plan["day"] != day or plan["schema"] != "language-plan-v1":
             raise ValueError("PLAN_DATE")
-        if result.exists():
+        if verify_only or result.exists():
             existing = checked(result, "summary.json")
             if existing["planHash"] != sha(compact(plan)):
                 raise ValueError("PLAN_CHANGED")
@@ -291,13 +291,16 @@ def run(root, day, *, verify_only=False, inference=offline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", metavar="YYYY-MM-DD")
+    parser.add_argument("--verify", action="append", metavar="YYYY-MM-DD")
     parser.add_argument("--root", type=Path)
     args = parser.parse_args()
+    verify_only = args.verify is not None
+    if verify_only and (len(args.verify) != 1 or not args.verify[0]):
+        parser.error("--verify requires one non-empty date")
     try:
-        day = args.verify or datetime.now(ZONE).date().isoformat()
-        report = run(args.root or default_root(), day, verify_only=bool(args.verify))
-        print(day, sha(compact(report)), "verified" if args.verify else "completed")
+        day = args.verify[0] if verify_only else datetime.now(ZONE).date().isoformat()
+        report = run(args.root or default_root(), day, verify_only=verify_only)
+        print(day, sha(compact(report)), "verified" if verify_only else "completed")
         return 0
     except (ValueError, KeyError, TypeError, OSError, ArithmeticError) as err:
         print("LANGUAGE_FAILED", type(err).__name__, file=sys.stderr)
