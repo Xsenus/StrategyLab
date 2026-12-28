@@ -19,6 +19,25 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
     static bool Day(string? day) => DateOnly.TryParseExact(day,"yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out _);
 
+    bool ScheduledForWorkspace()
+    {
+        if (test || !OperatingSystem.IsWindows()) return false;
+        try
+        {
+            var raw = EvolutionStudy.Read(Directory.GetCurrentDirectory(), "director.local.json", 16384);
+            var marker = JsonElement.Parse(raw);
+            return marker.ValueKind == JsonValueKind.Object && marker.TryGetProperty("root", out var root)
+                && root.ValueKind == JsonValueKind.String && root.GetString() is string path
+                && Path.IsPathFullyQualified(path)
+                && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(storage.Root)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     static void Regular(string dir)
     {
         if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
@@ -56,7 +75,7 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
         }
         if (download == true) return Results.NotFound();
         lock (sync) return Results.Ok(new { enabled=!test, dates, report, digest, today=Today,
-            scheduled=!test && File.Exists("director.local.json"), model=!test && Model,
+            scheduled=ScheduledForWorkspace(), model=!test && Model,
             running=worker is { IsCompleted:false }, failed=worker is { IsCompletedSuccessfully:true,Result:false } });
     }
 
