@@ -1,6 +1,7 @@
 """Rolling development study. No broker or access to the registered holdout."""
 
 import argparse
+from decimal import Context, Decimal, localcontext
 from functools import partial
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from evolution_genes import optimize
 from evolution_market import FRAMES, SYMBOLS, load, sync
 from history import default_root
 from language_lab import locked
-from portfolio import simulate
+from portfolio import INITIAL, simulate
 from search_checkpoint import compact
 from strategy_catalog import LABELS, strategy
 from verify_research import verify
@@ -47,22 +48,32 @@ def fitness(net, dd, cycles):
 
 def training_score(prices, tradable, targets):
     """Fast screening only. Both winners must reconcile with the real ledger."""
-    peak = cash = 1.0
-    units = worst = 0.0
-    cycles = 0
-    fee = FEE / 10000
-    for i in range(WARMUP, len(prices)):
-        p = prices[i]
-        if i < len(prices) - 1 and tradable[i]:
-            if targets[i - 1] and not units:
-                units, cash = cash / (p * (1 + fee)), 0.0
-            elif not targets[i - 1] and units:
-                cash, units = units * p * (1 - fee), 0.0
-                cycles += 1
-        equity = cash + units * p
-        peak = max(peak, equity)
-        worst = max(worst, 1 - equity / peak)
-    return fitness(100 * (equity - 1), 100 * worst, cycles)
+    # Keep the unrounded cash or units between fills, just like portfolio.
+    # Convert only the published balance to float. Reinvesting a float mark
+    # compounds small differences over thousands of intraday trades.
+    with localcontext(Context(prec=50)):
+        fee = Decimal(str(FEE)) / 10_000
+        balance = Decimal(str(INITIAL))
+        peak = marked = INITIAL
+        invested = False
+        cycles = 0
+        worst = 0.0
+        for i in range(WARMUP, len(prices)):
+            price = prices[i]
+            desired = targets[i - 1]
+            if i < len(prices) - 1 and tradable[i] and desired != invested:
+                if desired:
+                    balance = balance / (1 + fee) / Decimal(str(price))
+                else:
+                    notional = balance * Decimal(str(price))
+                    balance = notional - notional * fee
+                    cycles += 1
+                invested = bool(desired)
+                marked = float(balance)
+            equity = marked * price if invested else marked
+            peak = max(peak, equity)
+            worst = max(worst, 1 - equity / peak)
+    return fitness(100 * (equity / INITIAL - 1), 100 * worst, cycles)
 
 
 def inputs(bars):
