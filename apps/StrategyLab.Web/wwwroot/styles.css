@@ -1183,7 +1183,7 @@ code {
     flex: none;
   }
 }
-@media (max-width: 920px) {
+@media (max-width: 1030px) {
   .bar { flex-wrap: wrap; padding-top: 13px; gap: 8px; }
   .bar .right { order: 1; }
   .bar nav {
@@ -1200,17 +1200,21 @@ code {
 @media (max-width: 375px) {
   .bar nav a { font-size: 12px; }
 }
-@media (min-width: 921px) and (max-width: 1160px) {
+@media (min-width: 1031px) and (max-width: 1230px) {
   .bar {gap: 18px}
   .bar nav {gap: 14px}
 }
-@media (max-width: 440px) {
+@media (max-width: 540px) {
   .bar nav {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0;
     height: auto;
   }
-  .bar nav a { min-height: 36px; }
+  .bar nav a { min-height: 36px; width: 25%; }
+  .bar nav a:nth-child(n+5) { width: 30%; }
+  .bar nav a svg {display: none}
 }
 @media (prefers-reduced-motion: reduce) {
   *,

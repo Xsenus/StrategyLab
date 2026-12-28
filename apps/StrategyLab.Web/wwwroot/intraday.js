@@ -6,42 +6,6 @@ const strategies = {
   random: "Случайный поиск",
   hold: "Удержание",
 };
-const gates = {
-  all: "Все режимы",
-  calm: "Без всплесков волатильности",
-  up: "Только рост",
-  range: "Только боковик",
-  no_down: "Рост и боковик",
-};
-const monthName = (value, short = false) => {
-  const label = new Date(value + "-01T00:00:00Z").toLocaleString("ru-RU", {
-    month: short ? "short" : "long",
-    timeZone: "UTC",
-  });
-  return label[0].toUpperCase() + label.slice(1).replace(".", "");
-};
-function updatePeriods(query) {
-  const field = el("through");
-  const desired = query || field.value;
-  const daily = frame() === "1d";
-  field.replaceChildren();
-  function add(year, month) {
-    const value = year + "-" + String(month).padStart(2, "0");
-    field.add(new Option(monthName(value, true) + " " + year, value));
-  }
-  for (let m = 11; m >= (daily ? 11 : 6); m--) add(2026, m);
-  if (["BTC", "ETH", "BNB", "XRP", "ADA", "LTC", "TRX"].includes(asset())) {
-    for (let m = 12; m >= 1; m--) add(2020, m);
-    for (let m = 12; m >= (daily ? 5 : 1); m--) add(2019, m);
-    if (!daily) add(2018, 12);
-  }
-  if ([...field.options].some((o) => o.value === desired))
-    field.value = desired;
-  el("window").textContent =
-    "Walk-forward · " +
-    (daily ? "8 месяцев" : "3 месяца") +
-    " обучения перед каждым месяцем проверки";
-}
 
 function dataRow(parent, values, cls = "", columns = 3) {
   const item = node(

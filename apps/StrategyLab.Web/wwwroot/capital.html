@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StrategyLab · Портфель</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="evolution.css" />
+    <link rel="stylesheet" href="intraday.css" />
+    <link rel="stylesheet" href="capital.css" />
+    <script defer src="capital.js"></script>
+    <script defer src="evolution-controls.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a>
+          <a href="./#runs">Запуски</a>
+          <a href="./#data">Данные</a>
+          <a href="language.html">Гипотезы</a>
+          <a href="evolution.html">Эволюция</a>
+          <a href="intraday.html">Режимы</a
+          ><a href="capital.html" aria-current="page">Портфель</a>
+        </nav>
+        <div class="right muted">Binance Spot · UTC</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Портфель стратегий</h1>
+          <p class="muted">
+            <span id="window"></span>
+          </p>
+        </div>
+        <button type="button" id="save" hidden>Скачать JSON</button>
+      </div>
+      <form class="box" id="controls">
+        <label
+          >Торговая пара<select id="asset">
+            <option>BTC/USDT</option>
+            <option>ETH/USDT</option>
+            <option>BNB/USDT</option>
+            <option>XRP/USDT</option>
+            <option>LTC/USDT</option>
+            <option>ADA/USDT</option>
+            <option selected>SOL/USDT</option>
+            <option>DOGE/USDT</option>
+            <option>LINK/USDT</option>
+            <option>AVAX/USDT</option>
+            <option>TRX/USDT</option>
+            <option>NEAR/USDT</option>
+          </select></label
+        >
+        <label
+          >Таймфрейм<select id="frame">
+            <option value="5m">5 минут</option>
+            <option value="15m">15 минут</option>
+            <option value="30m">30 минут</option>
+            <option value="1h">1 час</option>
+            <option value="4h" selected>4 часа</option>
+            <option value="1d">1 день</option>
+          </select></label
+        >
+        <label>Конец теста<select id="through"></select></label
+        ><label
+          >Проскальзывание<select id="slip">
+            <option value="0">0,00%</option>
+            <option value="2">0,02%</option>
+            <option value="5" selected>0,05%</option>
+            <option value="10">0,10%</option>
+            <option value="20">0,20%</option>
+            <option value="50">0,50%</option>
+            <option value="100">1,00%</option>
+          </select></label
+        ><label
+          >Зерно поиска<input
+            id="seed"
+            type="number"
+            min="0"
+            max="2147483647"
+            step="1"
+            value="7321"
+            required
+        /></label>
+        <div class="actions">
+          <button type="button" id="refresh">Обновить</button
+          ><button id="launch" class="primary" disabled>Запустить отбор</button>
+        </div>
+      </form>
+      <p id="notice" class="muted" role="status">Загружаем результаты…</p>
+
+      <div id="studyView" hidden>
+        <div class="workspace">
+          <section class="box market">
+            <div class="line">
+              <h2>Динамика портфеля</h2>
+              <div id="months" role="group" aria-label="Месяц проверки"></div>
+            </div>
+            <div id="kpis" aria-live="polite"></div>
+            <div class="keys">
+              <span>Портфель</span><span>Одна стратегия</span
+              ><span>Удержание</span>
+            </div>
+            <div id="curve" aria-hidden="true"></div>
+            <p id="monthNote" class="muted"></p>
+            <details>
+              <summary>Доходность по дням, %</summary>
+              <div id="days"></div>
+            </details>
+            <h3>Влияние издержек</h3>
+            <div id="comparison"></div>
+            <p class="muted note" id="costs"></p>
+          </section>
+          <section class="box detail">
+            <h2>Распределение по режимам</h2>
+            <p id="month" class="muted"></p>
+            <div
+              id="regimeList"
+              role="group"
+              aria-label="Режим для разбора"
+            ></div>
+            <div id="selectedMix" aria-live="polite"></div>
+            <details>
+              <summary>Лидер эволюции и штрафы</summary>
+              <div id="gene"></div>
+            </details>
+          </section>
+        </div>
+        <section class="box recap">
+          <h2>Три проверочных месяца</h2>
+          <p id="conclusion"></p>
+          <div id="monthly"></div>
+        </section>
+        <section class="foot">
+          <h2>Как читать отчёт</h2>
+          <p>
+            Каждый месяц начинается с 10 000 USDT. Правила и доли для одной пары
+            отбираются на предыдущих месяцах. До трёх стратегий могут делить
+            бюджет одного режима. Размер позиции каждой ограничен её долей и
+            настройками риска. Суммарный сигнал исполняется на следующем
+            доступном закрытии по свежей цели. На последнем закрытии позиции
+            переоцениваются.
+          </p>
+          <p>
+            Штраф за отсутствие сделок уменьшает оценку на обучении. Он не
+            списывается с баланса. Если отбор не пройден или режим ещё не
+            определён, целевая доля актива равна нулю.
+          </p>
+          <p id="scenario"></p>
+          <p>
+            Строка «Без управления» показывает ту же одиночную стратегию с
+            полной позицией без ограничения по волатильности и без стопа.
+            Проскальзывание задано фиксированным процентом, глубина стакана и
+            размер лота не моделируются. Результаты исследований не гарантируют
+            будущей доходности.
+          </p>
+          <details>
+            <summary>Данные для воспроизведения</summary>
+            <p id="snapshot"></p>
+            <p id="digest"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
