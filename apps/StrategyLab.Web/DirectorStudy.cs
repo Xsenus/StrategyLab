@@ -51,27 +51,11 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
             throw new InvalidDataException();
     }
 
-    static (JsonElement data, string digest, byte[] raw) ReadRelease(string path, string schema, string day)
-    {
-        Regular(path);
-        var digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
-        var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
-        if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
-            throw new InvalidDataException();
-        var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
-        if (data.GetProperty("day").GetString()!=day || data.GetProperty("schema").GetString()!=schema)
-            throw new InvalidDataException();
-        return (data, digest, raw);
-    }
-
-    public IResult State(string? day, bool? download, bool? benchmark)
+    public IResult State(string? day, bool? download)
     {
         if (day != null && !Day(day)) return Results.BadRequest();
-        if (benchmark == true && (mode != DailyMode.League || download != true)) return Results.BadRequest();
         string[] dates = [];
         JsonElement? report = null;
-        JsonElement? comparison = null;
-        string? comparisonDigest = null;
         string? digest = null;
         if (!test && Directory.Exists(folder))
         {
@@ -84,35 +68,20 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
             {
                 var path = Path.Combine(folder, selected);
                 if (!Directory.Exists(path)) return Results.NotFound();
-                var release = ReadRelease(path, name+"-v1", selected);
-                if (download == true && benchmark != true)
-                    return Results.File(release.raw, "application/json", $"StrategyLab-{name}-{selected}.json");
-                report = release.data;
-                digest = release.digest;
-                if (mode == DailyMode.League)
-                {
-                    var decided = release.data.GetProperty("decided").GetString();
-                    if (decided is null || !Day(decided) || string.CompareOrdinal(decided,selected)>0)
-                        throw new InvalidDataException();
-                    var comparisons = Path.Combine(storage.Root, name, "comparisons");
-                    if (Directory.Exists(Path.Combine(comparisons, decided)))
-                    {
-                        Regular(comparisons);
-                        var match = ReadRelease(Path.Combine(comparisons, decided), "league-comparison-v1", decided);
-                        var original = selected == decided ? release : ReadRelease(Path.Combine(folder, decided), name+"-v1", decided);
-                        if (match.data.GetProperty("report").GetString() != original.digest ||
-                            match.data.GetProperty("slate").GetString() != release.data.GetProperty("slate").GetString())
-                            throw new InvalidDataException();
-                        if (download == true)
-                            return Results.File(match.raw, "application/json", $"StrategyLab-comparison-{decided}.json");
-                        comparison = match.data;
-                        comparisonDigest = match.digest;
-                    }
-                }
+                digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
+                var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
+                if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
+                    throw new InvalidDataException();
+                var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
+                if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!=name+"-v1")
+                    throw new InvalidDataException();
+                if (download == true)
+                    return Results.File(raw, "application/json", $"StrategyLab-{name}-{selected}.json");
+                report = data;
             }
         }
         if (download == true) return Results.NotFound();
-        lock (sync) return Results.Ok(new { enabled=Enabled, dates, report, digest, comparison, comparisonDigest, today=Today,
+        lock (sync) return Results.Ok(new { enabled=Enabled, dates, report, digest, today=Today,
             scheduled=Enabled && BoundToWorkspace("director.local.json"), model=!test && Model,
             running=worker is { IsCompleted:false }, failed=worker is { IsCompletedSuccessfully:true,Result:false } });
     }
@@ -127,6 +96,48 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
     }
 
     public Task Drain() { lock (sync) return (Task?)worker ?? Task.CompletedTask; }
+
+    static (JsonElement data, string digest, byte[] raw) ReadRelease(string path, string schema, string day)
+    {
+        Regular(path);
+        var digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
+        var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
+        if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
+            throw new InvalidDataException();
+        var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (data.GetProperty("day").GetString()!=day || data.GetProperty("schema").GetString()!=schema)
+            throw new InvalidDataException();
+        return (data, digest, raw);
+    }
+
+
+    public IResult Comparison(string day, string digest)
+    {
+        if (test || mode != DailyMode.League) return Results.NotFound();
+        if (!Day(day) || !Storage.IsDigest(digest)) return Results.BadRequest();
+        var root = Path.GetDirectoryName(folder)!;
+        var path = Path.Combine(folder, day);
+        if (!Directory.Exists(path)) return Results.NotFound();
+        Regular(root);
+        Regular(folder);
+        var release = ReadRelease(path, "league-v1", day);
+        if (release.digest != digest) return Results.Conflict();
+        var decided = release.data.GetProperty("decided").GetString();
+        if (decided is null || !Day(decided) || string.CompareOrdinal(decided,day)>0)
+            throw new InvalidDataException();
+        var comparisons = Path.Combine(root, "comparisons");
+        var target = Path.Combine(comparisons, decided);
+        if (!Directory.Exists(target)) return Results.NotFound();
+        Regular(comparisons);
+        var match = ReadRelease(target, "league-comparison-v1", decided);
+        var original = day == decided ? release : ReadRelease(Path.Combine(folder, decided), "league-v1", decided);
+        if (match.data.GetProperty("report").GetString() != original.digest ||
+            match.data.GetProperty("slate").GetString() != release.data.GetProperty("slate").GetString() ||
+            match.data.GetProperty("slate").GetString() != original.data.GetProperty("slate").GetString())
+            throw new InvalidDataException();
+        return Results.File(match.raw, "application/json", $"StrategyLab-comparison-{decided}.json",
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + match.digest + "\""));
+    }
 
     async Task<bool> Execute(CancellationToken stop)
     {

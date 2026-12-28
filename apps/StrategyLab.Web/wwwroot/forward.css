@@ -118,9 +118,6 @@ li + li {
   .switch {
     grid-template-columns: 1fr 1fr 1fr;
   }
-  .switch:has([data-pane="benchmark"]) {
-    grid-template-columns: 1fr 1fr;
-  }
   #totals strong {
     font-size: 16px;
   }

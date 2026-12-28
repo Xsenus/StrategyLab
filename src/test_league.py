@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 import league
+import league_recover
 import league_play as play
 import league_formula as formula
 
@@ -31,6 +32,19 @@ def market():
 
 
 class Accounting(unittest.TestCase):
+    def test_activity_is_a_constraint_and_a_separate_capped_objective(self):
+        bars = play.until(market(), date(2026, 7, 1))
+        arena = play.Arena(bars, formula.propose(None, 77)["formulas"])
+        rule = dict(formula=0, direction=1, level=0.1, stop=2, take=2, trail=0, hold=4)
+        target = arena.score(rule)["target"]
+        for n, reward in [(0, 0), (target, 0.5), (2 * target, 1), (3 * target, 1)]:
+            arena.scores[0].fill(0.0)
+            arena.scores[0][:n] = 0.2
+            metrics = arena.score(rule)
+            self.assertLess(metrics["stressDrawdownPct"], 20)
+            self.assertEqual(metrics["objectives"][-1], reward)
+            self.assertEqual(metrics["violation"] == 0, n >= target)
+
     def test_intratrade_risk_respects_barriers_and_time_of_funding(self):
         bars = market()
         for k in ("open", "close", "low", "high"):
@@ -179,6 +193,13 @@ class Accounting(unittest.TestCase):
             self.assertEqual(r["round"], 2)
             self.assertEqual(r["previous"], nextpin)
             self.assertEqual(sorted(v["rank"] for v in r["rows"].values()), [1, 2])
+            # The original season never published its comparison. Recover via
+            # a later alias without changing the current tournament or clock.
+            key = league_recover.recover(root, "2026-12-29")
+            self.assertEqual(key, league_recover.recover(root, "2026-12-28"))
+            saved, digest = league.read(root / "league" / "comparisons" / "2026-12-28")
+            self.assertEqual((saved["report"], digest), (first, key))
+            self.assertEqual(league.run(root), second)
             bars["volume"][10] = 3
             with self.assertRaisesRegex(ValueError, "REVISION"):
                 league.verify(root, clock.return_value)

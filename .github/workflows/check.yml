@@ -51,7 +51,6 @@ jobs:
       - run: node --check apps/StrategyLab.Web/wwwroot/team.js
       - run: node --check apps/StrategyLab.Web/wwwroot/forward.js
       - run: node --check apps/StrategyLab.Web/wwwroot/league.js
-      - run: node --check apps/StrategyLab.Web/wwwroot/daily-view.js
       - run: node tests/team_selection.cjs
       - run: node --check src/paper_view.js
       - run: node --check src/lab_view.js

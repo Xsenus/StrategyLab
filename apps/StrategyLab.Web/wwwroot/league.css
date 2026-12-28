@@ -1,0 +1,19 @@
+@media (max-width: 740px) {
+  #leaders .actions,
+  #leaders label {
+    width: 100%;
+  }
+  #leaders select,
+  #search {
+    flex: 1;
+  }
+}
+@media (max-width: 450px) {
+  .switch {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+#proof {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

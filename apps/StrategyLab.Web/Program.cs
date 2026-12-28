@@ -203,6 +203,7 @@ var team = new DirectorStudy(paths, gate, test, DailyMode.Team);
 var forward = new DirectorStudy(paths, gate, test, DailyMode.Forward);
 var league = new DirectorStudy(paths, gate, test, DailyMode.League);
 app.MapGet("/api/league", league.State);
+app.MapGet("/api/league/comparison", league.Comparison);
 app.MapPost("/api/league/run", async () =>
 {
     if (test || await gate.IsStopped() || league.Launch(app.Lifetime.ApplicationStopping) == null)
