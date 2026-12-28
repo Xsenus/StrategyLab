@@ -121,15 +121,15 @@ def plan(previous, seed, complete):
     seeds = {}
     for tree in (request["raw"] or []) + parents:
         c = gp.canonical(tree)
-        if key(c) not in forbidden:
+        if key(c) not in forbidden and gp.viable(c):
             seeds[key(c)] = c
-    used = len({key(t) for t in request["raw"] or []} - forbidden)
+    used = len({key(t) for t in request["raw"] or []}.intersection(seeds))
     rng = random.Random(seed + 19)
     for _ in range(120):
         if len(seeds) >= 12:
             break
         tree = gp.canonical(gp.generate(rng, MODES[_ % len(MODES)]))
-        if key(tree) not in forbidden:
+        if key(tree) not in forbidden and gp.viable(tree):
             seeds[key(tree)] = tree
     return dict(
         **request,

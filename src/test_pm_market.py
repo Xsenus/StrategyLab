@@ -130,6 +130,11 @@ class MarketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PM_MARKET_ORDER"):
             market.sync(self.root, "2026-02-03")
 
+    def test_today_listing_skipped_only_during_initial_selection(self):
+        self.mutate = lambda a, rows: [] if a == self.names[-1] else rows
+        key = market.sync(self.root, self.day())
+        self.assertEqual(list(market.load(self.root, key)), self.names[2:-1])
+
     def test_zero_volume_and_short_history_excluded_only_at_selection(self):
         latest, other = self.names[-2:]
 

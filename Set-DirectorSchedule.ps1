@@ -72,13 +72,22 @@ if ($Action -eq 'Enable') {
     if ($LASTEXITCODE -ne 0 -or $reply -cne 'DIRECTOR_OK') { throw 'Director launcher unavailable.' }
     $dataRoot = Get-DirectorDataRoot
     $run = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $PSScriptRoot
-    if ($task -and $task.Actions[0].Arguments -ceq $legacy) {
-        Set-ScheduledTask -TaskName $name -TaskPath '\' -Action $run | Out-Null
+    # Each study may use 14 minutes, plus time to launch and drain both hosts.
+    $limit = New-TimeSpan -Minutes 35
+    if ($task) {
+        $current = [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit)
+        if ($current -gt [TimeSpan]::Zero -and $current -lt $limit) {
+            $settings = $task.Settings
+            $settings.ExecutionTimeLimit = [Xml.XmlConvert]::ToString($limit)
+            Set-ScheduledTask -TaskName $name -TaskPath '\' -Settings $settings -Action $run | Out-Null
+        } elseif ($task.Actions[0].Arguments -ceq $legacy) {
+            Set-ScheduledTask -TaskName $name -TaskPath '\' -Action $run | Out-Null
+        }
     }
     if (!$task) {
         $trigger = New-ScheduledTaskTrigger -Daily -At '07:15'
         $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 20)
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit $limit -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 20)
         Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $run -Trigger $trigger -Settings $settings -Principal $principal -Description 'StrategyLab UTC daily research and simulated strategy rotation' | Out-Null
     } elseif ($task.State -eq 'Disabled') {
         Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null

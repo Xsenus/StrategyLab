@@ -231,7 +231,7 @@ def _paths(node, prefix=()):
 
 
 def _cancels(tree):
-    """Reject automatic grafts that build an identically zero subexpression."""
+    """Reject expressions containing exact algebraic cancellation."""
     if type(tree) is str:
         return False
     if tree[0] == "sub" and tree[1] == tree[2]:
@@ -241,6 +241,11 @@ def _cancels(tree):
     ):
         return True
     return any(_cancels(child) for child in tree[1:])
+
+
+def viable(tree):
+    """Apply the same structural screen to initial and evolved trees."""
+    return not _cancels(canonical(tree))
 
 
 def _offspring(rng, left, right):
@@ -278,10 +283,10 @@ def evolve(evaluate, seed, starters, population=16, generations=3, *, exclude=()
     archive = []
     fitness = []
 
-    def admit(tree, *, supplied=False):
+    def admit(tree):
         node = canonical(tree)
         key = repr(node)
-        if key in seen or (not supplied and _cancels(node)):
+        if key in seen or _cancels(node):
             return False
         value = float(evaluate(deepcopy(node)))
         if not math.isfinite(value):
@@ -295,7 +300,7 @@ def evolve(evaluate, seed, starters, population=16, generations=3, *, exclude=()
     for tree in starters:
         if len(archive) == population:
             break
-        admit(tree, supplied=True)
+        admit(tree)
 
     def tournament(indices):
         return min(rng.sample(indices, min(3, len(indices))), key=fitness.__getitem__)

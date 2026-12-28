@@ -146,8 +146,9 @@ def _download(client, names, start, end):
         rows = _fetch(client, asset, start, end)
         # A contiguous but incomplete prefix of history excludes the symbol
         # at selection only. Later updates require every member and every day.
-        if initial and 0 < len(rows) < end:
-            _validate(rows, end - len(rows), len(rows))
+        if initial and len(rows) < end:
+            if rows:
+                _validate(rows, end - len(rows), len(rows))
             continue
         parsed = _validate(rows, start, end - start)
         if parsed[-1]["tradable"] != "true":

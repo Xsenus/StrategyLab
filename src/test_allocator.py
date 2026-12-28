@@ -180,6 +180,21 @@ class Portfolio(unittest.TestCase):
             prior = dict(memory=research.remember(prior, str(i), []))
         self.assertEqual(research.recall(prior), ([], {}, []))
 
+    def test_model_and_algorithmic_starters_cannot_cancel(self):
+        zero = ["sub", "mom5", "mom5"]
+        valid = ["sub", "mom20", "mom5"]
+        request = research.plan(
+            None,
+            date(2027, 1, 18).toordinal(),
+            lambda *_: json.dumps([zero, valid, zero]),
+        )
+        self.assertEqual(request["used"], 1)
+        self.assertTrue(all(research.gp.viable(t) for t in request["starters"]))
+        selected = research.gp.evolve(lambda _: 0, 72, [zero, valid])
+        self.assertEqual(selected[0], valid)
+        self.assertEqual(len(selected), 48)
+        self.assertNotIn(zero, selected)
+
     def test_malformed_output_cannot_become_an_order(self):
         for complete in (None, lambda *_: "malformed", lambda *_: '["x","y","z"]'):
             selection = research.plan(None, 31, complete)
