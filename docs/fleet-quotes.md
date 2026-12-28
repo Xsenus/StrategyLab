@@ -2,6 +2,8 @@
 
 [Модуль котировок](../src/fleet_quotes.py) читает публичные данные [Binance Spot](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/market_data_only.md) через HTTPS с единственного хоста `data-api.binance.vision`. Он запрашивает [время сервера](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#check-server-time) и [свечи](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#klinecandlestick-data) методом GET. Ключи и доступ к биржевому счёту не нужны. Модуль не отправляет заявок. Сигналы принимаются после закрытия свечи, внутрисвечные движения не отслеживаются.
 
+Функция `ticker(assets)` получает [текущие цены](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#symbol-price-ticker) одним запросом `GET /api/v3/ticker/price` для всей корзины. Они служат только для предварительной оценки открытых позиций. Эти цены не участвуют в сигналах, исполнениях или проверке журнала.
+
 ## Граница данных
 
 `poll(assets, frame, after=None, *, warmup=240)` принимает от одного до двенадцати разных базовых активов из `ASSETS`. К каждому добавляется USDT. Поддерживаются `5m`, `15m`, `30m`, `1h`, `4h`. Биржа отдаёт свечи запрошенного интервала напрямую. Архивная агрегация из пятиминутных свечей здесь не применяется.

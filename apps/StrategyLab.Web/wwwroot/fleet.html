@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StrategyLab · Симулятор</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="fleet.css" />
+    <script defer src="fleet.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html" aria-current="page">Симулятор</a>
+        </nav>
+        <div class="right muted">Binance Spot · UTC</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Мультивалютный портфель</h1>
+          <p class="muted">
+            Моделирование в USDT · Без отправки заявок на биржу
+          </p>
+        </div>
+        <div class="segment" role="group" aria-label="Режим панели">
+          <button id="researchTab">Исследование</button
+          ><button id="liveTab">Виртуальная торговля</button>
+        </div>
+      </div>
+      <form class="box" id="controls">
+        <fieldset>
+          <legend>Активы</legend>
+          <div id="assets"></div>
+        </fieldset>
+        <div class="inputs">
+          <label
+            >Интервал<select id="frame">
+              <option value="5m">5 минут</option>
+              <option value="15m">15 минут</option>
+              <option value="30m">30 минут</option>
+              <option value="1h">1 час</option>
+              <option value="4h">4 часа</option>
+            </select></label
+          >
+          <label
+            >Попыток на актив в среднем<input
+              id="trials"
+              type="number"
+              min="12"
+              max="48"
+              step="1"
+              required
+              value="24"
+          /></label>
+          <label
+            >Зерно поиска<input
+              id="seed"
+              type="number"
+              value="7321"
+              min="0"
+              max="2147483647"
+              required
+          /></label>
+          <span class="muted" id="budget"></span>
+          <button type="button" id="refresh">Обновить</button>
+          <button class="primary" id="launch" disabled>Запустить поиск</button>
+        </div>
+      </form>
+      <div class="line noticeRow">
+        <p class="muted" id="message" role="status">Загрузка…</p>
+        <button type="button" class="link" id="download" hidden>
+          Скачать JSON
+        </button>
+      </div>
+      <div id="active" hidden>
+        <span id="activeText"></span
+        ><button id="stopOther">Остановить наблюдение</button>
+      </div>
+      <div id="research" hidden>
+        <div class="line studyHead">
+          <h2>Распределение капитала</h2>
+          <label
+            >Состав для<select id="windowSelect">
+              <option value="3">Виртуальной торговли</option>
+              <option value="2">Ноября 2026</option>
+              <option value="1">Октября 2026</option>
+              <option value="0">Сентября 2026</option>
+            </select></label
+          >
+        </div>
+        <div class="studyGrid">
+          <section class="box">
+            <div class="line">
+              <h2 id="trainDates"></h2>
+              <span id="reserve"></span>
+            </div>
+            <p class="muted note" id="allocationText"></p>
+            <div class="heading pickRow">
+              <span>Актив</span><span>Бюджет поиска</span><span>Доля</span>
+            </div>
+            <div id="pool" role="group" aria-label="Стратегия актива"></div>
+            <div class="key">
+              <span>Шорт</span><span>Отскок</span><span>Тренд</span>
+            </div>
+            <p class="muted note" id="trialNote"></p>
+          </section>
+          <section class="box" id="ruleBox">
+            <h2>Правило для <span id="coin"></span></h2>
+            <div
+              id="family"
+              class="segment"
+              role="group"
+              aria-label="Семейство правил"
+            ></div>
+            <div id="rules" aria-live="polite"></div>
+          </section>
+        </div>
+        <section class="box block">
+          <h2>Результаты на следующих месяцах</h2>
+          <p class="note muted">
+            Каждый месяц начинается с 10 000 USDT. Стратегии выбираются по трём
+            предыдущим месяцам, затем проверяются отдельно.
+          </p>
+          <div id="months"></div>
+          <p id="outcome"></p>
+        </section>
+        <section class="box block">
+          <div class="line">
+            <h2>Корреляция доходностей</h2>
+            <span class="muted">Порог по модулю 0,75</span>
+          </div>
+          <p id="groups" class="note"></p>
+          <div id="matrix"></div>
+          <p class="muted note">
+            На один актив выделяется до 40% капитала. Связанные пары образуют
+            группу с общим лимитом 60%. Доли рассчитаны на обучении, остаток
+            хранится в USDT.
+          </p>
+        </section>
+      </div>
+      <div id="live" hidden>
+        <section class="box">
+          <div class="line">
+            <h2>Виртуальные счета</h2>
+            <div class="buttons">
+              <button id="toggleLive" class="primary" disabled>
+                Начать наблюдение</button
+              ><button id="fresh" hidden>Новая сессия</button>
+            </div>
+          </div>
+          <p id="liveState" class="note muted" role="status"></p>
+          <div id="session" hidden>
+            <div id="accounts" role="group" aria-label="Выберите счёт"></div>
+            <p id="explain" class="note"></p>
+            <div id="stats"></div>
+            <div class="line quotes">
+              <h3>Котировки и позиции</h3>
+              <span id="asof" class="muted"></span>
+            </div>
+            <div class="position heading">
+              <span>Актив</span><span>Цена, USDT</span><span>Режим</span
+              ><span>Позиция, USDT</span><span>Цель</span>
+            </div>
+            <div id="positions"></div>
+            <p class="note muted" id="cursor"></p>
+          </div>
+        </section>
+        <section class="box block" id="logBox" hidden>
+          <div class="line">
+            <h2>Журнал исполнений</h2>
+            <button id="savePaper" class="link">Скачать состояние</button>
+          </div>
+          <div id="events"></div>
+          <details>
+            <summary>Сверка журнала</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+      <section class="foot">
+        <h2>Условия эксперимента</h2>
+        <p>
+          Для каждой монеты проверяются независимые правила входа и выхода. На
+          падающем рынке доступны виртуальный шорт и покупка на отскоке. В
+          основной портфель допускаются только стратегии с двумя завершёнными
+          циклами и положительной доходностью на обучении при обычных и
+          удвоенных издержках.
+        </p>
+        <p>
+          Параллельный счёт наблюдения показывает лидеров до фильтра
+          прибыльности. Ориентир покупает монеты равными долями. Начальный
+          баланс каждого счёта — 10 000 USDT. Комиссия 0,10%, проскальзывание
+          0,05% за сделку. Условная плата за заём для шорта составляет 0,02% в
+          сутки.
+        </p>
+        <p>
+          Текущие цены используются для оценки позиций. Сигнал по закрытой свече
+          исполняется на следующем закрытии, если есть торги. Симулятор
+          работает, пока запущен локальный сервер. После остановки наблюдение
+          можно возобновить с проверкой журнала.
+        </p>
+        <p>
+          Результаты на истории не гарантируют будущей доходности. Этот
+          эксперимент отделён от формального допуска к контрольной выборке.
+        </p>
+        <p id="digest"></p>
+      </section>
+    </main>
+  </body>
+</html>

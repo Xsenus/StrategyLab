@@ -180,6 +180,11 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapStudyApi(paths, registry);
 var evolution = new EvolutionStudy(paths, gate, test);
+var fleet = new FleetStudy(paths, gate, test, app.Lifetime.ApplicationStopping);
+app.MapGet("/api/fleet/{symbols}/{frame}", fleet.State);
+app.MapPost("/api/fleet/{symbols}/{frame}/{trials:int}/{seed:int}", fleet.Research);
+app.MapGet("/api/fleet-live/{digest}", fleet.Paper);
+app.MapPost("/api/fleet-live/{digest}/{command}", fleet.Control);
 app.MapGet("/api/evolution/{asset}/{frame}", (string asset, string frame) =>
     EvolutionStudy.Valid(asset, frame) ? Results.Ok(evolution.State(asset, frame)) : Results.BadRequest());
 app.MapPost("/api/evolution/{asset}/{frame}/{seed:int}", async (string asset, string frame, int seed) =>
@@ -243,4 +248,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
-await Task.WhenAll(language.Drain(), evolution.Drain());
+await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain());

@@ -1,0 +1,490 @@
+.line,
+.title,
+.buttons,
+#active,
+.inputs,
+.key,
+.studyHead label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.box {
+  padding: 22px;
+  min-width: 0;
+}
+.block {
+  margin-top: 18px;
+}
+.note,
+.foot p,
+#outcome {
+  margin-top: 12px;
+}
+#proof,
+#digest,
+#message,
+#cursor,
+.foot {
+  overflow-wrap: anywhere;
+}
+.foot {
+  margin: 26px 0 40px;
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 960px;
+}
+.foot h2,
+.quotes h3 {
+  color: var(--ink);
+}
+.gain {
+  color: var(--green);
+}
+.loss {
+  color: var(--red);
+}
+.segment {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 12px;
+  background: #e9edf7;
+}
+.segment button {
+  background: transparent;
+  border: 0;
+  height: 34px;
+  flex: auto;
+  color: #455577;
+}
+.segment button:hover {
+  color: var(--blue);
+  background: #f5f8ff;
+}
+.segment button[aria-pressed="true"] {
+  background: white;
+  color: var(--blue);
+  box-shadow: 0 1px 4px #172f601c;
+}
+fieldset {
+  border: none;
+  padding: 0;
+  min-width: 0;
+}
+legend,
+.inputs label,
+.studyHead label,
+.heading,
+#budget,
+.key {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+legend {
+  padding: 0;
+  margin: 0 0 7px;
+}
+#assets {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 8px;
+}
+#assets label {
+  position: relative;
+  cursor: pointer;
+}
+#assets input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+#assets span {
+  display: block;
+  text-align: center;
+  font-weight: 600;
+  padding: 8px 0;
+  border: 1px solid #cfd9ec;
+  border-radius: 8px;
+}
+#assets input:checked + span,
+button[aria-pressed="true"] {
+  color: var(--blue);
+  background: #eff3ff;
+  border-color: #8ca4f1;
+}
+#assets input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+#assets label:hover span {
+  border-color: var(--blue);
+}
+.inputs {
+  margin-top: 18px;
+  align-items: end;
+}
+.inputs label {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 135px;
+}
+.inputs label:nth-child(2) {
+  flex-basis: 195px;
+}
+.inputs input,
+.inputs select,
+.studyHead select {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  width: 100%;
+}
+#budget {
+  flex: 1 1 145px;
+  max-width: 215px;
+  line-height: 19px;
+  padding: 1px;
+}
+.studyHead select {
+  width: auto;
+}
+.noticeRow {
+  min-height: 54px;
+  padding: 7px 2px;
+}
+#active {
+  padding: 14px;
+  border-radius: 10px;
+  background: #fff5dc;
+  color: #714d09;
+  margin: 8px 0 16px;
+  justify-content: space-between;
+}
+.studyHead {
+  margin: 7px 0 14px;
+}
+.studyGrid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 18px;
+}
+#reserve,
+.correlated {
+  color: var(--blue);
+  font-weight: 650;
+}
+.pickRow {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr) 36px 78px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  text-align: right;
+  padding: 0 12px;
+}
+.pickRow > *:first-child,
+.pickRow.heading > *:nth-child(2) {
+  text-align: left;
+}
+.pickRow.heading > *:nth-child(2) {
+  grid-column: span 2;
+}
+.heading {
+  margin: 18px 0 5px;
+}
+#pool button {
+  border-color: transparent;
+  height: 40px;
+  margin: 2px 0;
+}
+#pool button[aria-pressed="true"] {
+  border-color: #a7baf5;
+}
+.track {
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+  height: 10px;
+  background: #edf0f6;
+}
+.key span:before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 5px;
+}
+.short,
+.key span:first-child:before {
+  background: #c76248;
+}
+.rebound,
+.key span:nth-child(2):before {
+  background: #7763bb;
+}
+.trend,
+.key span:last-child:before {
+  background: #416ae1;
+}
+.key {
+  justify-content: center;
+  margin-top: 12px;
+}
+#family {
+  max-width: none;
+  margin: 18px 0;
+}
+#rules > div:not(.metricsRow) {
+  margin: 12px 0;
+  display: grid;
+  grid-template-columns: 55px 1fr;
+  gap: 4px;
+}
+#rules strong {
+  font-weight: 550;
+}
+#rules p {
+  margin-top: 8px;
+}
+.metricsRow,
+#stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 8px;
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+  margin: 14px 0;
+}
+.metricsRow > div,
+#stats > div {
+  display: grid;
+  gap: 4px;
+  font-weight: 650;
+}
+.metricsRow .muted,
+#stats .muted {
+  font-size: 13px;
+  font-weight: 400;
+}
+.scroll table tr > * {
+  width: auto;
+  text-align: right;
+}
+.scroll table tr > :first-child {
+  text-align: left;
+}
+#matrix table {
+  table-layout: fixed;
+  min-width: 880px;
+}
+.scroll {
+  overflow: auto;
+  margin-top: 14px;
+  max-width: 100%;
+}
+table {
+  border-collapse: collapse;
+  font-size: 14px;
+  width: 100%;
+  text-align: right;
+  white-space: nowrap;
+}
+th,
+td {
+  padding: 11px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+  font-weight: 600;
+}
+th {
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--shade);
+}
+#accounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+#accounts button {
+  display: grid;
+  justify-content: start;
+  justify-items: start;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  gap: 4px;
+  padding: 15px;
+}
+#accounts strong {
+  font-size: clamp(16px, 1.65vw, 23px);
+  font-weight: 680;
+}
+.quotes {
+  margin: 22px 0 12px;
+}
+.position {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr 2fr 1.4fr 1fr;
+  text-align: right;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.position > *:first-child {
+  text-align: left;
+}
+.position.heading {
+  background: var(--shade);
+}
+details {
+  margin-top: 16px;
+  color: var(--muted);
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#proof {
+  margin-top: 8px;
+}
+@media (max-width: 1010px) {
+  .studyGrid {
+    grid-template-columns: 1fr;
+  }
+  #assets {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  #budget {
+    max-width: none;
+    flex-basis: 50%;
+    align-self: center;
+  }
+  #accounts button {
+    padding: 12px;
+  }
+}
+@media (max-width: 760px) {
+  .box {
+    padding: 15px;
+  }
+  .inputs label,
+  .inputs label:nth-child(2) {
+    flex: 1 1 40%;
+  }
+  #budget {
+    flex-basis: 40%;
+  }
+  #accounts {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  #accounts button {
+    grid-template-columns: 1fr auto auto;
+    column-gap: 12px;
+  }
+  #stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .position {
+    font-size: 13px;
+    padding-inline: 0;
+  }
+  .studyHead label,
+  .studyHead select {
+    flex: auto;
+  }
+}
+@media (max-width: 610px) {
+  .segment {
+    width: 100%;
+  }
+  .segment button {
+    font-size: 13px;
+    padding: 0 5px;
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+  }
+  #assets {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .inputs label:nth-child(2) {
+    order: -1;
+    flex-basis: 100%;
+  }
+  #budget {
+    flex-basis: 100%;
+  }
+  .inputs button {
+    flex: auto;
+    padding: 0 8px;
+  }
+  .metricsRow {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pickRow {
+    grid-template-columns: 44px minmax(0, 1fr) 26px 60px;
+    gap: 5px;
+    padding: 0 5px;
+    font-size: 13px;
+  }
+  #accounts button {
+    grid-template-columns: 1fr auto;
+    gap: 3px 6px;
+    padding: 10px;
+  }
+  #accounts strong {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .position.heading {
+    display: none;
+  }
+  .position {
+    grid-template-columns: 1fr auto;
+    gap: 4px 10px;
+    align-items: start;
+  }
+  .position span:nth-child(3) {
+    color: var(--muted);
+    text-align: left;
+    grid-row: 2 / span 2;
+  }
+  .position span:nth-child(4)::before {
+    content: "Позиция ";
+  }
+  .position span:nth-child(5)::before {
+    content: "Цель ";
+  }
+  .position span:nth-child(2)::after,
+  .position span:nth-child(4)::after {
+    content: " USDT";
+  }
+  .noticeRow {
+    padding: 13px 0;
+  }
+  .key {
+    gap: 8px;
+    font-size: 12px;
+  }
+  .buttons {
+    gap: 6px;
+  }
+  .buttons button {
+    flex: auto;
+  }
+}
