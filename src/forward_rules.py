@@ -8,7 +8,7 @@ import forward_feed as feed
 import forward_evolution as evolution
 from forward_exits import simulate
 from fleet import code_hash
-from pm_stats import assess
+from pm_stats import _indices, assess
 from search_checkpoint import compact
 from team_ml import predict
 from vision import sha
@@ -30,6 +30,7 @@ CONFIG = dict(
     alpha=0.05,
     block=4,
     samples=4096,
+    inference="adaptive-maxT-v2",
     maxAssets=5,
     equity=10000,
     circuitDD=10,
@@ -204,9 +205,56 @@ def reasons(train, test, mc, limit):
     return [name for name, ok in rules.items() if not ok]
 
 
-def admit(rows, number):
-    # Summable spending across scheduled reviews, with maxT inside each review.
+def budget(number):
+    # The smallest achievable p is 1/(n+1). Keep at least two attainable
+    # levels at or below the cutoff, even as monthly alpha is spent.
+    if type(number) is not int or number < 1:
+        raise ValueError("FORWARD_REVIEW")
     limit = CONFIG["alpha"] / (number * (number + 1))
+    return limit, max(CONFIG["samples"], int(np.ceil(2 / limit)))
+
+
+def streamed_tests(net, seed, samples, block):
+    """Same cash maxT as pm_stats, using two deterministic, bounded passes.
+
+    Only the tails require higher resolution. Keep the fixed-size bootstrap
+    for descriptive wealth quantiles. Never average separately corrected p's.
+    """
+    n, slots = net.shape
+    batch = max(1, 1_000_000 // net.size)
+    actual = net.mean(axis=1)
+
+    def batches():
+        rng = np.random.Generator(np.random.PCG64(seed))
+        for start in range(0, samples, batch):
+            ids = _indices(rng, min(batch, samples - start), slots, block)
+            yield np.take(net, ids, axis=1).mean(axis=2) - actual[:, None]
+
+    # Merge within-batch variances to avoid cancellation on nearly flat paths.
+    mean, m2 = np.zeros(n), np.zeros(n)
+    done = 0
+    for values in batches():
+        count = values.shape[1]
+        delta = values.mean(axis=1) - mean
+        m2 += values.var(axis=1) * count + delta**2 * done * count / (done + count)
+        mean += delta * count / (done + count)
+        done += count
+    scale = np.sqrt(m2 / (samples - 1))
+    valid = scale > 1e-14 * np.maximum(1.0, np.abs(actual))
+    raw, adjusted = np.ones(n), np.ones(n)
+    if valid.any():
+        threshold = (actual[valid] / scale[valid] - 1e-10)[:, None]
+        for values in batches():
+            null = values[valid] / scale[valid, None]
+            raw[valid] += (null >= threshold).sum(axis=1)
+            adjusted[valid] += (null.max(axis=0) >= threshold).sum(axis=1)
+        raw[valid] /= samples + 1
+        adjusted[valid] /= samples + 1
+    return raw, adjusted, valid
+
+
+def admit(rows, number):
+    limit, _ = budget(number)
     ordered = sorted(rows, key=lambda a: (-rows[a]["train"]["score"], a))
     chosen = []
     for asset in ordered:
@@ -230,13 +278,25 @@ def review(plan, begin, end, number, load):
         rows[asset] = dict(**item, test=metrics)
         paths.append(net)
     # Reference is idle USDT. Only the comparison to cash is used.
+    net = np.stack(paths)
+    _, samples = budget(number)
     stats = assess(
-        np.stack(paths),
+        net,
         np.zeros_like(paths[0]),
         seed=CONFIG["seed"] + number,
         samples=CONFIG["samples"],
         block=CONFIG["block"],
     )
+    if samples > CONFIG["samples"]:
+        raw, adjusted, valid = streamed_tests(
+            net, stats["seed"], samples, stats["block"]
+        )
+        for i, row in enumerate(stats["rows"]):
+            row.update(
+                pCash=float(raw[i]),
+                pCashAdj=float(adjusted[i]),
+                cashValid=bool(valid[i]),
+            )
     for asset, result in zip(rows, stats["rows"], strict=True):
         rows[asset]["statistics"] = {
             k: result[k]
@@ -259,4 +319,5 @@ def review(plan, begin, end, number, load):
         rows=rows,
         limit=limit,
         method=stats["method"],
+        samples=samples,
     )

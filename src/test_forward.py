@@ -47,6 +47,33 @@ class Validation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FORWARD_EARLY"):
             rules.review_window(date(2026, 12, 27))
 
+    def test_late_reviews_preserve_resolution_and_joint_adjustment(self):
+        for k in (1, 13, 14, 44, 120, 240):
+            limit, n = rules.budget(k)
+            self.assertLessEqual(2 / (n + 1), limit)
+        self.assertEqual(rules.budget(1)[1], 4096)
+        rng = np.random.default_rng(123)
+        data = rng.normal(0.0001, 0.002, (5, 54))
+        data[0, :] = 0.0
+        n = rules.budget(14)[1]
+        baseline = rules.assess(data, np.zeros(54), 23, samples=n, block=4)
+        observed = rules.streamed_tests(data, 23, n, 4)
+        for result, key in zip(
+            observed, ("pCash", "pCashAdj", "cashValid"), strict=True
+        ):
+            np.testing.assert_array_equal(
+                result, [row[key] for row in baseline["rows"]]
+            )
+        high = rules.budget(45)[1]
+        self.assertGreater(
+            high * 51, 2_000_000
+        )  # exceeds the ordinary 50-series budget
+        _, p, valid = rules.streamed_tests(
+            np.array([[0.01, 0.02] * 27] * 2), 8, high, 3
+        )
+        self.assertTrue(valid.all())
+        self.assertTrue((p <= rules.budget(45)[0]).all())
+
     def test_vetoes_and_capacity_use_training_rank(self):
         rows = {f"A{i}": candidate(i) for i in range(9)}
         rows["A0"]["test"]["netPct"] = 900

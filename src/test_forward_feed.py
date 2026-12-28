@@ -105,6 +105,21 @@ class FeedTests(unittest.TestCase):
         with self.assertRaisesRegex(feed.DataError, "FORWARD_CONFLICT"):
             feed._month("2024-02", read)
 
+    def test_incomplete_day_does_not_poison_cache_on_retry(self):
+        period = "2026-12-01"
+        remote = archives(period, daily(period, 23))
+        with patch.object(
+            feed, "_get", side_effect=lambda _, p, limit: remote[p]
+        ) as get:
+            with self.assertRaisesRegex(feed.DataError, "FORWARD_GAP"):
+                feed._archive(self.root, "BTC", period, object())
+            self.assertFalse((self.root / "forward").exists())
+            remote.update(archives(period, daily(period)))
+            text, key = feed._archive(self.root, "BTC", period, object())
+            self.assertEqual(len(feed._page(text, period)), 24)
+            self.assertEqual(get.call_count, 4)
+            self.assertEqual(feed._archive(self.root, "BTC", period, None), (text, key))
+
     def test_source_proof_and_name_checked_before_publication(self):
         remote = archives("2026-12-01", daily("2026-12-01"))
         path = feed._path("BTC", "2026-12-01")

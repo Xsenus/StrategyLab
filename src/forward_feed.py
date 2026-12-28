@@ -101,6 +101,9 @@ def _archive(root, asset, period, client):
         raise DataError("FORWARD_DIGEST")
     text = _csv(name, raw)
     if not cached:
+        # A valid checksum alone does not imply a complete UTC day.
+        # Monthly gaps can still be repaired by _month using verified days.
+        _page(text, period)
         publish(folder, {name: raw, name + ".CHECKSUM": proof})
     return text, digest
 
