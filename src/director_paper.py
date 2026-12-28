@@ -86,7 +86,7 @@ def pick(state):
     for k, slot in state["pool"].items():
         if k == current or k in state["banned"] or slot["account"]["insolvent"]:
             continue
-        if len(slot["equity"]) <= PERIOD or (current and span < PERIOD):
+        if len(slot["equity"]) <= PERIOD:
             continue
         rate = gain(slot["equity"], PERIOD)
         if rate > 0 and slot["account"]["fills"]:

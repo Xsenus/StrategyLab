@@ -117,7 +117,12 @@ def planning(complete, previous, seed):
 
 
 def review(complete, summary, seed):
-    issues = [k for k in ("idle", "fragile", "highRisk", "losses") if summary[k] > 0]
+    # Do not let a single atypical trial drive tomorrow's entire research plan.
+    issues = [
+        k
+        for k in ("idle", "fragile", "highRisk", "losses")
+        if summary[k] * 20 >= summary["trials"] and summary[k] > 0
+    ]
     if summary["robust"] < 3:
         issues.append("test")
     if not issues:

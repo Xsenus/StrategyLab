@@ -93,6 +93,17 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(state["pending"], challenger["pending"])
         self.assertEqual(state["age"], 0)
 
+    def test_new_incumbent_can_fall_back_to_a_mature_shadow_at_the_risk_limit(self):
+        state = paper.advance(None, candles(), [row(1), row(4)], TODAY)
+        backup = row(4)["key"]
+        slot = state["pool"][backup]
+        slot["equity"] = [10000.0] * 10 + [10100.0]
+        slot["account"]["fills"] = 1
+        state.update(age=1, equity=[10000.0, 9050.0])
+        self.assertEqual(paper.pick(state)[1], "hold")
+        state["equity"][-1] = 9000.0
+        self.assertEqual(paper.pick(state), (backup, "drawdown"))
+
     def test_acute_drawdown_means_cash_without_mature_backup(self):
         state = paper.advance(None, candles(), [row(5)], TODAY)
         state.update(age=1, equity=[10000.0, 9000.0])
@@ -133,6 +144,12 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(critique["mode"], "fallback")
         context = dict(review=critique, study=trained())
         self.assertEqual(ai.planning(None, context, 2)["profile"], "wide")
+
+    def test_rare_rejection_cannot_drive_the_whole_next_day(self):
+        stats = dict(trained()["summary"], idle=1, losses=16, fragile=7)
+        result = ai.review(lambda *_: "idle", stats, 7)
+        self.assertEqual(result["choice"], "losses")
+        self.assertNotIn("idle", result["options"])
 
     def test_walk_freezes_selection_before_unseen_closes(self):
         segment = candles("2026-12-01", 334)

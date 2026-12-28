@@ -8,7 +8,9 @@ if ($Action -in 'Run','Probe') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $config = Join-Path $PSScriptRoot 'history.local.json'
-    $root = if (Test-Path -LiteralPath $config) {
+    $root = if ($env:STRATEGYLAB_DATA) {
+        $env:STRATEGYLAB_DATA
+    } elseif (Test-Path -LiteralPath $config) {
         (Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json).root
     } else { Join-Path $PSScriptRoot 'runs/history' }
     if (![IO.Path]::IsPathRooted($root)) { throw 'Expected absolute data path.' }

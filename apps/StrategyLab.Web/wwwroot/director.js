@@ -492,14 +492,9 @@ $("reload").onclick = () => load();
 $("startDay").onclick = () => load(true);
 $("download").onclick = () => {
   const a = node("a");
-  a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(data.report, null, 2)], {
-      type: "application/json",
-    }),
-  );
+  a.href = "/api/director?download=true&day=" + encodeURIComponent(data.report.day);
   a.download = "StrategyLab-director-" + data.report.day + ".json";
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 };
 addEventListener("hashchange", switchTab);
 load();

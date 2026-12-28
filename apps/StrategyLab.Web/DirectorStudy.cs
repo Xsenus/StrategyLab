@@ -25,7 +25,7 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
             throw new InvalidDataException();
     }
 
-    public IResult State(string? day)
+    public IResult State(string? day, bool? download)
     {
         if (day != null && !Day(day)) return Results.BadRequest();
         string[] dates = [];
@@ -49,9 +49,12 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
                 var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
                 if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!="director-v1")
                     throw new InvalidDataException();
+                if (download == true)
+                    return Results.File(raw, "application/json", $"StrategyLab-director-{selected}.json");
                 report = data;
             }
         }
+        if (download == true) return Results.NotFound();
         lock (sync) return Results.Ok(new { enabled=!test, dates, report, digest, today=Today,
             scheduled=!test && File.Exists("director.local.json"), model=!test && Model,
             running=worker is { IsCompleted:false }, failed=worker is { IsCompletedSuccessfully:true,Result:false } });
