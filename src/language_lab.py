@@ -11,6 +11,7 @@ import sys
 from dataset import bounded_bytes, latest, publish, read_dataset, require_id
 from history import default_root
 from language_model import (
+    BUDGET,
     ENGINE,
     GGUF_SHA,
     MODEL,
@@ -24,9 +25,9 @@ from language_model import (
 )
 from overfit import diagnose
 from search_checkpoint import compact, replay
-from strategy_catalog import LABELS, RULES, strategy
+from strategy_catalog import FAMILIES, LABELS, RULES, strategy
 from verify_research import verify
-from vision import SCORE, START, STOP, sha
+from vision import SCORE, START, STOP, SYMBOLS, sha
 
 FIRST = (SCORE - START).days
 SPLIT = (date(2020, 1, 1) - START).days
@@ -246,6 +247,70 @@ def checked(directory, name, *, manual=False):
     return json.loads(body)
 
 
+class PlanHistoryError(ValueError):
+    """The saved studies no longer account for the full selection history."""
+
+    def __init__(self, day):
+        super().__init__("PLAN_HISTORY")
+        self.day = day
+
+
+def study_days(directory):
+    # Don't silently turn a failed directory listing into an empty history.
+    try:
+        names = {p.name for p in directory.iterdir() if p.match("????-??-??")}
+    except FileNotFoundError:
+        return set()
+    for name in names:
+        if date.fromisoformat(name).isoformat() != name:
+            raise ValueError("INVALID_DAY")
+    return names
+
+
+def extend_history(lab, name, published, used):
+    plan = checked(lab / "plans" / name, "plan.json")
+    if (
+        plan["day"] != name or plan["schema"] != "language-plan-v1"
+        or plan["excluded"] != sorted(used)
+        or len(plan["picks"]) != 2 * BUDGET
+    ):
+        raise PlanHistoryError(name)
+
+    # An interrupted study reserves its picks even before the report exists.
+    if published:
+        saved = checked(lab / "reports" / name, "summary.json")
+        if (
+            saved["planHash"] != sha(compact(plan)) or saved["day"] != name
+            or saved["dataset"] != plan["dataset"] or saved["schema"] != "language-study-v1"
+        ):
+            raise PlanHistoryError(name)
+    for pick in plan["picks"]:
+        symbol, family, n = pick["symbol"], pick["family"], pick["period"]
+        if (
+            symbol not in SYMBOLS or family not in FAMILIES
+            or type(n) is not int or not 5 <= n <= 120
+            or pick["id"] != key(symbol, family, n) or pick["id"] in used
+        ):
+            raise PlanHistoryError(name)
+        used.add(pick["id"])
+
+
+def reserved_picks(lab, new_day=None):
+    plans = study_days(lab / "plans")
+    reports = study_days(lab / "reports")
+    if new_day is not None and any(d >= new_day for d in plans):
+        raise ValueError("PLAN_ORDER")
+    used = set()
+    for name in sorted(plans | reports):
+        if name not in plans:
+            raise PlanHistoryError(name)
+        try:
+            extend_history(lab, name, name in reports, used)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as err:
+            raise PlanHistoryError(name) from err
+    return used
+
+
 def run(root, day, *, verify_only=False, inference=offline):
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError("INVALID_DAY")
@@ -255,16 +320,12 @@ def run(root, day, *, verify_only=False, inference=offline):
         raise ValueError("NO_REPORT")
     with locked(lab):
         frozen = lab / "plans" / day
-        if not frozen.exists():
+        resume = frozen.exists()
+        if not resume:
             if result.exists() or verify_only:
                 raise ValueError("NO_PLAN")
             version = latest(root)
-            previous = set()
-            for folder in (lab / "plans").glob("????-??-??"):
-                earlier = checked(folder, "plan.json")
-                if earlier["day"] != folder.name or folder.name >= day:
-                    raise ValueError("PLAN_ORDER")
-                previous.update(p["id"] for p in earlier["picks"])
+            previous = reserved_picks(lab, new_day=day)
             with inference(root / "language-assets") as complete:
                 plan = freeze(day, version, previous, complete)
             package(frozen, "plan.json", plan)
@@ -277,6 +338,9 @@ def run(root, day, *, verify_only=False, inference=offline):
                 raise ValueError("PLAN_CHANGED")
             if not verify_only:
                 return existing
+        elif resume:
+            # Later reservations may also depend on this unfinished plan.
+            reserved_picks(lab)
         # Data are opened only after both model contexts have been destroyed.
         validate_plan(plan, replay_existing=verify_only)
         series = read_dataset(root, plan["dataset"], validation=False)
@@ -291,17 +355,31 @@ def run(root, day, *, verify_only=False, inference=offline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", action="append", metavar="YYYY-MM-DD")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="append", metavar="YYYY-MM-DD")
+    mode.add_argument("--check-history", action="store_true", help="Audit saved reservations without inference")
     parser.add_argument("--root", type=Path)
     args = parser.parse_args()
     verify_only = args.verify is not None
     if verify_only and (len(args.verify) != 1 or not args.verify[0]):
         parser.error("--verify requires one non-empty date")
     try:
+        root = args.root or default_root()
+        if args.check_history:
+            used = reserved_picks(root / "language")
+            if not used:
+                print("LANGUAGE_FAILED NO_HISTORY", file=sys.stderr)
+                return 3
+            print(json.dumps(dict(status="HISTORY_CONSISTENT", plans=len(used) // (2 * BUDGET),
+                                  reservedIds=len(used)), sort_keys=True))
+            return 0
         day = args.verify[0] if verify_only else datetime.now(ZONE).date().isoformat()
-        report = run(args.root or default_root(), day, verify_only=verify_only)
+        report = run(root, day, verify_only=verify_only)
         print(day, sha(compact(report)), "verified" if verify_only else "completed")
         return 0
+    except PlanHistoryError as err:
+        print("LANGUAGE_FAILED PLAN_HISTORY", err.day, file=sys.stderr)
+        return 3
     except (ValueError, KeyError, TypeError, OSError, ArithmeticError) as err:
         print("LANGUAGE_FAILED", type(err).__name__, file=sys.stderr)
         return 3
