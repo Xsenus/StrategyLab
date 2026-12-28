@@ -1,0 +1,100 @@
+# One independent daily job after the UTC candle closes. No database credentials.
+param([ValidateSet('Enable','Disable','Status','Run','Probe','Scheduled')][string]$Action = 'Status')
+$ErrorActionPreference = 'Stop'
+$windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$name = 'StrategyLab-Director'
+$marker = Join-Path $PSScriptRoot 'director.local.json'
+$assembly = Join-Path $PSScriptRoot 'apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll'
+function Get-DirectorDataRoot {
+    $config = Join-Path $PSScriptRoot 'history.local.json'
+    $value = if ($Action -eq 'Scheduled') {
+        (Get-Content -Raw -Encoding UTF8 -LiteralPath $marker | ConvertFrom-Json).root
+    } elseif ($env:STRATEGYLAB_DATA) {
+        $env:STRATEGYLAB_DATA
+    } elseif (Test-Path -LiteralPath $config) {
+        (Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json).root
+    } else { Join-Path $PSScriptRoot 'runs/history' }
+    if (!$value -or ![IO.Path]::IsPathRooted($value) -or
+        ($windowsHost -and $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)')) { throw 'Expected absolute data path.' }
+    return [IO.Path]::GetFullPath($value)
+}
+if ($Action -in 'Run','Probe','Scheduled') {
+    Set-Location -LiteralPath $PSScriptRoot
+    if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
+    $root = Get-DirectorDataRoot
+    $local = if ($windowsHost) { Join-Path $PSScriptRoot '.venv/Scripts/python.exe' } else { Join-Path $PSScriptRoot '.venv/bin/python' }
+    $interpreter = if ($windowsHost) { 'python' } else { 'python3' }
+    $python = if (Test-Path -LiteralPath $local) { $local } else { (Get-Command $interpreter -CommandType Application | Select-Object -First 1).Source }
+    $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+    if ($Action -eq 'Probe') { Write-Output 'DIRECTOR_OK'; return }
+    $old = @($env:STRATEGYLAB_DATA,$env:STRATEGYLAB_DATABASE,$env:STRATEGYLAB_PYTHON)
+    try {
+        $env:STRATEGYLAB_DATA = $root
+        $env:STRATEGYLAB_DATABASE = 'strategylab_dev'
+        $env:STRATEGYLAB_PYTHON = $python
+        & $dotnet $assembly --director
+        if ($LASTEXITCODE -ne 0) { throw 'Director run failed or the research queue is stopped.' }
+    } finally {
+        $env:STRATEGYLAB_DATA,$env:STRATEGYLAB_DATABASE,$env:STRATEGYLAB_PYTHON = $old
+    }
+    return
+}
+if (!$windowsHost) { throw 'The automatic schedule requires Windows Task Scheduler. Use Run for a manual cycle.' }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$exe = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+$prefix = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $PSCommandPath + '" -Action '
+$arguments = $prefix + 'Scheduled'
+$legacy = $prefix + 'Run'
+function Get-DirectorJob {
+    $job = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -EQ $name
+    if (!$job) { return }
+    if (@($job.Actions).Count -ne 1 -or $job.Actions[0].Execute -ne $exe -or $job.Actions[0].Arguments -cnotin @($arguments,$legacy) -or
+        $job.Actions[0].WorkingDirectory -ne $PSScriptRoot -or $job.Principal.RunLevel -ne 'Limited' -or
+        $job.Principal.LogonType -ne 'Interactive' -or $job.Principal.UserId -notin @($identity.Name,$identity.User.Value,$env:USERNAME) -or
+        @($job.Triggers).Count -ne 1 -or $job.Triggers[0].DaysInterval -ne 1 -or
+        $job.Triggers[0].StartBoundary -notmatch 'T07:15:00' -or $job.Settings.MultipleInstances -ne 'IgnoreNew') {
+        throw 'Unexpected StrategyLab-Director task. No changes made.'
+    }
+    return $job
+}
+$task = Get-DirectorJob
+if ($Action -eq 'Enable') {
+    if ((Get-TimeZone).Id -ne 'N. Central Asia Standard Time') { throw 'Expected Asia/Novosibirsk.' }
+    $reply = & $exe -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Action Probe
+    if ($LASTEXITCODE -ne 0 -or $reply -cne 'DIRECTOR_OK') { throw 'Director launcher unavailable.' }
+    $dataRoot = Get-DirectorDataRoot
+    $run = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $PSScriptRoot
+    if ($task -and $task.Actions[0].Arguments -ceq $legacy) {
+        Set-ScheduledTask -TaskName $name -TaskPath '\' -Action $run | Out-Null
+    }
+    if (!$task) {
+        $trigger = New-ScheduledTaskTrigger -Daily -At '07:15'
+        $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 20)
+        Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $run -Trigger $trigger -Settings $settings -Principal $principal -Description 'StrategyLab UTC daily research and simulated strategy rotation' | Out-Null
+    } elseif ($task.State -eq 'Disabled') {
+        Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null
+    }
+} elseif ($Action -eq 'Disable' -and $task) {
+    Disable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null
+}
+$task = Get-DirectorJob
+if ($task -and $task.State -ne 'Disabled') {
+    if ($Action -eq 'Disable') { throw 'Director task still enabled.' }
+    if ($Action -eq 'Enable') {
+        if ($task.Actions[0].Arguments -cne $arguments) { throw 'Missing scheduled data root binding.' }
+        $json = @{time='07:15';zone='Asia/Novosibirsk';root=$dataRoot} | ConvertTo-Json -Compress
+        $pending = "$marker.$([Guid]::NewGuid().ToString('N'))"
+        [IO.File]::WriteAllText($pending,$json)
+        if (Test-Path -LiteralPath $marker) {
+            [IO.File]::Replace($pending,$marker,[System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($pending,$marker)
+        }
+    }
+    Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' | Select-Object TaskName,LastRunTime,LastTaskResult,NextRunTime
+} else {
+    if ($Action -eq 'Enable') { throw 'Director task disabled.' }
+    if ($Action -eq 'Disable' -and (Test-Path -LiteralPath $marker)) { Remove-Item -LiteralPath $marker }
+    Write-Output 'Director schedule is disabled.'
+}

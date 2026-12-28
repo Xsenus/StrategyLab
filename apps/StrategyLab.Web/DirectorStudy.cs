@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using StrategyLab.Data;
+
+// A separate daily paper portfolio. It never enqueues a validation or a broker order.
+sealed class DirectorStudy(Storage storage, QueueGate gate, bool test)
+{
+    readonly string folder = Path.Combine(storage.Root, "director", "reports");
+    readonly object sync = new();
+    Task<bool>? worker;
+    static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    bool Model => OperatingSystem.IsWindows() && File.Exists("language.local.enabled")
+        && File.Exists(Path.Combine(storage.Root, "language-assets", "qwen.gguf"))
+        && File.Exists(Path.Combine(storage.Root, "language-assets", "llama.zip"));
+
+    static bool Day(string? day) => DateOnly.TryParseExact(day,"yyyy-MM-dd", CultureInfo.InvariantCulture,
+        DateTimeStyles.None, out _);
+
+    bool ScheduledForWorkspace()
+    {
+        if (test || !OperatingSystem.IsWindows()) return false;
+        try
+        {
+            var raw = EvolutionStudy.Read(Directory.GetCurrentDirectory(), "director.local.json", 16384);
+            var marker = JsonElement.Parse(raw);
+            return marker.ValueKind == JsonValueKind.Object && marker.TryGetProperty("root", out var root)
+                && root.ValueKind == JsonValueKind.String && root.GetString() is string path
+                && Path.IsPathFullyQualified(path)
+                && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(storage.Root)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    static void Regular(string dir)
+    {
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException();
+    }
+
+    public IResult State(string? day, bool? download)
+    {
+        if (day != null && !Day(day)) return Results.BadRequest();
+        string[] dates = [];
+        JsonElement? report = null;
+        string? digest = null;
+        if (!test && Directory.Exists(folder))
+        {
+            Regular(Path.GetDirectoryName(folder)!);
+            Regular(folder);
+            dates = Directory.EnumerateDirectories(folder).Select(d => Path.GetFileName(d))
+                .Where(Day).OrderDescending(StringComparer.Ordinal).Take(120).ToArray();
+            var selected = day ?? dates.FirstOrDefault();
+            if (selected != null)
+            {
+                var path = Path.Combine(folder, selected);
+                if (!Directory.Exists(path)) return Results.NotFound();
+                digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
+                var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
+                if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
+                    throw new InvalidDataException();
+                var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
+                if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!="director-v1")
+                    throw new InvalidDataException();
+                if (download == true)
+                    return Results.File(raw, "application/json", $"StrategyLab-director-{selected}.json");
+                report = data;
+            }
+        }
+        if (download == true) return Results.NotFound();
+        lock (sync) return Results.Ok(new { enabled=!test, dates, report, digest, today=Today,
+            scheduled=ScheduledForWorkspace(), model=!test && Model,
+            running=worker is { IsCompleted:false }, failed=worker is { IsCompletedSuccessfully:true,Result:false } });
+    }
+
+    public Task<bool>? Launch(CancellationToken stop)
+    {
+        lock (sync)
+        {
+            if (test || worker is { IsCompleted:false }) return null;
+            return worker = Execute(stop);
+        }
+    }
+
+    public Task Drain() { lock (sync) return (Task?)worker ?? Task.CompletedTask; }
+
+    async Task<bool> Execute(CancellationToken stop)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(TimeSpan.FromMinutes(14));
+        var token=limit.Token;
+        try
+        {
+            var useModel = Model;
+            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python")
+            {
+                UseShellExecute=false, CreateNoWindow=true,
+                RedirectStandardOutput=true, RedirectStandardError=true,
+                ArgumentList = { "-B","-E","-s","-X","utf8","src/director.py","--root",storage.Root,"run" }
+            };
+            if (!useModel) start.ArgumentList.Add("--no-model");
+            start.Environment.Clear();
+            foreach (var name in new[] {"SystemRoot","WINDIR","TMP","TEMP"})
+                if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name]=value;
+            start.Environment["OPENBLAS_NUM_THREADS"]="1";
+            var assets=Path.Combine(storage.Root,"language-assets");
+            if (useModel) Regular(assets);
+            await using var profiles=useModel ? ModelProfiles.PrepareLanguage(start,assets) : null;
+            using var process=new Process { StartInfo=start };
+            using (var admission=await gate.Enter(token))
+            {
+                if (admission.Length != 0) return false;
+                token.ThrowIfCancellationRequested();
+                process.Start();
+            }
+            try
+            {
+                var output=process.StandardOutput.ReadToEndAsync(token);
+                var errors=process.StandardError.ReadToEndAsync(token);
+                await process.WaitForExitAsync(token);
+                await Task.WhenAll(output,errors);
+                return process.ExitCode == 0;
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree:true);
+                    await process.WaitForExitAsync();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or TimeoutException or OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+}

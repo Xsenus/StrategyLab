@@ -17,6 +17,19 @@ if (args.Contains("--recover-research"))
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);
+if (args.Contains("--director"))
+{
+    if (args.Length != 1 || test || Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != "strategylab_dev"
+        || Environment.GetEnvironmentVariable("STRATEGYLAB_DATA") is not string data || !Path.IsPathFullyQualified(data))
+    {
+        Environment.ExitCode = 2;
+        return;
+    }
+    var daily = new DirectorStudy(new Storage(data), gate, false);
+    var launched = daily.Launch(CancellationToken.None);
+    Environment.ExitCode = launched != null && await launched ? 0 : 3;
+    return;
+}
 if (args.Contains("--queue"))
 {
     if (args is ["--queue", "check-inputs", var version])
@@ -181,6 +194,14 @@ app.UseStaticFiles();
 app.MapStudyApi(paths, registry);
 var evolution = new EvolutionStudy(paths, gate, test);
 var fleet = new FleetStudy(paths, gate, test, app.Lifetime.ApplicationStopping);
+var director = new DirectorStudy(paths, gate, test);
+app.MapGet("/api/director", director.State);
+app.MapPost("/api/director/run", async () =>
+{
+    if (test || await gate.IsStopped() || director.Launch(app.Lifetime.ApplicationStopping) == null)
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/fleet/{symbols}/{frame}", fleet.State);
 app.MapGet("/api/fleet-sessions", fleet.Sessions);
 app.MapPost("/api/fleet/{symbols}/{frame}/{trials:int}/{seed:int}", fleet.Research);
@@ -249,4 +270,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
-await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain());
+await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain(), director.Drain());
