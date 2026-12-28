@@ -36,7 +36,7 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
         return slip is null ? $"{asset}-{frame}-{through}" : $"{asset}-{frame}-{through}-s{slip}";
     }
 
-    static byte[] Read(string directory, string name, int max)
+    internal static byte[] Read(string directory, string name, int max)
     {
         var path = Path.Combine(directory, name);
         if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||

@@ -1183,7 +1183,7 @@ code {
     flex: none;
   }
 }
-@media (max-width: 1030px) {
+@media (max-width: 1150px) {
   .bar { flex-wrap: wrap; padding-top: 13px; gap: 8px; }
   .bar .right { order: 1; }
   .bar nav {
@@ -1200,11 +1200,11 @@ code {
 @media (max-width: 375px) {
   .bar nav a { font-size: 12px; }
 }
-@media (min-width: 1031px) and (max-width: 1230px) {
+@media (min-width: 1151px) and (max-width: 1350px) {
   .bar {gap: 18px}
   .bar nav {gap: 14px}
 }
-@media (max-width: 540px) {
+@media (max-width: 640px) {
   .bar nav {
     display: flex;
     flex-wrap: wrap;
@@ -1213,8 +1213,10 @@ code {
     height: auto;
   }
   .bar nav a { min-height: 36px; width: 25%; }
-  .bar nav a:nth-child(n+5) { width: 30%; }
   .bar nav a svg {display: none}
+}
+@media (max-width: 360px) {
+  .bar nav a { font-size: 11.5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *,
