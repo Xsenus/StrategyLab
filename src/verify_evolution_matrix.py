@@ -72,8 +72,18 @@ def preflight(root, rows):
             current = (plan["seed"], plan["population"], plan["generations"])
             snapshot = require_id(plan["snapshot"])
             expected = lab.plan(symbol, frame, snapshot, *current)
-            if compact(plan) != compact(expected):
+            plan_bytes = compact(expected)
+            if compact(plan) != plan_bytes:
                 raise MatrixError("PLAN_MISMATCH", *cell)
+            # replay() checks the separate plan again. Catch an incomplete
+            # transfer here, before recalculating any earlier study.
+            plan_path = root / "evolution" / "plans" / sha(plan_bytes) / "plan.json"
+            try:
+                stored = bounded_bytes(plan_path, 4096, "PLAN_SIZE")
+            except INPUT_ERRORS as err:
+                raise MatrixError("PLAN_INVALID", *cell) from err
+            if stored != plan_bytes:
+                raise MatrixError("PLAN_INVALID", *cell)
             if compact(row["summary"]) != compact(report["summary"]):
                 raise MatrixError("SUMMARY_MISMATCH", *cell)
         except MatrixError:
