@@ -198,6 +198,17 @@ app.MapPost("/api/intraday/{asset}/{frame}/{through}/{seed:int}", async (string 
         return Results.Conflict();
     return Results.Accepted();
 });
+app.MapGet("/api/capital/{asset}/{frame}/{through}/{slip:int}", (string asset, string frame, string through, int slip) =>
+    EvolutionStudy.Valid(asset, frame, through, slip)
+        ? Results.Ok(evolution.State(asset, frame, through, slip)) : Results.BadRequest());
+app.MapPost("/api/capital/{asset}/{frame}/{through}/{slip:int}/{seed:int}",
+    async (string asset, string frame, string through, int slip, int seed) =>
+{
+    if (!EvolutionStudy.Valid(asset, frame, through, slip) || seed < 0) return Results.BadRequest();
+    if (test || await gate.IsStopped() || !evolution.Start(asset, frame, seed, app.Lifetime.ApplicationStopping, through, slip))
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/language", () => language.State());
 app.MapPost("/api/language", async () =>
 {

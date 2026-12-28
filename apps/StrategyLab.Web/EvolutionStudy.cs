@@ -27,8 +27,14 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
             && end.Year <= 2020;
     }
 
-    static string Key(string asset, string frame, string? through) =>
-        through is null ? $"{asset}-{frame}" : $"{asset}-{frame}-{through}";
+    public static bool Valid(string asset, string frame, string through, int slip) =>
+        slip is >= 0 and <= 100 && Valid(asset, frame, through);
+
+    static string Key(string asset, string frame, string? through, int? slip)
+    {
+        if (through is null) return $"{asset}-{frame}";
+        return slip is null ? $"{asset}-{frame}-{through}" : $"{asset}-{frame}-{through}-s{slip}";
+    }
 
     static byte[] Read(string directory, string name, int max)
     {
@@ -44,10 +50,11 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
         return bytes;
     }
 
-    public object State(string asset, string frame, string? through = null)
+    public object State(string asset, string frame, string? through = null, int? slip = null)
     {
-        var folder = Path.Combine(storage.Root, through is null ? "evolution" : "intraday");
-        string key = Key(asset, frame, through);
+        var folder = Path.Combine(storage.Root, slip != null ? "capital" : through is null ? "evolution" : "intraday");
+        var schema = slip != null ? "capital-regimes-v1" : through is null ? "evolution-walk-v1" : "intraday-islands-v1";
+        string key = Key(asset, frame, through, slip);
         string? digest = null;
         JsonElement? report = null;
         if (!test && Directory.Exists(folder))
@@ -63,14 +70,15 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
                 var studies = Path.Combine(folder, "studies");
                 if (!Storage.IsDigest(digest) || (File.GetAttributes(studies) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException();
-                var bytes = Read(Path.Combine(studies, digest), "report.json", 1024 * 1024);
+                var bytes = Read(Path.Combine(studies, digest), "report.json", (slip != null ? 2 : 1) * 1024 * 1024);
                 if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest)
                     throw new InvalidDataException();
                 var parsed = JsonElement.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 try
                 {
                     var plan = parsed.GetProperty("plan");
-                    if (plan.GetProperty("schema").GetString() != (through is null ? "evolution-walk-v1" : "intraday-islands-v1")
+                    if (plan.GetProperty("schema").GetString() != schema
+                        || (slip != null && (!plan.GetProperty("slipBps").TryGetInt32(out int reportSlip) || reportSlip != slip))
                         || (through != null && plan.GetProperty("through").GetString() != through)
                         || plan.GetProperty("symbol").GetString() != asset + "/USDT"
                         || plan.GetProperty("frame").GetString() != frame
@@ -90,14 +98,15 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
                 failed = target == key && work is { IsCompletedSuccessfully: true, Result: false } };
     }
 
-    public bool Start(string asset, string frame, int seed, CancellationToken stop, string? through = null)
+    public bool Start(string asset, string frame, int seed, CancellationToken stop, string? through = null, int? slip = null)
     {
         lock (sync)
         {
             if (test || !(through is null ? Valid(asset, frame) : Valid(asset, frame, through))
+                || (slip != null && (through is null || slip is < 0 or > 100))
                 || seed < 0 || work is { IsCompleted: false }) return false;
-            target = Key(asset, frame, through);
-            work = Execute(asset, frame, seed, stop, through);
+            target = Key(asset, frame, through, slip);
+            work = Execute(asset, frame, seed, stop, through, slip);
             return true;
         }
     }
@@ -107,24 +116,30 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
         lock (sync) return (Task?)work ?? Task.CompletedTask;
     }
 
-    async Task<bool> Execute(string asset, string frame, int seed, CancellationToken stop, string? through)
+    async Task<bool> Execute(string asset, string frame, int seed, CancellationToken stop, string? through, int? slip)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         var token = timeout.Token;
         try
         {
+            var script = slip != null ? "src/capital.py" : through is null ? "src/evolution.py" : "src/intraday.py";
             var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python")
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
-                ArgumentList = { "-B", "-E", "-s", "-X", "utf8", through is null ? "src/evolution.py" : "src/intraday.py", "--root", storage.Root,
+                ArgumentList = { "-B", "-E", "-s", "-X", "utf8", script, "--root", storage.Root,
                     "run", "--asset", asset, "--frame", frame, "--seed", seed.ToString(System.Globalization.CultureInfo.InvariantCulture) }
             };
             if (through != null)
             {
                 start.ArgumentList.Add("--through");
                 start.ArgumentList.Add(through);
+            }
+            if (slip.HasValue)
+            {
+                start.ArgumentList.Add("--slip-bps");
+                start.ArgumentList.Add(slip.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             start.Environment.Clear();
             foreach (var key in new[] { "SystemRoot", "WINDIR", "TMP", "TEMP" })

@@ -1,4 +1,40 @@
 "use strict";
+const gates = {
+  all: "Все режимы",
+  calm: "Без всплесков волатильности",
+  up: "Только рост",
+  range: "Только боковик",
+  no_down: "Рост и боковик",
+};
+const monthName = (value, short = false) => {
+  const label = new Date(value + "-01T00:00:00Z").toLocaleString("ru-RU", {
+    month: short ? "short" : "long",
+    timeZone: "UTC",
+  });
+  return label[0].toUpperCase() + label.slice(1).replace(".", "");
+};
+function updatePeriods(query) {
+  const field = el("through");
+  const desired = query || field.value;
+  const daily = frame() === "1d";
+  field.replaceChildren();
+  function add(year, month) {
+    const value = year + "-" + String(month).padStart(2, "0");
+    field.add(new Option(monthName(value, true) + " " + year, value));
+  }
+  for (let m = 11; m >= (daily ? 11 : 6); m--) add(2026, m);
+  if (["BTC", "ETH", "BNB", "XRP", "ADA", "LTC", "TRX"].includes(asset())) {
+    for (let m = 12; m >= 1; m--) add(2020, m);
+    for (let m = 12; m >= (daily ? 5 : 1); m--) add(2019, m);
+    if (!daily) add(2018, 12);
+  }
+  if ([...field.options].some((o) => o.value === desired))
+    field.value = desired;
+  el("window").textContent =
+    "Walk-forward · " +
+    (daily ? "8 месяцев" : "3 месяца") +
+    " обучения перед каждым месяцем проверки";
+}
 const el = (id) => document.getElementById(id);
 const shown = new Intl.NumberFormat("ru-RU", {
   maximumFractionDigits: 2,
@@ -10,10 +46,12 @@ const pct = (v) => number(v) + "%";
 const asset = () => el("asset").value.split("/")[0];
 const frame = () => el("frame").value;
 const advanced = Boolean(el("through"));
+const capitalMode = Boolean(el("slip"));
 const parts = () => [
   asset(),
   frame(),
   ...(advanced ? [el("through").value] : []),
+  ...(capitalMode ? [el("slip").value] : []),
 ];
 const key = () => parts().join("-");
 const firstIndex = advanced ? 2 : 0;
@@ -52,7 +90,11 @@ async function refresh(launch = false) {
   clearTimeout(timer);
   const sequence = ++serial;
   const url =
-    (advanced ? "/api/intraday/" : "/api/evolution/") + parts().join("/");
+    (capitalMode
+      ? "/api/capital/"
+      : advanced
+        ? "/api/intraday/"
+        : "/api/evolution/") + parts().join("/");
   const ctrl = new AbortController();
   const timeout = setTimeout(() => ctrl.abort(), 15000);
   el("launch").disabled = true;
@@ -141,6 +183,7 @@ function switchMarket() {
   url.searchParams.set("asset", asset());
   url.searchParams.set("frame", frame());
   if (advanced) url.searchParams.set("through", el("through").value);
+  if (capitalMode) url.searchParams.set("slip", el("slip").value);
   history.replaceState(null, "", url);
   refresh();
 }
@@ -159,7 +202,9 @@ el("save").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
 };
 const params = new URLSearchParams(location.search);
-for (const id of ["asset", "frame"]) {
+for (const id of capitalMode
+  ? ["asset", "frame", "slip"]
+  : ["asset", "frame"]) {
   const field = el(id);
   const value = params.get(id) + (id === "asset" ? "/USDT" : "");
   if ([...field.options].some((o) => o.value === value)) field.value = value;

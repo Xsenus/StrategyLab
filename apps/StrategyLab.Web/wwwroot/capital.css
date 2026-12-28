@@ -1,0 +1,264 @@
+#controls label:nth-child(4) {
+  min-width: 150px;
+}
+#controls label:nth-child(5) {
+  flex: 0.65;
+  min-width: 100px;
+}
+#kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin: 20px 0 24px;
+}
+#kpis div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+}
+#kpis span,
+.keys,
+#monthNote {
+  font-size: 13px;
+  color: var(--muted);
+}
+#kpis strong {
+  font-size: clamp(19px, 1.7vw, 25px);
+  letter-spacing: -0.6px;
+}
+#kpis div:first-child strong {
+  color: var(--blue);
+}
+.keys {
+  display: flex;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+.keys span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.keys span::before {
+  content: "";
+  width: 19px;
+  border-top: 3px solid var(--blue);
+}
+.keys span:nth-child(2)::before {
+  border-top: 2px dashed #0a8272;
+}
+.keys span:nth-child(3)::before {
+  border-top: 2px dotted #687996;
+}
+#curve {
+  position: relative;
+  margin: 30px 15px 39px 59px;
+  height: 195px;
+}
+#curve svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+#curve polyline {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+#curve .portfolio {
+  stroke: var(--blue);
+  stroke-width: 2.9;
+}
+#curve .genetic {
+  stroke: #0a8272;
+  stroke-dasharray: 7 4;
+}
+#curve .hold {
+  stroke: #687996;
+  stroke-dasharray: 3 3;
+}
+#curve .tick span {
+  white-space: nowrap;
+}
+.dayMark {
+  position: absolute;
+  top: calc(100% + 11px);
+  transform: translateX(-50%);
+  color: var(--muted);
+  font-size: 12px;
+}
+.market h3 {
+  margin-top: 25px;
+}
+#days .values,
+#comparison .values {
+  grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
+}
+#days {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 10px;
+  padding-right: 10px;
+}
+#regimeList {
+  display: grid;
+  margin-top: 14px;
+}
+#regimeList button {
+  display: grid;
+  grid-template-columns: minmax(103px, auto) 1fr 96px;
+  gap: 12px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  padding-inline: 10px;
+  border-color: transparent;
+  height: 42px;
+}
+#regimeList button[aria-pressed="true"] {
+  background: #f2f6ff;
+  color: #1e42aa;
+  border-color: #c7d6ff;
+  font-weight: 600;
+}
+#regimeList button span:last-child {
+  text-align: right;
+}
+.budget {
+  display: flex;
+  height: 10px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #dfe6f2;
+}
+.budget i {
+  display: block;
+  background: #365ad7;
+}
+.budget i:nth-child(2) {
+  background: #7795f0;
+  border-left: 2px solid white;
+}
+.budget i:nth-child(3) {
+  background: #a0b9fb;
+  border-left: 2px solid white;
+}
+.member {
+  display: flex;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+}
+.member .weight {
+  min-width: 42px;
+  font-size: 17px;
+  color: var(--blue);
+}
+.member p,
+#selectedMix .muted {
+  margin-top: 4px;
+  font-size: 13px;
+}
+#selectedMix h3 {
+  margin-top: 22px;
+}
+#selectedMix .empty {
+  margin: 14px 0;
+  padding: 14px;
+  background: var(--bg);
+  border-radius: 8px;
+}
+#selectedMix .pair {
+  margin: 10px 0;
+  font-size: 13px;
+}
+.member strong {
+  font-size: 15px;
+}
+#gene .winner p {
+  color: var(--ink);
+}
+@media (max-width: 1120px) {
+  #controls {
+    gap: 10px;
+    padding-inline: 15px;
+  }
+  #controls label {
+    min-width: 115px;
+  }
+  #controls .actions {
+    gap: 5px;
+  }
+  #controls button {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 980px) {
+  #controls .actions {
+    flex: 1 0 100%;
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 700px) {
+  #controls label:nth-child(4),
+  #controls label:nth-child(5) {
+    min-width: 0;
+  }
+  #controls label:nth-child(5) {
+    grid-column: 1/-1;
+  }
+  #kpis {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  #kpis strong {
+    font-size: 21px;
+  }
+  #kpis span,
+  .keys {
+    font-size: 12px;
+  }
+  #curve {
+    margin-left: 50px;
+    height: 155px;
+  }
+  #days .values,
+  #comparison .values {
+    font-size: 12px;
+  }
+  #regimeList button {
+    grid-template-columns: 96px 1fr 84px;
+    gap: 7px;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 400px) {
+  #controls label:nth-child(4) {
+    font-size: 12px;
+  }
+  #days .values,
+  #comparison .values {
+    font-size: 11px;
+    gap: 3px;
+    grid-template-columns: minmax(0, 1.21fr) repeat(3, minmax(0, 1fr));
+  }
+  #comparison .values.head,
+  #days .values.head {
+    font-size: 10px;
+  }
+  #regimeList button {
+    grid-template-columns: 90px 1fr 78px;
+  }
+  .member {
+    gap: 8px;
+  }
+  .member .weight {
+    min-width: 35px;
+    font-size: 15px;
+  }
+}
