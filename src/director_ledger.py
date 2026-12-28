@@ -43,7 +43,10 @@ def compare(actual, expected, label):
 class Ledger:
     """Use quantities and closes, never the simulator's balances, to carry value."""
 
-    def __init__(self):
+    def __init__(self, *, cost_multiplier=1):
+        check(type(cost_multiplier) is int and cost_multiplier in (1, 2), "COST")
+        self.fee_rate = D("0.001") * cost_multiplier
+        self.impact = D("0.0005") * cost_multiplier
         self.cash = self.equity = self.peak = INITIAL
         self.fees = self.slip = self.borrow = self.short = self.drawdown = ZERO
         self.deficit = self.movement = self.gross = ZERO
@@ -83,8 +86,8 @@ class Ledger:
             check(qty > 0 and fill["action"] in ("BUY", "SELL"), "SIDE")
             signed = qty if fill["action"] == "BUY" else -qty
             mid = prices[asset]
-            trade = mid * (D("1.0005") if signed > 0 else D("0.9995"))
-            fee = trade * qty * D("0.001")
+            trade = mid * (1 + self.impact if signed > 0 else 1 - self.impact)
+            fee = trade * qty * self.fee_rate
             loss = abs(trade - mid) * qty
             compare(number(fill["price"]) / trade, D(1), "PRICE")
             compare(number(fill["fee"]), fee, "FEE")
