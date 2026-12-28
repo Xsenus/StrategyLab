@@ -189,6 +189,15 @@ app.MapPost("/api/evolution/{asset}/{frame}/{seed:int}", async (string asset, st
         return Results.Conflict();
     return Results.Accepted();
 });
+app.MapGet("/api/intraday/{asset}/{frame}/{through}", (string asset, string frame, string through) =>
+    EvolutionStudy.Valid(asset, frame, through) ? Results.Ok(evolution.State(asset, frame, through)) : Results.BadRequest());
+app.MapPost("/api/intraday/{asset}/{frame}/{through}/{seed:int}", async (string asset, string frame, string through, int seed) =>
+{
+    if (!EvolutionStudy.Valid(asset, frame, through) || seed < 0) return Results.BadRequest();
+    if (test || await gate.IsStopped() || !evolution.Start(asset, frame, seed, app.Lifetime.ApplicationStopping, through))
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/language", () => language.State());
 app.MapPost("/api/language", async () =>
 {

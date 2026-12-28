@@ -1200,6 +1200,18 @@ code {
 @media (max-width: 375px) {
   .bar nav a { font-size: 12px; }
 }
+@media (min-width: 921px) and (max-width: 1160px) {
+  .bar {gap: 18px}
+  .bar nav {gap: 14px}
+}
+@media (max-width: 440px) {
+  .bar nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    height: auto;
+  }
+  .bar nav a { min-height: 36px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -1,0 +1,278 @@
+.workspace {
+  grid-template-columns: minmax(0, 1.5fr) minmax(385px, 1fr);
+}
+.market .line {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#months {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+#months button {
+  border: 1px solid transparent;
+  height: 33px;
+  padding: 0 13px;
+  background: transparent;
+  color: var(--muted);
+}
+#months button:hover {
+  background: #e6ecff;
+}
+#months button[aria-pressed="true"] {
+  color: var(--blue);
+  background: white;
+  border-color: #d4dfff;
+  box-shadow: 0 2px 3px #2434700d;
+}
+#state,
+.note {
+  font-size: 13px;
+  margin: 12px 0 0;
+  line-height: 1.55;
+}
+#daily {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: clamp(1px, 0.28vw, 5px);
+  height: 178px;
+  margin: 24px 4px 29px 46px;
+}
+.day {
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  flex: 1;
+  min-width: 0;
+}
+.axis {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.axis span {
+  position: absolute;
+  width: 100%;
+  display: block;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  text-indent: -44px;
+  line-height: 0;
+}
+.axis span:nth-child(2) {
+  top: 50%;
+}
+.axis span:nth-child(3) {
+  top: 100%;
+}
+.day span {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: var(--muted);
+}
+.up {
+  --tone: #167f78;
+}
+.down {
+  --tone: #ce5950;
+}
+.range {
+  --tone: #6381d8;
+}
+.volatile {
+  --tone: #e6a12e;
+}
+.unknown {
+  --tone: #b5becd;
+}
+.day div {
+  background: var(--tone);
+}
+.day div:last-of-type {
+  border-radius: 3px 3px 0 0;
+}
+.swatch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.swatch::before {
+  display: block;
+  content: "";
+  width: 10px;
+  height: 10px;
+  flex: none;
+  background: var(--tone);
+  border-radius: 3px;
+}
+.values {
+  display: grid;
+  align-items: center;
+  text-align: right;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1.72fr) 1fr 1fr;
+  padding: 8px 0;
+}
+.values + .values {
+  border-top: 1px solid #edf0f6;
+}
+.values span:first-child {
+  text-align: left;
+}
+.values.head {
+  font-size: 12px;
+  color: var(--muted);
+}
+.values.bold {
+  font-weight: 650;
+  color: #1e42aa;
+}
+#distribution .values {
+  grid-template-columns: minmax(0, 2fr) 1fr 1fr;
+}
+#effect {
+  margin-top: 15px;
+}
+#breakdown {
+  padding-left: 28px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#breakdown li {
+  margin: 8px 0;
+}
+.workspace summary {
+  color: var(--blue);
+  cursor: pointer;
+  font-weight: 600;
+  margin-top: 17px;
+}
+.detail .leader {
+  align-items: flex-start;
+  padding-top: 14px;
+}
+.leader small {
+  color: var(--muted);
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.recap {
+  margin-top: 20px;
+  padding: 22px 24px;
+}
+.recap .cols5 {
+  grid-template-columns: 1.5fr repeat(4, 1fr);
+}
+#conclusion {
+  margin-top: 10px;
+}
+#controls label:nth-child(3) {
+  grid-column: auto;
+}
+@media (max-width: 970px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .recap {
+    padding: 20px;
+  }
+}
+@media (max-width: 700px) {
+  .recap {
+    padding: 15px;
+  }
+  .recap .cols5 {
+    grid-template-columns: repeat(4, 1fr);
+    text-align: left;
+    font-size: 13px;
+    row-gap: 6px;
+  }
+  .cols5 span:first-child {
+    grid-column: 1/-1;
+    font-weight: 600;
+  }
+  .cols5.head span:first-child {
+    display: none;
+  }
+  .cols5 span:last-child {
+    text-align: right;
+  }
+  .cols5 span:nth-child(3),
+  .cols5 span:nth-child(4) {
+    text-align: center;
+  }
+  .cols5 span:last-child {
+    font-weight: 600;
+  }
+  #daily {
+    height: 142px;
+  }
+  .values {
+    font-size: 13px;
+  }
+  .winner {
+    padding: 12px;
+  }
+}
+@media (max-width: 440px) {
+  .recap {
+    padding: 14px 11px;
+  }
+  #months {
+    width: 100%;
+  }
+  #months button {
+    flex: 1;
+    padding: 0 3px;
+    font-size: 12px;
+  }
+  #distribution .values {
+    grid-template-columns: minmax(0, 1.75fr) 1fr 1fr;
+  }
+  .values.head {
+    font-size: 11px;
+  }
+  .recap .cols5 {
+    font-size: 12px;
+  }
+  .swatch {
+    gap: 5px;
+  }
+  .day span,
+  .axis span {
+    font-size: 11px;
+  }
+  #daily {
+    margin-left: 35px;
+  }
+  .axis span {
+    text-indent: -35px;
+  }
+}
+@media (max-width: 355px) {
+  .recap .cols5,
+  .values {
+    font-size: 11.5px;
+  }
+  #controls label {
+    font-size: 12px;
+  }
+  #controls select,
+  #controls input {
+    font-size: 13px;
+  }
+  .swatch::before {
+    width: 8px;
+    height: 8px;
+  }
+}
