@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using StrategyLab.Data;
 
-enum DailyMode { Director, Allocator, Team }
+enum DailyMode { Director, Allocator, Team, Forward }
 
 // Independent research journals. They never enqueue a validation or a broker order.
 sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode mode = DailyMode.Director)
@@ -13,12 +13,13 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
     readonly string name = mode.ToString().ToLowerInvariant();
     readonly string folder = Path.Combine(storage.Root, mode.ToString().ToLowerInvariant(), "reports");
     readonly string teamPython = Path.Combine(storage.Root, "team", "python", "Scripts", "python.exe");
-    bool Enabled => !test && (mode != DailyMode.Team ||
-        (BoundToWorkspace("team.local.json") && File.Exists(teamPython)));
+    bool UsesBoosters => mode is DailyMode.Team or DailyMode.Forward;
+    bool Enabled => !test && (!UsesBoosters ||
+        (BoundToWorkspace(name + ".local.json") && File.Exists(teamPython)));
     readonly object sync = new();
     Task<bool>? worker;
     static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    bool Model => OperatingSystem.IsWindows() && File.Exists("language.local.enabled")
+    bool Model => mode != DailyMode.Forward && OperatingSystem.IsWindows() && File.Exists("language.local.enabled")
         && File.Exists(Path.Combine(storage.Root, "language-assets", "qwen.gguf"))
         && File.Exists(Path.Combine(storage.Root, "language-assets", "llama.zip"));
 
@@ -99,19 +100,19 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
     async Task<bool> Execute(CancellationToken stop)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromMinutes(mode == DailyMode.Team ? 20 : 14));
+        limit.CancelAfter(TimeSpan.FromMinutes(mode == DailyMode.Forward ? 35 : UsesBoosters ? 20 : 14));
         var token=limit.Token;
         try
         {
             var useModel = Model;
-            var python = mode == DailyMode.Team ? teamPython : Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python";
+            var python = UsesBoosters ? teamPython : Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python";
             var start = new ProcessStartInfo(python)
             {
                 UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true,
                 ArgumentList = { "-B","-E","-s","-X","utf8",$"src/{name}.py","--root",storage.Root,"run" }
             };
-            if (!useModel) start.ArgumentList.Add("--no-model");
+            if (!useModel && mode != DailyMode.Forward) start.ArgumentList.Add("--no-model");
             start.Environment.Clear();
             foreach (var name in new[] {"SystemRoot","WINDIR","TMP","TEMP"})
                 if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name]=value;

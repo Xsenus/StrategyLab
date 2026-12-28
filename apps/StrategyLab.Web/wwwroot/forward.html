@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · Допуск в симулятор</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="director.css" />
+    <link rel="stylesheet" href="forward.css" />
+    <script defer src="forward.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" width="33" height="33" alt="" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html">Симулятор</a><a href="director.html">Директор</a
+          ><a href="allocator.html">Управление</a
+          ><a href="team.html">Команда</a>
+          <a aria-current="page" href="forward.html">Допуск</a>
+        </nav>
+        <div class="right muted">Исследования</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Допуск в симулятор</h1>
+          <p class="muted">
+            Бессрочные контракты USD-M · Сигналы дважды в сутки · Виртуальные
+            сделки
+          </p>
+        </div>
+        <div class="actions">
+          <label
+            >Выпуск
+            <select id="issue" disabled>
+              <option value="">Последний</option>
+            </select></label
+          >
+          <button id="reload">Обновить</button>
+          <button id="launch" class="primary" disabled>
+            Запустить за сегодня
+          </button>
+        </div>
+      </div>
+      <p id="loading" role="status">Загружаем результаты…</p>
+      <section id="blank" class="box" hidden>
+        <h2>Нет завершённых выпусков</h2>
+        <p id="hint"></p>
+      </section>
+      <div id="report" hidden>
+        <div class="layout">
+          <section class="box" id="decision">
+            <div class="line">
+              <h2>Решение по итогам проверки</h2>
+              <span class="tag" id="round"></span>
+            </div>
+            <p class="headline" id="result"></p>
+            <p id="reason"></p>
+            <div class="facts" id="totals"></div>
+            <p id="period" class="note muted"></p>
+          </section>
+          <section class="box">
+            <h2>Результаты по контрактам</h2>
+            <p id="scope" class="muted"></p>
+            <div id="distribution"></div>
+          </section>
+        </div>
+        <div class="line tabsRow">
+          <div class="switch" role="group" aria-label="Разделы отчёта">
+            <button data-pane="leaders">Кандидаты</button>
+            <button data-pane="paper">Симулятор</button>
+            <button data-pane="method">Методика</button>
+          </div>
+          <a id="download" class="link" download>Скачать JSON ↓</a>
+        </div>
+        <section id="leaders" class="box part">
+          <div class="line">
+            <h2>Победители эволюции</h2>
+            <div class="actions">
+              <label
+                >Контракт<input
+                  type="search"
+                  id="search"
+                  placeholder="BTC"
+                  autocomplete="off"
+                  maxlength="20"
+              /></label>
+              <label
+                >Отбор<select id="filter">
+                  <option value="all">Все</option>
+                  <option value="up">В плюсе</option>
+                  <option value="stress">В плюсе при стрессе</option>
+                  <option value="ok">Допущены</option>
+                  <option value="blocked">Без допуска</option>
+                </select></label
+              >
+              <label
+                >Порядок<select id="order">
+                  <option value="name">По алфавиту</option>
+                  <option value="netPct">Доходность ↓</option>
+                  <option value="stressPct">Стресс ↓</option>
+                  <option value="trades">Сделки ↓</option>
+                  <option value="drawdownPct">Просадка ↑</option>
+                </select></label
+              >
+            </div>
+          </div>
+          <p class="note muted" id="found" role="status"></p>
+          <div
+            class="scroll"
+            id="rows"
+            role="region"
+            aria-label="Показатели кандидатов"
+            tabindex="0"
+          ></div>
+          <button id="clear" hidden>Сбросить фильтры</button>
+          <p class="note muted">
+            Раскройте контракт, чтобы увидеть параметры, ход эволюции и причины
+            решения. Стресс удваивает все расчётные расходы.
+          </p>
+        </section>
+        <section id="paper" class="box part" hidden>
+          <h2>Виртуальный счёт</h2>
+          <p class="note" id="account"></p>
+          <div class="facts" id="balance"></div>
+          <p id="policy" class="note muted"></p>
+          <h3>Исполнения за выпуск</h3>
+          <p id="noFills" class="muted"></p>
+          <div
+            class="scroll"
+            id="fills"
+            role="region"
+            aria-label="Журнал сделок"
+            tabindex="0"
+          ></div>
+        </section>
+        <section id="method" class="box part" hidden>
+          <h2>Условия допуска</h2>
+          <ol id="criteria"></ol>
+          <p class="muted">
+            Состав контрактов фиксирован по доступности непрерывной истории. Это
+            создаёт смещение выживших. Цена открытия часовой свечи приближённо
+            моделирует исполнение. Глубина стакана, очередность заявок и
+            фактическое финансирование не восстановлены.
+          </p>
+          <details>
+            <summary>Проверка воспроизводимости</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
