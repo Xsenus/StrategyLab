@@ -83,7 +83,7 @@ def main():
     package(folder / "input", "plan.json", plan)
     report = evaluate(plan, read_dataset(root, version, validation=False))
     report["schema"] = "manual-results-v1"
-    package(folder / "output", "summary.json", report)
+    package(folder / "output", "summary.json", report, manual=True)
     print(
         json.dumps(
             dict(variants=len(picks), report=str(folder / "output" / "summary.json"))

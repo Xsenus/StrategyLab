@@ -223,21 +223,24 @@ def locked(folder):
         yield
 
 
-def package(directory, name, value):
+def package(directory, name, value, *, manual=False):
     body = compact(value)
-    if len(body) > size_limit(name):
+    if len(body) > size_limit(name, manual=manual):
         raise ValueError("LANGUAGE_PACKAGE_LIMIT")
     publish(directory, {name: body, "sha256": sha(body).encode()})
 
 
-def size_limit(name):
+def size_limit(name, *, manual=False):
     # A plan may eventually refer to every one of the 18,096 catalog IDs.
-    # Keep the published six-row summary independently bounded.
-    return 1024 * 1024 if name == "plan.json" else 128 * 1024
+    # Manual batches contain up to 160 rows. The web API only serves the
+    # six-row daily summaries, which retain their smaller bound.
+    return 1024 * 1024 if name == "plan.json" or manual else 128 * 1024
 
 
-def checked(directory, name):
-    body = bounded_bytes(directory / name, size_limit(name), "DAMAGED_REPORT")
+def checked(directory, name, *, manual=False):
+    body = bounded_bytes(
+        directory / name, size_limit(name, manual=manual), "DAMAGED_REPORT"
+    )
     if sha(body).encode() != bounded_bytes(directory / "sha256", 64, "DAMAGED_REPORT"):
         raise ValueError("DAMAGED_REPORT")
     return json.loads(body)
