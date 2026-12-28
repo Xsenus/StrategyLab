@@ -1,9 +1,10 @@
 # One independent daily job after the UTC candle closes. No database credentials.
-param([ValidateSet('Enable','Disable','Status','Run','Allocator','Probe','Scheduled')][string]$Action = 'Status')
+param([ValidateSet('Enable','Disable','Status','Run','Allocator','Team','EnableTeam','DisableTeam','Probe','Scheduled')][string]$Action = 'Status')
 $ErrorActionPreference = 'Stop'
 $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $name = 'StrategyLab-Director'
 $marker = Join-Path $PSScriptRoot 'director.local.json'
+$teamMarker = Join-Path $PSScriptRoot 'team.local.json'
 $assembly = Join-Path $PSScriptRoot 'apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll'
 function Get-DirectorDataRoot {
     $config = Join-Path $PSScriptRoot 'history.local.json'
@@ -18,7 +19,16 @@ function Get-DirectorDataRoot {
         ($windowsHost -and $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)')) { throw 'Expected absolute data path.' }
     return [IO.Path]::GetFullPath($value)
 }
-if ($Action -in 'Run','Allocator','Probe','Scheduled') {
+function Test-TeamWorkspace([string]$Path) {
+    if (!(Test-Path -LiteralPath $teamMarker -PathType Leaf)) { return $false }
+    $bound = (Get-Content -Raw -Encoding UTF8 -LiteralPath $teamMarker | ConvertFrom-Json).root
+    return $bound -and ([IO.Path]::GetFullPath($bound).TrimEnd('\','/') -eq $Path.TrimEnd('\','/'))
+}
+if ($Action -eq 'DisableTeam') {
+    if (Test-Path -LiteralPath $teamMarker) { Remove-Item -LiteralPath $teamMarker }
+    return
+}
+if ($Action -in 'Run','Allocator','Team','Probe','Scheduled') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $root = Get-DirectorDataRoot
@@ -33,13 +43,17 @@ if ($Action -in 'Run','Allocator','Probe','Scheduled') {
         $env:STRATEGYLAB_DATABASE = 'strategylab_dev'
         $env:STRATEGYLAB_PYTHON = $python
         $failed = @()
-        if ($Action -ne 'Allocator') {
+        if ($Action -in 'Run','Scheduled') {
             & $dotnet $assembly --director
             if ($LASTEXITCODE -ne 0) { $failed += 'director' }
         }
-        if ($Action -ne 'Run') {
+        if ($Action -in 'Allocator','Scheduled') {
             & $dotnet $assembly --allocator
             if ($LASTEXITCODE -ne 0) { $failed += 'allocator' }
+        }
+        if ($Action -eq 'Team' -or ($Action -eq 'Scheduled' -and (Test-TeamWorkspace $root))) {
+            & $dotnet $assembly --team
+            if ($LASTEXITCODE -ne 0) { $failed += 'team' }
         }
         if ($failed.Count) { throw ("Failed daily studies or stopped queue (" + ($failed -join ', ') + ").") }
     } finally {
@@ -66,14 +80,22 @@ function Get-DirectorJob {
     return $job
 }
 $task = Get-DirectorJob
+$enableTeam = $Action -eq 'EnableTeam'
+if ($enableTeam) {
+    $teamPython = Join-Path (Get-DirectorDataRoot) 'team/python/Scripts/python.exe'
+    if (!(Test-Path -LiteralPath $teamPython -PathType Leaf)) { throw 'Install the separate environment described in docs/team-ml.md first.' }
+    & $teamPython -I -B -c "import catboost, lightgbm, numpy, pandas"
+    if ($LASTEXITCODE) { throw 'Team Python dependencies unavailable.' }
+    $Action = 'Enable'
+}
 if ($Action -eq 'Enable') {
     if ((Get-TimeZone).Id -ne 'N. Central Asia Standard Time') { throw 'Expected Asia/Novosibirsk.' }
     $reply = & $exe -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Action Probe
     if ($LASTEXITCODE -ne 0 -or $reply -cne 'DIRECTOR_OK') { throw 'Director launcher unavailable.' }
     $dataRoot = Get-DirectorDataRoot
     $run = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $PSScriptRoot
-    # Each study may use 14 minutes, plus time to launch and drain both hosts.
-    $limit = New-TimeSpan -Minutes 35
+    # Two 14 minute studies, optional 20 minute team study, plus startup time.
+    $limit = if ($enableTeam -or (Test-TeamWorkspace $dataRoot)) { New-TimeSpan -Minutes 55 } else { New-TimeSpan -Minutes 35 }
     if ($task) {
         $current = [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit)
         if ($current -gt [TimeSpan]::Zero -and $current -lt $limit) {
@@ -101,12 +123,16 @@ if ($task -and $task.State -ne 'Disabled') {
     if ($Action -eq 'Enable') {
         if ($task.Actions[0].Arguments -cne $arguments) { throw 'Missing scheduled data root binding.' }
         $json = @{time='07:15';zone='Asia/Novosibirsk';root=$dataRoot} | ConvertTo-Json -Compress
-        $pending = "$marker.$([Guid]::NewGuid().ToString('N'))"
-        [IO.File]::WriteAllText($pending,$json)
-        if (Test-Path -LiteralPath $marker) {
-            [IO.File]::Replace($pending,$marker,[System.Management.Automation.Language.NullString]::Value)
-        } else {
-            [IO.File]::Move($pending,$marker)
+        $bindings = @($marker)
+        if ($enableTeam) { $bindings += $teamMarker }
+        foreach ($binding in $bindings) {
+            $pending = "$binding.$([Guid]::NewGuid().ToString('N'))"
+            [IO.File]::WriteAllText($pending,$json)
+            if (Test-Path -LiteralPath $binding) {
+                [IO.File]::Replace($pending,$binding,[System.Management.Automation.Language.NullString]::Value)
+            } else {
+                [IO.File]::Move($pending,$binding)
+            }
         }
     }
     Get-ScheduledTaskInfo -TaskName $name -TaskPath '\' | Select-Object TaskName,LastRunTime,LastTaskResult,NextRunTime

@@ -38,6 +38,7 @@ history.local.json
 !/sample/*.csv
 !/tests/fixtures/*.csv
 # Build and developer tools
+.serena/
 bin/
 obj/
 .vs/

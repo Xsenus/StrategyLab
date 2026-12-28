@@ -5,11 +5,16 @@ using System.Text;
 using System.Text.Json;
 using StrategyLab.Data;
 
-// A separate daily paper portfolio. It never enqueues a validation or a broker order.
-sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allocator = false)
+enum DailyMode { Director, Allocator, Team }
+
+// Independent research journals. They never enqueue a validation or a broker order.
+sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode mode = DailyMode.Director)
 {
-    readonly string name = allocator ? "allocator" : "director";
-    readonly string folder = Path.Combine(storage.Root, allocator ? "allocator" : "director", "reports");
+    readonly string name = mode.ToString().ToLowerInvariant();
+    readonly string folder = Path.Combine(storage.Root, mode.ToString().ToLowerInvariant(), "reports");
+    readonly string teamPython = Path.Combine(storage.Root, "team", "python", "Scripts", "python.exe");
+    bool Enabled => !test && (mode != DailyMode.Team ||
+        (BoundToWorkspace("team.local.json") && File.Exists(teamPython)));
     readonly object sync = new();
     Task<bool>? worker;
     static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -20,12 +25,12 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allo
     static bool Day(string? day) => DateOnly.TryParseExact(day,"yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out _);
 
-    bool ScheduledForWorkspace()
+    bool BoundToWorkspace(string file)
     {
         if (test || !OperatingSystem.IsWindows()) return false;
         try
         {
-            var raw = EvolutionStudy.Read(Directory.GetCurrentDirectory(), "director.local.json", 16384);
+            var raw = EvolutionStudy.Read(Directory.GetCurrentDirectory(), file, 16384);
             var marker = JsonElement.Parse(raw);
             return marker.ValueKind == JsonValueKind.Object && marker.TryGetProperty("root", out var root)
                 && root.ValueKind == JsonValueKind.String && root.GetString() is string path
@@ -75,8 +80,8 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allo
             }
         }
         if (download == true) return Results.NotFound();
-        lock (sync) return Results.Ok(new { enabled=!test, dates, report, digest, today=Today,
-            scheduled=ScheduledForWorkspace(), model=!test && Model,
+        lock (sync) return Results.Ok(new { enabled=Enabled, dates, report, digest, today=Today,
+            scheduled=Enabled && BoundToWorkspace("director.local.json"), model=!test && Model,
             running=worker is { IsCompleted:false }, failed=worker is { IsCompletedSuccessfully:true,Result:false } });
     }
 
@@ -84,7 +89,7 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allo
     {
         lock (sync)
         {
-            if (test || worker is { IsCompleted:false }) return null;
+            if (!Enabled || worker is { IsCompleted:false }) return null;
             return worker = Execute(stop);
         }
     }
@@ -94,12 +99,13 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, bool allo
     async Task<bool> Execute(CancellationToken stop)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromMinutes(14));
+        limit.CancelAfter(TimeSpan.FromMinutes(mode == DailyMode.Team ? 20 : 14));
         var token=limit.Token;
         try
         {
             var useModel = Model;
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python")
+            var python = mode == DailyMode.Team ? teamPython : Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python";
+            var start = new ProcessStartInfo(python)
             {
                 UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true,

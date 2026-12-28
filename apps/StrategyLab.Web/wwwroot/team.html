@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · Команда исследований</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="director.css" />
+    <link rel="stylesheet" href="team.css" />
+    <script defer src="team.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" width="33" height="33" alt="" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html">Симулятор</a><a href="director.html">Директор</a
+          ><a href="allocator.html">Управление</a
+          ><a aria-current="page" href="team.html">Команда</a>
+        </nav>
+        <div class="right muted">Исследования</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Стратегии на снижении рынка</h1>
+          <p class="muted">
+            BTC и ETH · Спот и бессрочные контракты · Историческая симуляция
+          </p>
+        </div>
+        <div class="actions">
+          <label
+            >Выпуск
+            <select id="issue" disabled>
+              <option value="">Последний</option>
+            </select></label
+          ><button id="reload">Обновить</button>
+          <button id="launch" class="primary" disabled>
+            Запустить за сегодня
+          </button>
+        </div>
+      </div>
+      <p id="loading" role="status">Проверяем доступные выпуски…</p>
+      <section class="box" id="blank" hidden>
+        <h2>Исследования ещё не запущены</h2>
+        <p id="hint"></p>
+      </section>
+      <div id="report" hidden>
+        <div class="layout">
+          <section id="decision" class="box">
+            <div class="line">
+              <h2>Решение до проверки</h2>
+              <span class="tag" id="who"></span>
+            </div>
+            <p class="headline" id="action"></p>
+            <p id="reason"></p>
+            <div class="facts" id="counts"></div>
+            <p class="note muted" id="conditions"></p>
+          </section>
+          <section class="box">
+            <div class="line"><h2>Проверка на следующих месяцах</h2></div>
+            <p id="period" class="muted"></p>
+            <div id="plot"></div>
+            <div id="curves" class="legend"></div>
+          </section>
+        </div>
+        <div class="line tabsRow">
+          <div class="switch" role="group" aria-label="Данные эксперимента">
+            <button data-pane="strategies">Стратегии</button
+            ><button data-pane="models">Прогнозы</button
+            ><button data-pane="agents">Агенты</button
+            ><button data-pane="archive">Источники</button>
+          </div>
+          <a id="download" class="link" download>Скачать JSON ↓</a>
+        </div>
+        <section id="strategies" class="box part">
+          <div class="line">
+            <h2>Лидеры отбора</h2>
+            <label
+              >Инструмент
+              <select id="asset">
+                <option value="">Все</option>
+                <option>BTC</option>
+                <option>ETH</option>
+              </select></label
+            >
+          </div>
+          <p class="muted">
+            По одному правилу каждого типа на монету. Раскройте строку, чтобы
+            увидеть сигналы, издержки и оценку Монте-Карло.
+          </p>
+          <div class="scroll" id="champions"></div>
+          <p class="note muted" id="gate"></p>
+          <details>
+            <summary>Что входит в расчёт</summary>
+            <p>
+              Результаты отдельного правила учитывают комиссию 0,10% и
+              проскальзывание 0,05% с каждой стороны каждой позиции, а также
+              финансирование контракта. Указана наибольшая просадка с учётом
+              неблагоприятных цен внутри сделки. Позиция открывается через пять
+              минут после сигнала, длительность — четыре часа.
+            </p>
+            <p>
+              Базовая стратегия для сравнения каждые четыре часа возвращает
+              равные доли BTC и ETH на споте без расходов. Повторные выпуски
+              используют один и тот же период разработки. Эти результаты не
+              подтверждают будущую доходность.
+            </p>
+          </details>
+        </section>
+        <section id="models" class="box part" hidden>
+          <div class="line">
+            <h2>Вероятность прибыльной сделки</h2>
+            <label
+              >Модель
+              <select id="algorithm">
+                <option value="mean">Среднее двух</option>
+                <option value="cat">CatBoost</option>
+                <option value="light">LightGBM</option>
+              </select></label
+            >
+          </div>
+          <p class="muted">
+            Модели оценивают все возможные входы после издержек. Ошибка Брайера
+            — средний квадрат разности между прогнозом и исходом. Меньше —
+            точнее.
+          </p>
+          <div class="scroll" id="forecasts"></div>
+          <p class="note" id="quality"></p>
+          <p class="muted note">
+            Базовый прогноз использует известную к началу окна частоту успеха.
+            Если для обучения не хватает классов или признаков, используется
+            частота. В последнем столбце указано число окон с обучением моделей.
+          </p>
+        </section>
+        <section id="agents" class="box part" hidden>
+          <div class="line">
+            <h2>Команда исследования</h2>
+            <span class="tag" id="modelName"></span>
+          </div>
+          <p class="muted" id="memory"></p>
+          <div id="voices"></div>
+          <h3>Общая память</h3>
+          <div class="scroll" id="topics"></div>
+          <p class="muted note">
+            Агентам доступны итоги обучения и предыдущие решения. Результаты
+            следующих месяцев в память отбора не передаются. Список слабых
+            параметров обновляется за семь выпусков.
+          </p>
+        </section>
+        <section id="archive" class="box part" hidden>
+          <h2>Котировки и границы проверки</h2>
+          <p class="muted">Binance Vision · январь–ноябрь 2026 · UTC</p>
+          <div class="scroll" id="sources"></div>
+          <p class="note" id="timeline"></p>
+          <p class="muted note">
+            Используются закрытые свечи 5 мин, 15 мин, 1 ч, 4 ч и 1 день.
+            Маркировочные цены за 29 июня восстановлены из дневного архива
+            Binance с проверкой контрольной суммы. Поддерживающая маржа 1% —
+            допущение симулятора.
+          </p>
+          <details>
+            <summary>Контрольные суммы снимков</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
