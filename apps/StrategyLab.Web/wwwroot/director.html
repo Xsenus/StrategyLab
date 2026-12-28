@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · ИИ-директор</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="director.css" />
+    <script defer src="director.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html">Симулятор</a
+          ><a href="director.html" aria-current="page">Директор</a>
+        </nav>
+        <div class="right muted">Дневные свечи · UTC</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>ИИ-директор лаборатории</h1>
+          <p class="muted" id="calendar">
+            Ежедневное исследование · Виртуальный счёт
+          </p>
+        </div>
+        <div class="actions">
+          <label
+            >Выпуск
+            <select id="issue" disabled>
+              <option value="">Последний</option>
+            </select></label
+          >
+          <button id="reload">Обновить</button
+          ><button class="primary" disabled id="startDay">
+            Запустить за сегодня
+          </button>
+        </div>
+      </div>
+      <div id="loading" role="status">Загружаем выпуск…</div>
+      <section class="box" id="blank" hidden>
+        <h2>Пока нет выпусков</h2>
+        <p>
+          Запустите исследование. Первый расчёт загрузит историю и подготовит
+          виртуальный счёт. Повторный запуск в тот же день откроет сохранённый
+          результат.
+        </p>
+      </section>
+      <div id="report" hidden>
+        <div class="layout">
+          <section class="box" id="decision">
+            <div class="line">
+              <h2>План исследования</h2>
+              <span id="planner" class="tag"></span>
+            </div>
+            <p class="headline" id="goal"></p>
+            <p id="method" class="muted"></p>
+            <div id="funnel"></div>
+          </section>
+          <section class="box">
+            <div class="line">
+              <h2>Разбор результатов</h2>
+              <span id="reviewer" class="tag"></span>
+            </div>
+            <p id="finding" class="headline"></p>
+            <p id="next"></p>
+            <div id="rejections" class="facts"></div>
+          </section>
+        </div>
+        <div class="line tabsRow">
+          <div class="switch" role="group" aria-label="Раздел выпуска">
+            <button data-tab="checks">Проверки</button
+            ><button data-tab="front">Эволюция</button
+            ><button data-tab="paper">Виртуальный счёт</button>
+          </div>
+          <button class="link" id="download">Скачать выпуск JSON</button>
+        </div>
+        <div id="checks">
+          <section class="box">
+            <div class="line">
+              <h2>Проверка на следующих месяцах</h2>
+              <span id="passed" class="muted"></span>
+            </div>
+            <p class="muted note">
+              Для каждой проверки обучение завершается до первого дня теста.
+              Стартовый капитал каждого окна — 10 000 USDT.
+            </p>
+            <div id="holdouts"></div>
+            <p id="footnote" class="muted note"></p>
+          </section>
+          <section class="box">
+            <div class="line">
+              <h2>Длинная история BTC/USD</h2>
+              <span class="muted">Bitstamp · 2012–2020</span>
+            </div>
+            <p class="muted note">
+              Отдельный годовой контроль. Правило держит BTC при закрытии выше
+              средней за 60 дней. График сравнивает его с удержанием по годам.
+            </p>
+            <div class="legend">
+              <span>Средняя 60 дней</span><span>Удержание</span>
+            </div>
+            <div id="years"></div>
+            <p class="muted note">
+              Первый год начинается после прогрева. Каждый год стартует без
+              открытых позиций. Шкала длины логарифмическая, значения показаны в
+              процентах.
+            </p>
+          </section>
+        </div>
+        <div id="front" hidden>
+          <section class="box">
+            <div class="line">
+              <h2>Фронт Парето · NSGA-II</h2>
+              <label
+                >Обучение
+                <select id="window"></select
+              ></label>
+            </div>
+            <p class="muted note">
+              В финальной популяции нет другого допустимого варианта, который
+              улучшает одну из трёх целей без ухудшения остальных. Устойчивость
+              равна доходности худшей из четырёх последовательных частей
+              обучения.
+            </p>
+            <div id="families" class="facts"></div>
+            <div id="pareto"></div>
+            <p id="evolutionNote" class="muted note"></p>
+          </section>
+        </div>
+        <div id="paper" hidden>
+          <section class="box">
+            <div class="line">
+              <h2>Дневной виртуальный счёт</h2>
+              <span class="tag" id="lastClose"></span>
+            </div>
+            <div id="ledger" class="facts"></div>
+            <h3 id="activeRule"></h3>
+            <p id="activeDescription"></p>
+            <p class="muted note" id="statusText"></p>
+            <div id="targets"></div>
+          </section>
+          <section class="box">
+            <h2>Сравнение кандидатов</h2>
+            <p class="muted note">
+              Резервные стратегии торгуют на отдельных виртуальных счетах.
+              Сравниваются одни и те же десять последних закрытий.
+            </p>
+            <div id="pool"></div>
+            <details>
+              <summary>Когда меняется стратегия</summary>
+              <p>
+                После 10 дней под наблюдением положительный кандидат может
+                заменить убыточную стратегию, если опережает её на 3 п. п. за 10
+                дней. При отсутствии сделок с назначения и открытых позиций
+                замена возможна через 20 дней. При снижении капитала на 10% от
+                локального пика выбирается готовый резерв или USDT. Повторное
+                назначение снятого правила блокируется на 20 шагов. Капитал при
+                смене не обнуляется.
+              </p>
+            </details>
+          </section>
+          <section class="box">
+            <h2>Журнал решений</h2>
+            <div id="switches"></div>
+          </section>
+          <section class="box">
+            <h2>Последние исполнения</h2>
+            <div id="fills"></div>
+          </section>
+        </div>
+        <section class="box">
+          <div class="line">
+            <h2>Данные и воспроизводимость</h2>
+            <span class="muted" id="coverage"></span>
+          </div>
+          <div id="sources"></div>
+          <p class="note">
+            Семь пар к USDT · ADA, BNB, BTC, ETH, LTC, TRX, XRP. Сигнал
+            исполняется на следующем закрытии при наличии торгов. Комиссия
+            0,10%, проскальзывание 0,05%, условный заём 0,02% в сутки. Частичное
+            исполнение пары возможно.
+          </p>
+          <p class="muted note">
+            Повторные исследования используют те же периоды разработки. Данные
+            2021–2025 годов исключены. Операции виртуальные. Исторические
+            результаты не гарантируют будущей доходности.
+          </p>
+          <details>
+            <summary>Сверка выпуска и снимка</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
