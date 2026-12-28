@@ -62,3 +62,7 @@ class ForwardView(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js required for browser logic")
     def test_filters_and_paper_costs(self):
         subprocess.run(["node", TESTS / "forward_view.cjs"], check=True, timeout=20)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser logic")
+    def test_morning_studies_and_partial_failure(self):
+        subprocess.run(["node", TESTS / "morning_studies.cjs"], check=True, timeout=20)
