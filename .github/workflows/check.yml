@@ -41,6 +41,8 @@ jobs:
       - run: node --check apps/StrategyLab.Web/wwwroot/study.js
       - run: node --check apps/StrategyLab.Web/wwwroot/language.js
       - run: node --check apps/StrategyLab.Web/wwwroot/evolution.js
+      - run: node --check apps/StrategyLab.Web/wwwroot/evolution-controls.js
+      - run: node --check apps/StrategyLab.Web/wwwroot/intraday.js
       - run: node --check src/paper_view.js
       - run: node --check src/lab_view.js
       - run: node --check src/lab_comparison.js
