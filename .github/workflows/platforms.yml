@@ -36,7 +36,7 @@ jobs:
           - os: windows-2025
             suite: Windows model isolation
             modules: >-
-              test_model_owner test_model_windows test_profile_allocation
+              test_model_owner test_model_windows test_profile_allocation test_language_owner
               test_queued_model test_model_loopback
           - os: windows-2025
             suite: Windows grid and recovery

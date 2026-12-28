@@ -42,6 +42,16 @@ foreach($start in '2020-02-28T19:00:00Z','2020-02-29T02:00:00+07:00','2020-02-29
 }
 $owner.UserId='S-1-5-21-123'
 Check-Expected $true
+$owner.UserId='operator'
+Check-Expected $false
+if ($IsWindows) {
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $owner.UserId=($identity.Name -split '\\')[-1]
+    $sid=[Security.Principal.NTAccount]::new($owner.UserId).Translate([Security.Principal.SecurityIdentifier])
+    $actual=Test-LabNightTask $task $PWD $exe $identity.Name $identity.User.Value
+    if ($actual -ne ($sid.Value -eq $identity.User.Value)) {throw 'Short name resolution'}
+    if (Test-LabNightTask $task $PWD $exe $identity.Name 'S-1-5-21-123') {throw 'Unverified account'}
+}
 $owner.UserId='LAB\operator'
 foreach($case in @(
     @('StartWhenAvailable',$false), @('MultipleInstances','Parallel'), @('MultipleInstances','Queue'),

@@ -138,10 +138,19 @@ if (check || access != RegistryAccess.Success)
     await app.DisposeAsync();
     return;
 }
+var language = new LanguageStudy(paths, gate, test);
 if (args.Contains("--nightly"))
 {
     var worker = ActivatorUtilities.CreateInstance<Runner>(app.Services);
+    var day = Nightly.Today();
     Environment.ExitCode = await Nightly.Run(registry, paths, worker, gate);
+    if (Environment.ExitCode == 0 && language.Enabled && Nightly.Today() == day
+        && await registry.State(Nightly.ForDay(day).Id, CancellationToken.None) == "completed"
+        && !await gate.IsStopped() && !await language.Start(CancellationToken.None))
+    {
+        Console.Error.WriteLine("LANGUAGE_STUDY_FAILED");
+        Environment.ExitCode = 7;
+    }
     await app.DisposeAsync();
     return;
 }
@@ -170,6 +179,13 @@ app.Use(async (ctx, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapStudyApi(paths, registry);
+app.MapGet("/api/language", () => language.State());
+app.MapPost("/api/language", async () =>
+{
+    if (!language.Enabled || await gate.IsStopped()) return Results.Conflict();
+    _ = language.Start(app.Lifetime.ApplicationStopping);
+    return Results.Accepted();
+});
 app.MapGet("/api/state", async () =>
 {
     var day = Nightly.Today();
@@ -197,3 +213,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
+await language.Drain();
