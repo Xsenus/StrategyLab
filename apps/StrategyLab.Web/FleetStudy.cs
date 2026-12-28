@@ -33,9 +33,40 @@ sealed class FleetStudy(Storage storage, QueueGate gate, bool test, Cancellation
     static JsonElement Parse(byte[] bytes) =>
         JsonElement.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
 
-    public IResult State(string symbols, string frame)
+    public IResult Sessions()
     {
-        if (!Valid(symbols, frame)) return Results.BadRequest();
+        var items = new List<object>();
+        var folder = Path.Combine(root, "paper");
+        if (test || !Directory.Exists(folder)) return Results.Ok(items);
+        Regular(root);
+        Regular(folder);
+        foreach (var directory in new DirectoryInfo(folder).EnumerateDirectories()
+            .Where(d => Storage.IsDigest(d.Name) && !d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            .OrderByDescending(d => d.LastWriteTimeUtc).Take(100))
+        {
+            try
+            {
+                var data = Parse(EvolutionStudy.Read(directory.FullName, "status.json", 512 * 1024));
+                if (data.GetProperty("study").GetString() != directory.Name ||
+                    data.GetProperty("session").ValueKind != JsonValueKind.Object) continue;
+                var entry = data.GetProperty("session");
+                var symbols = string.Join("-", entry.GetProperty("assets").EnumerateArray().Select(a => a.GetString()));
+                var frame = entry.GetProperty("frame").GetString();
+                if (frame != null && Valid(symbols, frame))
+                    items.Add(new { digest = directory.Name, symbols, frame, startedMs = entry.GetProperty("startedMs").GetInt64() });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
+                or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+            {
+                // A missing or malformed summary should not hide other sessions.
+            }
+        }
+        return Results.Ok(items);
+    }
+
+    public IResult State(string symbols, string frame, string? study)
+    {
+        if (!Valid(symbols, frame) || (study != null && !Storage.IsDigest(study))) return Results.BadRequest();
         var key = symbols + "-" + frame;
         string? digest = null;
         JsonElement? report = null;
@@ -44,7 +75,7 @@ sealed class FleetStudy(Storage storage, QueueGate gate, bool test, Cancellation
             Regular(root);
             try
             {
-                digest = Encoding.ASCII.GetString(EvolutionStudy.Read(Path.Combine(root, "latest"), key, 64));
+                digest = study ?? Encoding.ASCII.GetString(EvolutionStudy.Read(Path.Combine(root, "latest"), key, 64));
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
@@ -52,15 +83,19 @@ sealed class FleetStudy(Storage storage, QueueGate gate, bool test, Cancellation
             {
                 if (!Storage.IsDigest(digest)) throw new InvalidDataException();
                 var studies = Path.Combine(root, "studies");
+                if (study != null && !File.Exists(Path.Combine(studies, digest, "report.json"))) return Results.NotFound();
                 Regular(studies);
                 var raw = EvolutionStudy.Read(Path.Combine(studies, digest), "report.json", 3 * 1024 * 1024);
                 if (Convert.ToHexStringLower(SHA256.HashData(raw)) != digest) throw new InvalidDataException();
                 var data = Parse(raw);
                 var plan = data.GetProperty("plan");
-                if (plan.GetProperty("schema").GetString() != "fleet-walk-v1" ||
-                    plan.GetProperty("frame").GetString() != frame ||
-                    !plan.GetProperty("assets").EnumerateArray().Select(x => x.GetString()).SequenceEqual(symbols.Split('-'))
-                    || data.GetProperty("folds").GetArrayLength() != 3)
+                if (plan.GetProperty("frame").GetString() != frame ||
+                    !plan.GetProperty("assets").EnumerateArray().Select(x => x.GetString()).SequenceEqual(symbols.Split('-')))
+                {
+                    if (study != null) return Results.BadRequest();
+                    throw new InvalidDataException();
+                }
+                if (plan.GetProperty("schema").GetString() != "fleet-walk-v1" || data.GetProperty("folds").GetArrayLength() != 3)
                     throw new InvalidDataException();
                 report = data;
             }

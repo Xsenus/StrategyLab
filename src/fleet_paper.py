@@ -24,6 +24,10 @@ ARMS = ("portfolio", "observation", "equal")
 SCHEMA = "fleet-paper-v1"
 
 
+class SessionLimit(ValueError):
+    """The next closed batch cannot be committed in this session."""
+
+
 def now_ms():
     return time.time_ns() // 1_000_000
 
@@ -154,7 +158,7 @@ class Paper:
         if not count:
             return False
         if self.last is not None and self.count + count > MAX_STEPS:
-            raise ValueError("PAPER_LIMIT")
+            raise SessionLimit("PAPER_LIMIT")
         self._join(batch)
         paths = fleet.signals(self.history, self.model, WARMUP - 1)
         raw = compact(self._apply(batch, paths))
@@ -275,6 +279,8 @@ def run(root, study, *, watch=False, fresh=False):
                     engine.commit(batch)
                     prices = quotes.ticker(engine.assets)
                     info = status(directory, engine, prices=prices)
+                except SessionLimit:
+                    return status(directory, engine, error="PAPER_LIMIT")
                 except quotes.QuoteError as exc:
                     if exc.retry_after:
                         delay = max(delay, exc.retry_after)

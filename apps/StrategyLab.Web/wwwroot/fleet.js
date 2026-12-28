@@ -200,6 +200,31 @@ function rule() {
       "muted",
     ),
   );
+  const leader = m.leaders?.[coin];
+  if (leader) {
+    const detail = node("details");
+    detail.append(
+      node(
+        "summary",
+        "Наблюдение · №" +
+          leader.id +
+          " · " +
+          pct(m.observation.weightsBps[coin] / 100),
+      ),
+      node(
+        "p",
+        leader.rule.family +
+          " · доход " +
+          pct(leader.metrics.netPct) +
+          " · издержки ×2 " +
+          pct(leader.metrics.stressPct),
+      ),
+      node("p", "Вход · " + leader.rule.entry),
+      node("p", "Выход · " + leader.rule.exit),
+      node("p", leader.rule.risk),
+    );
+    $("rules").append(detail);
+  }
 }
 function allocation() {
   const { plan } = state.report,
@@ -309,6 +334,48 @@ function study() {
   );
   allocation();
 }
+let savedSessions = [];
+function listSessions(items) {
+  const pinned = url.searchParams.get("study") || "";
+  if (
+    JSON.stringify(items) !== JSON.stringify(savedSessions) ||
+    $("sessions").value !== pinned
+  ) {
+    savedSessions = items;
+    const options = items.map(
+      (item) =>
+        new Option(
+          item.symbols +
+            " · " +
+            item.frame +
+            " · " +
+            utc(item.startedMs) +
+            " · " +
+            item.digest.slice(0, 10),
+          item.digest,
+        ),
+    );
+    if (pinned && !items.some((item) => item.digest === pinned))
+      options.push(new Option("Сохранённый · " + pinned.slice(0, 10), pinned));
+    $("sessions").replaceChildren(
+      new Option("Последний расчёт", ""),
+      ...options,
+    );
+    $("sessions").value = pinned;
+  }
+  $("sessionsLabel").hidden = !items.length && !pinned;
+}
+function openSession(digest) {
+  const item = savedSessions.find((s) => s.digest === digest);
+  if (item) {
+    for (const checkbox of $("assets").querySelectorAll("input"))
+      checkbox.checked = item.symbols.split("-").includes(checkbox.value);
+    $("frame").value = item.frame;
+    paper = true;
+    url.searchParams.set("study", item.digest);
+  } else url.searchParams.delete("study");
+  navigate(true, true);
+}
 function monitoring() {
   const watching = state.watching;
   const active = !!watching && watching === state.digest;
@@ -319,11 +386,23 @@ function monitoring() {
       "Уже работает другой симулятор · " + watching.slice(0, 12),
     );
   $("toggleLive").disabled =
-    busy || !state.enabled || !snapshot || (!!watching && !active);
+    busy ||
+    !state.enabled ||
+    !snapshot ||
+    (!!watching && !active) ||
+    (!active &&
+      ["FLEET_LAG", "FLEET_FUTURE", "PAPER_LIMIT"].includes(
+        snapshot.status?.error,
+      )) ||
+    (!active && !state.report?.model.leaders);
+  $("openOther").hidden = !savedSessions.some((s) => s.digest === watching);
   $("stopOther").disabled = busy;
   $("fresh").disabled = busy;
   $("fresh").hidden =
-    !!watching || !state.enabled || !snapshot?.status?.session;
+    !!watching ||
+    !state.enabled ||
+    !snapshot?.status?.session ||
+    !state.report?.model.leaders;
   put(
     "toggleLive",
     active
@@ -343,23 +422,25 @@ function ledger() {
     status?.error,
   );
   const stale = status && Date.now() - status.checkedMs > 60000;
-  const text = terminal
-    ? "Достигнут лимит или нарушена хронология. Нужна новая сессия."
-    : snapshot.failed
-      ? "Процесс остановлен с ошибкой. Проверьте журнал."
-      : status?.error
-        ? "Нет свежей котировки · " +
-          status.error +
-          (active && status.retryAt
-            ? " · повтор после " + utc(status.retryAt)
-            : "")
-        : active
-          ? s
-            ? "Наблюдение включено · обновление цен примерно каждые 15 секунд"
-            : "Подготовка истории и проверка данных…"
-          : s
-            ? "Наблюдение остановлено. Показано сохранённое состояние."
-            : "При запуске будут загружены 240 закрытых свечей. Первое исполнение возможно на следующем закрытии.";
+  const text = !state.report.model.leaders
+    ? "Архив предыдущей версии. Для запуска выберите новый расчёт."
+    : terminal
+      ? "Достигнут лимит или нарушена хронология. Нужна новая сессия."
+      : snapshot.failed
+        ? "Процесс остановлен с ошибкой. Проверьте журнал."
+        : status?.error
+          ? "Нет свежей котировки · " +
+            status.error +
+            (active && status.retryAt
+              ? " · повтор после " + utc(status.retryAt)
+              : "")
+          : active
+            ? s
+              ? "Наблюдение включено · обновление цен примерно каждые 15 секунд"
+              : "Подготовка истории и проверка данных…"
+            : s
+              ? "Наблюдение остановлено. Показано сохранённое состояние."
+              : "При запуске будут загружены 240 закрытых свечей. Первое исполнение возможно на следующем закрытии.";
   put("liveState", text + (stale && active ? " Цены устарели." : ""));
   $("liveState").classList.toggle(
     "loss",
@@ -547,8 +628,13 @@ async function load(force = false) {
   }
   try {
     if (force || !state || state.running || !paper || !state.digest) {
-      const data = await request(path());
+      const pin = url.searchParams.get("study");
+      const [data, items] = await Promise.all([
+        request(path() + (pin ? "?study=" + encodeURIComponent(pin) : "")),
+        request("/api/fleet-sessions"),
+      ]);
       if (current !== sequence) return;
+      listSessions(items);
       const changed = data.digest !== state?.digest;
       if (changed) {
         snapshot = null;
@@ -560,6 +646,14 @@ async function load(force = false) {
     if (paper && state.digest) {
       const data = await request(livePath(state.digest));
       if (current !== sequence) return;
+      if (
+        data.status?.session &&
+        !savedSessions.some((s) => s.digest === state.digest)
+      ) {
+        const items = await request("/api/fleet-sessions");
+        if (current !== sequence) return;
+        listSessions(items);
+      }
       snapshot = data;
       state.watching = data.watching;
     }
@@ -587,6 +681,10 @@ async function command(endpoint) {
   let error;
   try {
     await request(endpoint, true);
+    if (endpoint.startsWith("/api/fleet/")) {
+      url.searchParams.delete("study");
+      history.replaceState(null, "", url);
+    }
   } catch (err) {
     error = err.message;
   }
@@ -595,7 +693,8 @@ async function command(endpoint) {
   await load(true);
   if (error) put("message", error);
 }
-function navigate(changed = false) {
+function navigate(changed = false, keepStudy = false) {
+  if (changed && !keepStudy) url.searchParams.delete("study");
   url.searchParams.set("assets", assets().join("-"));
   url.searchParams.set("frame", $("frame").value);
   url.hash = paper ? "paper" : "";
@@ -637,6 +736,8 @@ choices("accounts", arms, (k) => {
   ledger();
 });
 $("windowSelect").onchange = allocation;
+$("sessions").onchange = () => openSession($("sessions").value);
+$("openOther").onclick = () => openSession(state.watching);
 $("frame").onchange = () => navigate(true);
 $("trials").oninput = quota;
 $("researchTab").onclick = () => {

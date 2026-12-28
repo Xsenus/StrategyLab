@@ -79,13 +79,20 @@
       </form>
       <div class="line noticeRow">
         <p class="muted" id="message" role="status">Загрузка…</p>
+        <label id="sessionsLabel" hidden
+          >Отчёт
+          <select id="sessions">
+            <option value="">Последний расчёт</option>
+          </select>
+        </label>
         <button type="button" class="link" id="download" hidden>
           Скачать JSON
         </button>
       </div>
       <div id="active" hidden>
         <span id="activeText"></span
-        ><button id="stopOther">Остановить наблюдение</button>
+        ><button id="openOther">Открыть счёт</button>
+        <button id="stopOther">Остановить наблюдение</button>
       </div>
       <div id="research" hidden>
         <div class="line studyHead">

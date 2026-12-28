@@ -121,6 +121,9 @@ def train(history, config, index):
     for asset, row in result["winners"].items():
         m = row["metrics"]
         merit[asset] = m["stressPct"] / (1 + m["ddPct"]) if row["eligible"] else 0.0
+        row["rule"] = rules.describe(row["gene"])
+    for asset, row in result["leaders"].items():
+        m = row["metrics"]
         # Separate paper control. Observe even a rejected rule without ever
         # admitting it to the selected portfolio or giving it real money.
         diagnostic[asset] = min(4, m["cycles"]) / (
@@ -157,8 +160,10 @@ def signals(history, model, start):
         raw = features.targets(row["gene"], start=start)
         orders[a] = [(1 if t >= 0 else -1) * (abs(t) * bps // 10000) for t in raw]
         watch = model["observation"]["weightsBps"][a]
+        leader = model["leaders"][a]
+        unfiltered = features.targets(leader["gene"], start=start)
         observation[a] = [
-            (1 if t >= 0 else -1) * (abs(t) * watch // 10000) for t in raw
+            (1 if t >= 0 else -1) * (abs(t) * watch // 10000) for t in unfiltered
         ]
         states[a] = features.states
     return orders, observation, states

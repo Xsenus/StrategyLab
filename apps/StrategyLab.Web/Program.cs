@@ -182,6 +182,7 @@ app.MapStudyApi(paths, registry);
 var evolution = new EvolutionStudy(paths, gate, test);
 var fleet = new FleetStudy(paths, gate, test, app.Lifetime.ApplicationStopping);
 app.MapGet("/api/fleet/{symbols}/{frame}", fleet.State);
+app.MapGet("/api/fleet-sessions", fleet.Sessions);
 app.MapPost("/api/fleet/{symbols}/{frame}/{trials:int}/{seed:int}", fleet.Research);
 app.MapGet("/api/fleet-live/{digest}", fleet.Paper);
 app.MapPost("/api/fleet-live/{digest}/{command}", fleet.Control);

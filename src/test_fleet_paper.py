@@ -44,6 +44,10 @@ def report():
                 a: dict(eligible=True, gene=list(rules.spawn(rng, "trend")))
                 for a in ASSETS
             },
+            leaders={
+                a: dict(eligible=False, gene=list(rules.spawn(rng, "short")))
+                for a in ASSETS
+            },
             allocation=weights,
             observation=weights,
         ),
@@ -135,6 +139,19 @@ class PaperTests(unittest.TestCase):
             b = paper.run(self.root, STUDY)
             self.assertEqual(a["session"], b["session"])
             self.assertGreater(a["marks"]["equal"], b["marks"]["equal"])
+
+    def test_catchup_beyond_limit_sets_terminal_status_without_partial_fills(self):
+        with (
+            patch.object(paper.fleet, "read", return_value=report()),
+            patch.object(paper, "MAX_STEPS", 2),
+            patch.object(quotes, "poll", side_effect=[pack(0, 240), pack(3, 3)]),
+            patch.object(quotes, "ticker", return_value=dict.fromkeys(ASSETS, 10000)),
+        ):
+            initial = paper.run(self.root, STUDY)
+            final = paper.run(self.root, STUDY, watch=True)
+            self.assertEqual(final["error"], "PAPER_LIMIT")
+            self.assertEqual(initial["session"], final["session"])
+            self.assertEqual(paper.pointer(self.folder), initial["session"]["head"])
 
     def test_rate_pause_outlives_worker(self):
         with (

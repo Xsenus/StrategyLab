@@ -117,16 +117,20 @@ def search(assets, evaluate, seed, budget):
         trial(max(eligible, key=lambda k: _priority(pools[k])), "adaptive")
 
     best = {}
+    leaders = {}
     counts = {}
     for asset in assets:
         rows = [r for r in trace if r["asset"] == asset]
         winner = max(rows, key=_rank)
         best[asset] = dict(**winner, eligible=deployable(winner))
+        leader = max(rows, key=lambda r: r["score"])
+        leaders[asset] = dict(**leader, eligible=deployable(leader))
         counts[asset] = {f: len(pools[asset, f]) for f in FAMILIES}
     return dict(
         evaluated=len(trace),
         adaptive=total - len(pools) * (PILOT + 1),
         counts=counts,
         winners=best,
+        leaders=leaders,
         trials=trace,
     )

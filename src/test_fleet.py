@@ -77,6 +77,31 @@ class FleetTest(unittest.TestCase):
                         result["trials"][parent - 1]["asset"], row["asset"]
                     )
 
+    def test_observation_uses_top_score_even_when_profit_filter_rejects_it(self):
+        def metric(asset, gene):
+            short = gene[0] == "short"
+            return dict(
+                netPct=10 if short else 2,
+                stressPct=-1 if short else 1,
+                ddPct=1,
+                fills=12,
+                cycles=6,
+            )
+
+        model = budget.search(["BTC", "SOL"], metric, 7, 12)
+        self.assertFalse(model["leaders"]["BTC"]["eligible"])
+        self.assertTrue(model["winners"]["BTC"]["eligible"])
+        model["allocation"] = {"weightsBps": {"BTC": 3000, "SOL": 3000}}
+        model["observation"] = {"weightsBps": {"BTC": 2000, "SOL": 2000}}
+
+        def targets(gene, *, start):
+            return [-5000 if gene[0] == "short" else 5000]
+
+        with patch.object(fleet.rules.Features, "targets", side_effect=targets):
+            portfolio, observed, _ = fleet.signals(market(), model, 0)
+        self.assertEqual(portfolio["BTC"], [1500])
+        self.assertEqual(observed["BTC"], [-1000])
+
     def test_input_rejected_before_sync(self):
         with patch.object(fleet.market, "sync") as net:
             for names in (["BTC"], ["BTC", "BTC"], ["ETH", "BAD"]):
