@@ -35,18 +35,21 @@ def configure(snapshots, seed, population, generations):
     return body, plans
 
 
+def check_markets(root, snapshots):
+    for symbol in lab.SYMBOLS:
+        try:
+            lab.load(root, symbol, snapshots[symbol], "1d")
+        except INPUT_ERRORS as err:
+            raise BatchError("MARKET_INVALID", symbol) from err
+
+
 def prepare(root, source, seed, population, generations):
     raw = bounded_bytes(source, 4096, "SNAPSHOTS_SIZE")
     snapshots = json.loads(raw, object_pairs_hook=unique_object)
     body, plans = configure(snapshots, seed, population, generations)
     pin = sha(body)
     folder = root / "evolution"
-    # Check all six immutable local releases before committing any work.
-    for symbol in lab.SYMBOLS:
-        try:
-            lab.load(root, symbol, snapshots[symbol], "1d")
-        except INPUT_ERRORS as err:
-            raise BatchError("MARKET_INVALID", symbol) from err
+    check_markets(root, snapshots)
     with lab.locked(folder):
         store(folder, folder / "batches" / pin / "input", {"batch.json": body})
     return dict(status="BATCH_PLANNED", batchSha256=pin, studies=len(plans),
@@ -179,15 +182,54 @@ def calculate(root, batch, i, plan, deadline):
     store(folder, batch / "parts" / f"{i + 1:02}", {"digest": digest.encode("ascii")})
 
 
+def progress_pins(pin, index):
+    # A backup can legitimately contain more completed studies than an
+    # earlier receipt. Bind each prefix to both the batch and report order.
+    reports = [json.loads(row)["digest"] for row in index.splitlines()]
+    for size in range(len(reports) + 1):
+        yield sha(compact(dict(schema="batch-progress-v1", batch=pin, reports=reports[:size])))
+
+
+def check_progress(pin, index, expected):
+    if expected is not None and require_id(expected) not in progress_pins(pin, index):
+        raise BatchError("PROGRESS_MISMATCH")
+
+
+def audit(root, pin, expected=None):
+    """Check all six local snapshots and reproduce only committed studies."""
+    folder = root / "evolution"
+    batch = folder / "batches" / require_id(pin)
+    plans = read_plans(batch, pin)
+    before = checkpoint(folder, batch, plans)
+    count, index, ready = before
+    check_progress(pin, index, expected)
+    check_markets(root, {p["symbol"]: p["snapshot"] for p in plans})
+    for i, row in enumerate(index.splitlines()):
+        try:
+            lab.replay(root, json.loads(row)["digest"])
+        except INPUT_ERRORS as err:
+            raise BatchError("REPLAY_FAILED", *CELLS[i]) from err
+    if read_plans(batch, pin) != plans or checkpoint(folder, batch, plans) != before:
+        raise BatchError("CHECKPOINT_CHANGED")
+    result = progress(pin, count, 0, ready, index)
+    return dict(result, status="BATCH_AUDITED", accepted=False,
+                verifiedStudies=count, verifiedMarkets=len(lab.SYMBOLS))
+
+
 def progress(pin, completed, computed, ready, index):
+    next_study = None
+    if completed < len(CELLS):
+        symbol, frame = CELLS[completed]
+        next_study = dict(symbol=symbol, frame=frame)
     return dict(
         status="BATCH_COMPLETE" if ready else "BATCH_PENDING",
         batchSha256=pin, completed=completed, computed=computed, remaining=len(CELLS) - completed,
         indexSha256=sha(index) if ready else None,
+        progressSha256=list(progress_pins(pin, index))[-1], nextStudy=next_study,
     )
 
 
-def resume(root, pin, limit=None, *, seconds=None):
+def resume(root, pin, limit=None, *, seconds=None, expected=None):
     if seconds is not None and (type(seconds) is not int or not 1 <= seconds <= 900):
         raise BatchError("TIME_CONFIG")
     deadline = None if seconds is None else time.monotonic() + seconds
@@ -196,11 +238,13 @@ def resume(root, pin, limit=None, *, seconds=None):
     plans = read_plans(batch, pin)
     if limit is None:
         count, index, ready = checkpoint(folder, batch, plans)
+        check_progress(pin, index, expected)
         return progress(pin, count, 0, ready, index)
     if type(limit) is not int or not 1 <= limit <= len(plans):
         raise BatchError("LIMIT")
     with lab.locked(folder):
         start, prefix, _ = checkpoint(folder, batch, plans)
+        check_progress(pin, prefix, expected)
         end = min(start + limit, len(plans))
         for i in range(start, end):
             try:
@@ -226,9 +270,10 @@ def main(argv=None):
     plan.add_argument("--seed", type=int, default=lab.DEFAULT_SEED)
     plan.add_argument("--population", type=int, default=8)
     plan.add_argument("--generations", type=int, default=3)
-    for name in ("run", "status"):
+    for name in ("run", "status", "audit"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("batch", help="Batch SHA-256 printed by plan")
+        command.add_argument("--expect", help="Previously recorded progressSha256 for this batch")
         if name == "run":
             command.add_argument("--limit", type=int, default=1)
             command.add_argument("--seconds", type=int, help="Shared calculation budget, 1 to 900 seconds")
@@ -237,9 +282,11 @@ def main(argv=None):
         if args.action == "plan":
             result = prepare(args.root, args.snapshots, args.seed, args.population, args.generations)
         elif args.action == "run":
-            result = resume(args.root, args.batch, args.limit, seconds=args.seconds)
+            result = resume(args.root, args.batch, args.limit, seconds=args.seconds, expected=args.expect)
+        elif args.action == "audit":
+            result = audit(args.root, args.batch, args.expect)
         else:
-            result = resume(args.root, args.batch)
+            result = resume(args.root, args.batch, expected=args.expect)
     except BatchError as err:
         print("BATCH_FAILED", *err.args, file=sys.stderr)
         return 2
