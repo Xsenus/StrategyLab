@@ -45,6 +45,7 @@ jobs:
       - run: node --check apps/StrategyLab.Web/wwwroot/intraday.js
       - run: node --check apps/StrategyLab.Web/wwwroot/capital.js
       - run: node --check apps/StrategyLab.Web/wwwroot/fleet.js
+      - run: node --check apps/StrategyLab.Web/wwwroot/director.js
       - run: node --check src/paper_view.js
       - run: node --check src/lab_view.js
       - run: node --check src/lab_comparison.js
