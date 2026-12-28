@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StrategyLab · Эволюция</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="evolution.css" />
+    <script defer src="evolution.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a>
+          <a href="./#runs">Запуски</a>
+          <a href="./#data">Данные</a>
+          <a href="language.html">Гипотезы</a>
+          <a href="evolution.html" aria-current="page">Эволюция</a>
+        </nav>
+        <div class="right muted">Binance Spot · UTC</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Эволюция стратегий</h1>
+          <p class="muted">
+            Walk-forward · 12 месяцев обучения перед каждым кварталом 2020 года
+          </p>
+        </div>
+        <button type="button" id="save" hidden>Скачать JSON</button>
+      </div>
+      <form class="box" id="controls">
+        <label
+          >Торговая пара<select id="asset">
+            <option>BTC/USDT</option>
+            <option>ETH/USDT</option>
+            <option>BNB/USDT</option>
+            <option>XRP/USDT</option>
+            <option>LTC/USDT</option>
+            <option>ADA/USDT</option>
+          </select></label
+        >
+        <label
+          >Таймфрейм<select id="frame">
+            <option value="1h">1 час</option>
+            <option value="4h" selected>4 часа</option>
+            <option value="1d">1 день</option>
+          </select></label
+        >
+        <label
+          >Зерно поиска<input
+            id="seed"
+            type="number"
+            min="0"
+            max="2147483647"
+            step="1"
+            value="7321"
+            required
+        /></label>
+        <div class="actions">
+          <button type="button" id="refresh">Обновить</button
+          ><button id="launch" class="primary" disabled>Запустить отбор</button>
+        </div>
+      </form>
+      <p id="notice" class="muted" role="status">Загружаем результаты…</p>
+      <div id="studyView" hidden>
+        <div class="workspace">
+          <section class="box comparison">
+            <h2>Доходность после комиссий</h2>
+            <div class="legend">
+              <span>Эволюция</span><span>Случайный поиск</span
+              ><span>Удержание</span>
+            </div>
+            <div id="chart" aria-hidden="true"></div>
+            <p id="conclusion"></p>
+            <div
+              id="results"
+              role="group"
+              aria-label="Показатели по кварталам, выберите квартал для разбора"
+            ></div>
+          </section>
+          <section class="box detail">
+            <div class="line">
+              <h2 id="quarter">Разбор квартала</h2>
+              <span id="edge"></span>
+            </div>
+            <div id="selection" aria-live="polite"></div>
+            <h3>Лидер каждого поколения</h3>
+            <div id="generations"></div>
+            <p class="muted">
+              Оценка за обучение учитывает доходность, просадку и число сделок.
+              Чем выше, тем лучше.
+            </p>
+          </section>
+        </div>
+        <section class="foot">
+          <h2>Как читать результаты</h2>
+          <p>
+            Каждый квартал начинается с одинаковой суммы в USDT. Позиции
+            оцениваются по последней цене. Проценты за кварталы нельзя
+            складывать. Заявка по сигналу исполняется при наличии торгов на
+            закрытии следующей свечи.
+          </p>
+          <p id="source"></p>
+          <p>
+            Это данные разработки. Повторный отбор на тех же датах повышает риск
+            переобучения. Результаты не подтверждают будущую доходность.
+          </p>
+          <details>
+            <summary>Идентификаторы для повторной проверки</summary>
+            <p id="snapshot"></p>
+            <p id="digest"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
