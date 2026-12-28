@@ -6,7 +6,6 @@ using StrategyLab.Data;
 // Local development only. Nothing in this experiment can enqueue validation jobs.
 sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
 {
-    readonly string folder = Path.Combine(storage.Root, "evolution");
     readonly object sync = new();
     Task<bool>? work;
     string? target;
@@ -14,6 +13,22 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
     public static bool Valid(string asset, string frame) =>
         asset is "BTC" or "ETH" or "BNB" or "XRP" or "LTC" or "ADA"
         && frame is "1h" or "4h" or "1d";
+
+    public static bool Valid(string asset, string frame, string through)
+    {
+        if (frame is not ("5m" or "15m" or "30m" or "1h" or "4h" or "1d")
+            || !DateOnly.TryParseExact(through + "-01", "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var end))
+            return false;
+        bool early = Valid(asset, "1h") || asset == "TRX";
+        if (end.Year == 2026 && end.Month >= (frame == "1d" ? 11 : 6) && end.Month <= 11)
+            return early || asset is "SOL" or "DOGE" or "LINK" or "AVAX" or "NEAR";
+        return early && end >= (frame == "1d" ? new DateOnly(2019, 5, 1) : new DateOnly(2018, 12, 1))
+            && end.Year <= 2020;
+    }
+
+    static string Key(string asset, string frame, string? through) =>
+        through is null ? $"{asset}-{frame}" : $"{asset}-{frame}-{through}";
 
     static byte[] Read(string directory, string name, int max)
     {
@@ -29,9 +44,10 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
         return bytes;
     }
 
-    public object State(string asset, string frame)
+    public object State(string asset, string frame, string? through = null)
     {
-        string key = $"{asset}-{frame}";
+        var folder = Path.Combine(storage.Root, through is null ? "evolution" : "intraday");
+        string key = Key(asset, frame, through);
         string? digest = null;
         JsonElement? report = null;
         if (!test && Directory.Exists(folder))
@@ -54,10 +70,11 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
                 try
                 {
                     var plan = parsed.GetProperty("plan");
-                    if (plan.GetProperty("schema").GetString() != "evolution-walk-v1"
+                    if (plan.GetProperty("schema").GetString() != (through is null ? "evolution-walk-v1" : "intraday-islands-v1")
+                        || (through != null && plan.GetProperty("through").GetString() != through)
                         || plan.GetProperty("symbol").GetString() != asset + "/USDT"
                         || plan.GetProperty("frame").GetString() != frame
-                        || parsed.GetProperty("folds").GetArrayLength() != 4)
+                        || parsed.GetProperty("folds").GetArrayLength() != (through is null ? 4 : 3))
                         throw new InvalidDataException();
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
@@ -73,13 +90,14 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
                 failed = target == key && work is { IsCompletedSuccessfully: true, Result: false } };
     }
 
-    public bool Start(string asset, string frame, int seed, CancellationToken stop)
+    public bool Start(string asset, string frame, int seed, CancellationToken stop, string? through = null)
     {
         lock (sync)
         {
-            if (test || !Valid(asset, frame) || seed < 0 || work is { IsCompleted: false }) return false;
-            target = $"{asset}-{frame}";
-            work = Execute(asset, frame, seed, stop);
+            if (test || !(through is null ? Valid(asset, frame) : Valid(asset, frame, through))
+                || seed < 0 || work is { IsCompleted: false }) return false;
+            target = Key(asset, frame, through);
+            work = Execute(asset, frame, seed, stop, through);
             return true;
         }
     }
@@ -89,7 +107,7 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
         lock (sync) return (Task?)work ?? Task.CompletedTask;
     }
 
-    async Task<bool> Execute(string asset, string frame, int seed, CancellationToken stop)
+    async Task<bool> Execute(string asset, string frame, int seed, CancellationToken stop, string? through)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
@@ -100,9 +118,14 @@ sealed class EvolutionStudy(Storage storage, QueueGate gate, bool test)
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
-                ArgumentList = { "-B", "-E", "-s", "-X", "utf8", "src/evolution.py", "--root", storage.Root,
+                ArgumentList = { "-B", "-E", "-s", "-X", "utf8", through is null ? "src/evolution.py" : "src/intraday.py", "--root", storage.Root,
                     "run", "--asset", asset, "--frame", frame, "--seed", seed.ToString(System.Globalization.CultureInfo.InvariantCulture) }
             };
+            if (through != null)
+            {
+                start.ArgumentList.Add("--through");
+                start.ArgumentList.Add(through);
+            }
             start.Environment.Clear();
             foreach (var key in new[] { "SystemRoot", "WINDIR", "TMP", "TEMP" })
                 if (Environment.GetEnvironmentVariable(key) is string value) start.Environment[key] = value;

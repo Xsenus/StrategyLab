@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>StrategyLab · Режимы рынка</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="evolution.css" />
+    <link rel="stylesheet" href="intraday.css" />
+    <script defer src="intraday.js"></script>
+    <script defer src="evolution-controls.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" alt="" width="33" height="33" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a>
+          <a href="./#runs">Запуски</a>
+          <a href="./#data">Данные</a>
+          <a href="language.html">Гипотезы</a>
+          <a href="evolution.html">Эволюция</a>
+          <a href="intraday.html" aria-current="page">Режимы</a>
+        </nav>
+        <div class="right muted">Binance Spot · UTC</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Режимы рынка</h1>
+          <p class="muted">
+            <span id="window"></span>
+          </p>
+        </div>
+        <button type="button" id="save" hidden>Скачать JSON</button>
+      </div>
+      <form class="box" id="controls">
+        <label
+          >Торговая пара<select id="asset">
+            <option>BTC/USDT</option>
+            <option>ETH/USDT</option>
+            <option>BNB/USDT</option>
+            <option>XRP/USDT</option>
+            <option>LTC/USDT</option>
+            <option>ADA/USDT</option>
+            <option selected>SOL/USDT</option>
+            <option>DOGE/USDT</option>
+            <option>LINK/USDT</option>
+            <option>AVAX/USDT</option>
+            <option>TRX/USDT</option>
+            <option>NEAR/USDT</option>
+          </select></label
+        >
+        <label
+          >Таймфрейм<select id="frame">
+            <option value="5m">5 минут</option>
+            <option value="15m" selected>15 минут</option>
+            <option value="30m">30 минут</option>
+            <option value="1h">1 час</option>
+            <option value="4h">4 часа</option>
+            <option value="1d">1 день</option>
+          </select></label
+        >
+        <label>Конец теста<select id="through"></select></label
+        ><label
+          >Зерно поиска<input
+            id="seed"
+            type="number"
+            min="0"
+            max="2147483647"
+            step="1"
+            value="7321"
+            required
+        /></label>
+        <div class="actions">
+          <button type="button" id="refresh">Обновить</button
+          ><button id="launch" class="primary" disabled>Запустить отбор</button>
+        </div>
+      </form>
+      <p id="notice" class="muted" role="status">Загружаем результаты…</p>
+
+      <div id="studyView" hidden>
+        <div class="workspace">
+          <section class="box market">
+            <div class="line">
+              <h2>Режимы по дням</h2>
+              <div id="months" role="group" aria-label="Месяц проверки"></div>
+            </div>
+            <p id="state" class="muted"></p>
+            <div id="daily" aria-hidden="true"></div>
+            <p class="muted caption">Доля свечей за день · UTC</p>
+            <div id="distribution"></div>
+            <details>
+              <summary>Доли по дням месяца</summary>
+              <ol id="breakdown"></ol>
+            </details>
+            <p class="muted note">
+              Вклад показывает, как изменилась стоимость портфеля за интервалы с
+              этим режимом, в процентных пунктах от начальной суммы.
+            </p>
+          </section>
+          <section class="box detail" aria-labelledby="month">
+            <div class="line">
+              <h2 id="month"></h2>
+              <span id="edge"></span>
+            </div>
+            <div id="selection" aria-live="polite"></div>
+            <div id="comparison"></div>
+            <p id="effect"></p>
+            <p id="quality" class="muted"></p>
+            <details>
+              <summary>Как шёл отбор</summary>
+              <div id="generations"></div>
+            </details>
+          </section>
+        </div>
+        <section class="box recap">
+          <h2>Три месяца вне обучения</h2>
+          <p id="conclusion"></p>
+          <div id="monthly"></div>
+        </section>
+        <section class="foot">
+          <h2>Как читать результаты</h2>
+          <p>
+            Лаборатория выбирает стратегию заново перед каждым месяцем проверки.
+            Фильтр режима может закрыть позицию. В строке «Без фильтра» показано
+            то же правило с тем же периодом при всех режимах рынка.
+          </p>
+          <p>
+            Для каждого интервала берём режим на закрытии предыдущей свечи.
+            Сигнал можно исполнить на следующем закрытии. После разрыва
+            детектору нужно 48 изменений цены. Каждый месяц начинается с 10 000
+            USDT, в конце открытая позиция оценивается по последней цене.
+          </p>
+          <p id="source"></p>
+          <p>
+            Данные разработки. Повторный поиск на этих датах повышает риск
+            переобучения. Доходность на истории не гарантирует будущих
+            результатов.
+          </p>
+          <details>
+            <summary>Идентификаторы для воспроизведения</summary>
+            <p id="snapshot"></p>
+            <p id="digest"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
