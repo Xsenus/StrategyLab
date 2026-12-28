@@ -36,6 +36,7 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore StrategyLab.slnx --locked-mode
       - run: dotnet build StrategyLab.slnx -c Release --no-restore
+      - run: pwsh -NoLogo -NoProfile -NonInteractive -File ./Set-DirectorSchedule.ps1 -Action Probe
       - run: node --check apps/StrategyLab.Web/wwwroot/app.js
       - run: node --check apps/StrategyLab.Web/wwwroot/validation-command.js
       - run: node --check apps/StrategyLab.Web/wwwroot/study.js

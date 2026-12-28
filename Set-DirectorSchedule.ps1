@@ -1,6 +1,7 @@
 # One independent daily job after the UTC candle closes. No database credentials.
 param([ValidateSet('Enable','Disable','Status','Run','Probe','Scheduled')][string]$Action = 'Status')
 $ErrorActionPreference = 'Stop'
+$windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $name = 'StrategyLab-Director'
 $marker = Join-Path $PSScriptRoot 'director.local.json'
 $assembly = Join-Path $PSScriptRoot 'apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll'
@@ -13,15 +14,17 @@ function Get-DirectorDataRoot {
     } elseif (Test-Path -LiteralPath $config) {
         (Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json).root
     } else { Join-Path $PSScriptRoot 'runs/history' }
-    if (!$value -or $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)') { throw 'Expected absolute data path.' }
+    if (!$value -or ![IO.Path]::IsPathRooted($value) -or
+        ($windowsHost -and $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)')) { throw 'Expected absolute data path.' }
     return [IO.Path]::GetFullPath($value)
 }
 if ($Action -in 'Run','Probe','Scheduled') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $root = Get-DirectorDataRoot
-    $local = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
-    $python = if (Test-Path -LiteralPath $local) { $local } else { (Get-Command python -CommandType Application | Select-Object -First 1).Source }
+    $local = if ($windowsHost) { Join-Path $PSScriptRoot '.venv/Scripts/python.exe' } else { Join-Path $PSScriptRoot '.venv/bin/python' }
+    $interpreter = if ($windowsHost) { 'python' } else { 'python3' }
+    $python = if (Test-Path -LiteralPath $local) { $local } else { (Get-Command $interpreter -CommandType Application | Select-Object -First 1).Source }
     $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
     if ($Action -eq 'Probe') { Write-Output 'DIRECTOR_OK'; return }
     $old = @($env:STRATEGYLAB_DATA,$env:STRATEGYLAB_DATABASE,$env:STRATEGYLAB_PYTHON)
@@ -36,6 +39,7 @@ if ($Action -in 'Run','Probe','Scheduled') {
     }
     return
 }
+if (!$windowsHost) { throw 'The automatic schedule requires Windows Task Scheduler. Use Run for a manual cycle.' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $exe = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 $prefix = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "' + $PSCommandPath + '" -Action '
