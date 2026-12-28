@@ -1,11 +1,12 @@
 # One independent daily job after the UTC candle closes. No database credentials.
-param([ValidateSet('Enable','Disable','Status','Run','Allocator','Team','EnableTeam','DisableTeam','Forward','EnableForward','DisableForward','Probe','Scheduled')][string]$Action = 'Status')
+param([ValidateSet('Enable','Disable','Status','Run','Allocator','Team','EnableTeam','DisableTeam','Forward','EnableForward','DisableForward','League','EnableLeague','DisableLeague','Probe','Scheduled')][string]$Action = 'Status')
 $ErrorActionPreference = 'Stop'
 $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $name = 'StrategyLab-Director'
 $marker = Join-Path $PSScriptRoot 'director.local.json'
 $teamMarker = Join-Path $PSScriptRoot 'team.local.json'
 $forwardMarker = Join-Path $PSScriptRoot 'forward.local.json'
+$leagueMarker = Join-Path $PSScriptRoot 'league.local.json'
 $assembly = Join-Path $PSScriptRoot 'apps/StrategyLab.Web/bin/Release/net10.0/StrategyLab.Web.dll'
 function Get-DirectorDataRoot {
     $config = Join-Path $PSScriptRoot 'history.local.json'
@@ -25,12 +26,12 @@ function Test-StudyWorkspace([string]$Path, [string]$Binding) {
     $bound = (Get-Content -Raw -Encoding UTF8 -LiteralPath $Binding | ConvertFrom-Json).root
     return $bound -and ([IO.Path]::GetFullPath($bound).TrimEnd('\','/') -eq $Path.TrimEnd('\','/'))
 }
-if ($Action -in 'DisableTeam','DisableForward') {
-    $binding = if ($Action -eq 'DisableTeam') { $teamMarker } else { $forwardMarker }
+if ($Action -in 'DisableTeam','DisableForward','DisableLeague') {
+    $binding = if ($Action -eq 'DisableTeam') { $teamMarker } elseif ($Action -eq 'DisableForward') { $forwardMarker } else { $leagueMarker }
     if (Test-Path -LiteralPath $binding) { Remove-Item -LiteralPath $binding }
     return
 }
-if ($Action -in 'Run','Allocator','Team','Forward','Probe','Scheduled') {
+if ($Action -in 'Run','Allocator','Team','Forward','League','Probe','Scheduled') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $root = Get-DirectorDataRoot
@@ -61,6 +62,10 @@ if ($Action -in 'Run','Allocator','Team','Forward','Probe','Scheduled') {
             & $dotnet $assembly --forward
             if ($LASTEXITCODE -ne 0) { $failed += 'forward' }
         }
+        if ($Action -eq 'League' -or ($Action -eq 'Scheduled' -and (Test-StudyWorkspace $root $leagueMarker))) {
+            & $dotnet $assembly --league
+            if ($LASTEXITCODE -ne 0) { $failed += 'league' }
+        }
         if ($failed.Count) { throw ("Failed daily studies or stopped queue (" + ($failed -join ', ') + ").") }
     } finally {
         $env:STRATEGYLAB_DATA,$env:STRATEGYLAB_DATABASE,$env:STRATEGYLAB_PYTHON = $old
@@ -88,7 +93,8 @@ function Get-DirectorJob {
 $task = Get-DirectorJob
 $enableTeam = $Action -eq 'EnableTeam'
 $enableForward = $Action -eq 'EnableForward'
-if ($enableTeam -or $enableForward) {
+$enableLeague = $Action -eq 'EnableLeague'
+if ($enableTeam -or $enableForward -or $enableLeague) {
     $teamPython = Join-Path (Get-DirectorDataRoot) 'team/python/Scripts/python.exe'
     if (!(Test-Path -LiteralPath $teamPython -PathType Leaf)) { throw 'Install the separate environment described in docs/team-ml.md first.' }
     & $teamPython -I -B -c "import catboost, lightgbm, numpy, pandas"
@@ -104,6 +110,7 @@ if ($Action -eq 'Enable') {
     $minutes = 35
     if ($enableTeam -or (Test-StudyWorkspace $dataRoot $teamMarker)) { $minutes += 20 }
     if ($enableForward -or (Test-StudyWorkspace $dataRoot $forwardMarker)) { $minutes += 35 }
+    if ($enableLeague -or (Test-StudyWorkspace $dataRoot $leagueMarker)) { $minutes += 35 }
     $limit = New-TimeSpan -Minutes $minutes
     if ($task) {
         $current = [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit)
@@ -135,6 +142,7 @@ if ($task -and $task.State -ne 'Disabled') {
         $bindings = @($marker)
         if ($enableTeam) { $bindings += $teamMarker }
         if ($enableForward) { $bindings += $forwardMarker }
+        if ($enableLeague) { $bindings += $leagueMarker }
         foreach ($binding in $bindings) {
             $pending = "$binding.$([Guid]::NewGuid().ToString('N'))"
             [IO.File]::WriteAllText($pending,$json)

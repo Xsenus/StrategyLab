@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 import league
+import league_benchmark as publication
 import league_comparison as bench
 import league_formula as formula
 import league_play as play
@@ -88,6 +89,36 @@ class Comparison(unittest.TestCase):
                 rows={a: dict(prefix=prefix) for a in assets},
             ),
         )
+
+    def test_publish_once_for_season_replay_and_verify_binding(self):
+        original, key = self.save(complete)
+        first = publication.publish(self.root, self.day, expected=key)
+        later = "2026-12-29"
+        league.write(
+            self.folder / "reports" / later, dict(original, day=later, previous=key)
+        )
+        with patch.object(bench, "compare", side_effect=AssertionError("recomputed")):
+            self.assertEqual(publication.publish(self.root, later), first)
+        self.assertEqual(publication.publish(self.root, later, verify=True), first)
+        with self.assertRaisesRegex(ValueError, "BENCH_DAY"):
+            publication.publish(self.root, later, expected=key)
+        changed = bench.compare(self.root, self.day)
+        changed["arms"]["grid"]["trades"] += 1
+        with patch.object(bench, "compare", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "BENCH_REPLAY"):
+                publication.publish(self.root, later, verify=True)
+
+    def test_publication_requires_equal_budgets_and_same_report(self):
+        self.save()
+        changes = bench.compare(self.root, self.day)
+        changes["arms"]["ai"]["checks"] -= 1
+        with patch.object(bench, "compare", return_value=changes):
+            with self.assertRaisesRegex(ValueError, "BENCH_BUDGET"):
+                publication.publish(self.root, self.day)
+            changes["slate"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "BENCH_ORIGIN"):
+                publication.publish(self.root, self.day)
+        self.assertFalse((self.folder / "comparisons").exists())
 
     def test_same_budget_and_actual_executions(self):
         self.save(complete, league.feed.ASSETS)

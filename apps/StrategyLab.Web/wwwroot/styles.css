@@ -1203,9 +1203,10 @@ code {
 @media (min-width: 1351px) {
   .bar {gap: 18px}
   .bar nav {gap: 10px}
+  .bar nav a svg {display: none}
   #health {white-space: nowrap}
 }
-@media (max-width: 880px) {
+@media (max-width: 980px) {
   .bar nav {
     display: flex;
     flex-wrap: wrap;
