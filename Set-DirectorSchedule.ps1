@@ -1,5 +1,5 @@
 # One independent daily job after the UTC candle closes. No database credentials.
-param([ValidateSet('Enable','Disable','Status','Run','Probe','Scheduled')][string]$Action = 'Status')
+param([ValidateSet('Enable','Disable','Status','Run','Allocator','Probe','Scheduled')][string]$Action = 'Status')
 $ErrorActionPreference = 'Stop'
 $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $name = 'StrategyLab-Director'
@@ -18,7 +18,7 @@ function Get-DirectorDataRoot {
         ($windowsHost -and $value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)')) { throw 'Expected absolute data path.' }
     return [IO.Path]::GetFullPath($value)
 }
-if ($Action -in 'Run','Probe','Scheduled') {
+if ($Action -in 'Run','Allocator','Probe','Scheduled') {
     Set-Location -LiteralPath $PSScriptRoot
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) { throw 'Build the Release configuration first.' }
     $root = Get-DirectorDataRoot
@@ -32,8 +32,16 @@ if ($Action -in 'Run','Probe','Scheduled') {
         $env:STRATEGYLAB_DATA = $root
         $env:STRATEGYLAB_DATABASE = 'strategylab_dev'
         $env:STRATEGYLAB_PYTHON = $python
-        & $dotnet $assembly --director
-        if ($LASTEXITCODE -ne 0) { throw 'Director run failed or the research queue is stopped.' }
+        $failed = @()
+        if ($Action -ne 'Allocator') {
+            & $dotnet $assembly --director
+            if ($LASTEXITCODE -ne 0) { $failed += 'director' }
+        }
+        if ($Action -ne 'Run') {
+            & $dotnet $assembly --allocator
+            if ($LASTEXITCODE -ne 0) { $failed += 'allocator' }
+        }
+        if ($failed.Count) { throw ("Failed daily studies or stopped queue (" + ($failed -join ', ') + ").") }
     } finally {
         $env:STRATEGYLAB_DATA,$env:STRATEGYLAB_DATABASE,$env:STRATEGYLAB_PYTHON = $old
     }

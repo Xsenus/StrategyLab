@@ -1183,7 +1183,7 @@ code {
     flex: none;
   }
 }
-@media (max-width: 1230px) {
+@media (max-width: 1350px) {
   .bar { flex-wrap: wrap; padding-top: 13px; gap: 8px; }
   .bar .right { order: 1; }
   .bar nav {
@@ -1200,11 +1200,11 @@ code {
 @media (max-width: 375px) {
   .bar nav a { font-size: 12px; }
 }
-@media (min-width: 1231px) and (max-width: 1430px) {
+@media (min-width: 1351px) {
   .bar {gap: 18px}
   .bar nav {gap: 14px}
 }
-@media (max-width: 740px) {
+@media (max-width: 880px) {
   .bar nav {
     display: flex;
     flex-wrap: wrap;

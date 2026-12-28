@@ -1,0 +1,154 @@
+.overview {
+  grid-template-columns: 1.18fr 1fr;
+}
+h3 {
+  margin: 22px 0 6px;
+  font-size: 16px;
+}
+#intent,
+#breadth {
+  font-size: 25px;
+  font-weight: 660;
+  letter-spacing: -0.6px;
+}
+#reason {
+  max-width: 64ch;
+}
+#strip {
+  display: grid;
+  grid-template-columns: repeat(25, minmax(0, 1fr));
+  gap: 4px;
+  margin: 17px 0 12px;
+}
+#strip i {
+  height: 20px;
+  border-radius: 3px;
+  background: #d2d9e7;
+}
+#strip .up {
+  background: #178776;
+}
+#strip .down {
+  background: #dd8279;
+}
+#mix {
+  margin: 18px 0 10px;
+  display: flex;
+  gap: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+#mix span {
+  height: 16px;
+}
+#legendMix {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+#legendMix span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#legendMix i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+#proposals p {
+  margin: 6px 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#balance {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#ticker {
+  width: 140px;
+}
+.scroll:empty {
+  margin: 0;
+}
+.scroll td details p {
+  line-height: 1.6;
+}
+#rules td:nth-child(2) {
+  text-align: left;
+  white-space: normal;
+  min-width: 220px;
+  max-width: 550px;
+}
+.panel {
+  animation: appear 0.15s ease-out;
+}
+@keyframes appear {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+#proof {
+  font-family: Consolas, monospace;
+  font-size: 13px;
+}
+#numbers strong,
+#balance strong,
+#stats strong,
+#recall strong {
+  overflow-wrap: anywhere;
+  font-size: 21px;
+}
+.tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 980px) {
+  .overview {
+    grid-template-columns: 1fr;
+  }
+  #balance {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 600px) {
+  #intent,
+  #breadth {
+    font-size: 21px;
+  }
+  #numbers strong,
+  #balance strong,
+  #stats strong,
+  #recall strong {
+    font-size: 17px;
+  }
+  #strip {
+    gap: 3px;
+  }
+  .switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .box .line {
+    gap: 8px;
+  }
+  #account,
+  #filter {
+    max-width: 180px;
+  }
+  h1 {
+    line-height: 1.14;
+  }
+  #strip i {
+    height: 14px;
+  }
+}
+@media (max-width: 380px) {
+  #numbers,
+  #stats,
+  #recall {
+    grid-template-columns: 1fr 1fr;
+  }
+}
