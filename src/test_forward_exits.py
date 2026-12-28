@@ -26,6 +26,47 @@ def one(bars, side=1, stop=2, take=3, trail=0, hold=12, cost=0):
 
 
 class Exits(unittest.TestCase):
+    def test_zero_volume_blocks_entry_and_never_sets_trailing_extrema(self):
+        bars = flat()
+        bars["volume"][0] = 0
+        with self.assertRaisesRegex(ValueError, "FORWARD_ENTRY"):
+            one(bars)
+        bars["volume"][0] = 1
+        bars["volume"][1] = 0
+        put(bars, 1, 70, 400, 1, 150)
+        for side in (1, -1):
+            result = one(bars, side, trail=1.5)
+            self.assertEqual(result["reason"], "time")
+            self.assertEqual(result["exit"], 100)
+            self.assertEqual(result["adverse"], 0)
+        del bars["volume"]
+        self.assertEqual(one(bars)["reason"], "stop")
+
+    def test_missing_time_exit_waits_for_next_open_and_includes_gap_costs(self):
+        bars = flat()
+        bars["volume"][7:9] = 0
+        put(bars, 9, 90, 120, 75, 102)
+        for hold in (8, 9):
+            result = one(bars, hold=hold, cost=2)
+            self.assertEqual((result["bars"], result["reason"]), (10, "time"))
+            self.assertEqual(result["exit"], 90)
+            fees = 0.25 * 2 * (0.0015 * 1.9 + 0.0006)
+            self.assertAlmostEqual(result["costs"], fees)
+            self.assertAlmostEqual(result["net"], -0.025 - fees)
+            self.assertAlmostEqual(result["adverse"], 0.025 + fees)
+
+    def test_exit_cannot_cross_slot_and_later_outage_ignores_closed_positions(self):
+        bars = flat(24)
+        bars["volume"][8:12] = 0
+        with self.assertRaisesRegex(ValueError, "FORWARD_EXIT"):
+            one(bars, hold=9)
+        put(bars, 7, 100, 110, 99, 103)
+        result = one(bars, hold=9)
+        self.assertEqual(result["reason"], "take")
+        self.assertEqual(result["bars"], 8)
+        with self.assertRaisesRegex(ValueError, "FORWARD_WINDOW"):
+            simulate(bars, [24], [1], 1, 2, 4, 2, 12)
+
     def test_entry_on_open_and_costs_on_both_notionals_and_started_blocks(self):
         for hold in (1, 8, 9, 12):
             bars = flat()
