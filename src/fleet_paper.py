@@ -277,6 +277,10 @@ def run(root, study, *, watch=False, fresh=False):
                         engine.assets, engine.frame, engine.last, warmup=WARMUP
                     )
                     engine.commit(batch)
+                    # The final batch is durable. A ticker failure must not mask
+                    # the terminal state or impose a rate-limit pause on a fresh run.
+                    if engine.count >= MAX_STEPS:
+                        return status(directory, engine, error="PAPER_LIMIT")
                     prices = quotes.ticker(engine.assets)
                     info = status(directory, engine, prices=prices)
                 except SessionLimit:
