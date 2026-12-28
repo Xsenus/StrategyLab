@@ -125,6 +125,29 @@ class CapitalResearch(unittest.TestCase):
             f["results"]["fixed"]["netPct"], f["results"]["genetic"]["netPct"]
         )
 
+    def test_fixed_and_full_size_share_gap_policy(self):
+        # A continuous long signal across a blocked close must clear both
+        # targets. The next usable close executes the reset, not a stale buy.
+        for i, bar in enumerate(self.bars):
+            bar.update(
+                close=str(800 + i),
+                open=str(800 + i),
+                high=str(801 + i),
+                low=str(799 + i),
+                tradable="false" if i == 252 else "true",
+            )
+        training = lab.Signals(self.bars[:243])
+        full = ["momentum", 5, "all", 10000, 0, 0]
+        choice = dict(winner=full, randomWinner=full)
+        allocation = lab.fit([], lambda *_: self.fail("empty pool must stay cash"))
+        test = self.bars[243:273]
+        *_, arms = lab.decisions(training, test, choice, allocation)
+        self.assertEqual(arms["fixed"][9:12], [10000, 0, 10000])
+        self.assertEqual(arms["genetic"], arms["fixed"])
+        results = lab.assess(training, test, choice, allocation, self.cfg)["results"]
+        self.assertEqual(results["genetic"], results["fixed"])
+        self.assertEqual(results["fixed"]["fills"], 3)
+
     def test_flat_market_stays_cash_and_charges_only_score_penalty(self):
         for bar in self.bars:
             bar.update(open="1", close="1", low="1", high="1")

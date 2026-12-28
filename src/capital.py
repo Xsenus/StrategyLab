@@ -165,7 +165,8 @@ def decisions(training, test, choice, allocation):
         targets[key] = sized(signals, key, cut - 1)[cut - 1 :]
     states = signals.states[cut - 1 :]
     primary = tuple(choice["winner"])
-    fixed = [10000 * x for x in signals.target(*primary[:3])[cut - 1 :]]
+    # Keep the same gap resets as the winner. Only disable risk controls.
+    fixed = sized(signals, (*primary[:3], 10000, 0, 0), cut - 1)[cut - 1 :]
     arms = dict(
         portfolio=combine(allocation, states, targets),
         genetic=targets[primary],
