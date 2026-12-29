@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import night_series as series  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
-from bundle_files import DEMO, LABEL, Members, check_contents, require  # noqa: E402
+from bundle_files import DEMO, LABEL, Members, check_contents, recheck, require  # noqa: E402
 from dataset import _release_parents, bounded_bytes, require_id  # noqa: E402
 from night_audit import RULES, AuditError, parse  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
@@ -70,6 +70,7 @@ def verify(root, digest):
     check_contents(root, index["files"], INDEX)
     review = series.review(root, root / JOURNAL, index["journal"])
     require(review["sourceCheck"] != "UNCONFIRMED", "NIGHT_SOURCE")
+    recheck(root, index["files"], INDEX, raw, "NIGHT_BUNDLE_CHANGED")
     return dict(
         status="NIGHT_BUNDLE_VERIFIED",
         manifestSha256=digest,
