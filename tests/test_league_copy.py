@@ -138,6 +138,184 @@ class Transfer(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.assertEqual(list(self.dest.parent.glob(".pending-league-*")), [])
 
+    def restore(self, day=DAY, **kwargs):
+        return copy.create(
+            self.root,
+            day,
+            kwargs.get("pin", self.pins[day]),
+            self.dest,
+            recover_comparisons=True,
+        )
+
+    def assert_clean_failure(self, error, **kwargs):
+        with self.assertRaisesRegex(ValueError, error):
+            self.restore(**kwargs)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.dest.parent.glob(".pending-league-*")), [])
+
+    def test_restore_report_from_old_season_without_writing_source(self):
+        old = self.folder / "comparisons" / FIRST
+        saved, original = league.read(old)
+        (old / "report.json").unlink()
+
+        def fingerprint():
+            return {
+                p.relative_to(self.root): sha(p.read_bytes())
+                for p in self.root.rglob("*")
+                if p.is_file()
+            }
+
+        before = fingerprint()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = copy.main(
+                [
+                    "create",
+                    DAY,
+                    "--root",
+                    str(self.root),
+                    "--destination",
+                    str(self.dest),
+                    "--sha256",
+                    self.pins[DAY],
+                    "--recover-comparisons",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual(fingerprint(), before)
+        self.assertFalse(result["accepted"])
+        self.assertEqual(list(result["recovered"]), [FIRST])
+        info = result["recovered"][FIRST]
+        actual, digest = league.read(self.dest / "league" / "comparisons" / FIRST)
+        self.assertEqual(bench.stable(saved), bench.stable(actual))
+        self.assertEqual(info["comparison"], digest)
+        self.assertEqual(info["originalReceipt"], original)
+        self.assertEqual(info["report"], self.pins[FIRST])
+        self.assertEqual(info["missing"], "report.json")
+        shutil.rmtree(self.root)
+        self.assertEqual(copy.verify(self.dest, result["manifestSha256"]), result)
+
+    def test_recover_two_missing_seasons_once_each_and_retain_provenance(self):
+        shutil.rmtree(self.folder / "comparisons")
+        (self.root / copy.DEMO).write_bytes(copy.LABEL)
+        result = self.restore()
+        self.assertEqual(list(result["recovered"]), [FIRST, NEXT])
+        self.assertTrue(result["demoMarker"])
+        self.assertEqual(result["reports"], 4)
+        self.assertFalse((self.folder / "comparisons").exists())
+        for info in result["recovered"].values():
+            self.assertEqual(info["missing"], "both")
+            self.assertIsNone(info["originalReceipt"])
+        again = self.dest.with_name("second")
+        self.assertEqual(copy.create(self.dest, DAY, self.pins[DAY], again), result)
+
+    def test_only_missing_receipt_preserves_observed_bytes_and_alias_cutoff(self):
+        folder = self.folder / "comparisons" / FIRST
+        raw = (folder / "report.json").read_bytes()
+        (folder / "sha256").unlink()
+        result = self.restore(ALIAS)
+        target = self.dest / "league" / "comparisons"
+        self.assertEqual(result["seasons"], [FIRST])
+        self.assertFalse((target / NEXT).exists())
+        self.assertFalse((target / ALIAS).exists())
+        self.assertEqual(raw, (target / FIRST / "report.json").read_bytes())
+        self.assertEqual((target / FIRST / "sha256").read_text(), sha(raw))
+        self.assertEqual(result["recovered"][FIRST]["missing"], "sha256")
+        self.assertFalse((folder / "sha256").exists())
+
+    def test_healthy_bundle_identical_with_and_without_opt_in(self):
+        strict = self.create()
+        original = (self.dest / copy.INDEX).read_bytes()
+        self.dest = self.dest.with_name("opt-in")
+        self.assertEqual(strict, self.restore())
+        self.assertNotIn("recovered", strict)
+        self.assertEqual(json.loads(original)["schema"], "league-copy-v1")
+        self.assertEqual((self.dest / copy.INDEX).read_bytes(), original)
+
+    def test_no_rebuild_before_validation_of_tip(self):
+        shutil.rmtree(self.folder / "comparisons")
+        with patch.object(bench, "compute", side_effect=AssertionError("premature")):
+            self.assert_clean_failure("LEAGUE_COPY_PIN", pin="0" * 64)
+
+    def test_missing_slate_is_not_rebuilt(self):
+        shutil.rmtree(self.folder / "comparisons")
+        (self.folder / "slates" / "2027-01-01" / "sha256").unlink()
+        with self.assertRaises(copy.MissingRecord) as missing:
+            self.restore()
+        self.assertEqual(missing.exception.section, "slates")
+        self.assertFalse(self.dest.exists())
+
+    def test_existing_receipt_mismatch_cannot_be_repaired(self):
+        (self.folder / "comparisons" / FIRST / "sha256").write_bytes(b"0" * 64)
+        self.assert_clean_failure("LEAGUE_COPY_HASH")
+
+    def test_invalid_orphan_receipt_cannot_be_discarded(self):
+        folder = self.folder / "comparisons" / FIRST
+        (folder / "report.json").unlink()
+        (folder / "sha256").write_bytes(b"malformed")
+        self.assert_clean_failure("INVALID_ID")
+
+    def test_lost_receipt_does_not_allow_modified_scores(self):
+        folder = self.folder / "comparisons" / FIRST
+        modify(folder, lambda data: data["arms"]["ai"].update(trades=999999))
+        (folder / "sha256").unlink()
+        self.assert_clean_failure("LEAGUE_COPY_BENCHMARK")
+
+    def test_timing_excluded_from_scores_still_must_be_consistent(self):
+        folder = self.folder / "comparisons" / FIRST
+        modify(folder, lambda data: data["arms"]["ai"].update(cpuMs=1, cpuMsPerCheck=8))
+        (folder / "sha256").unlink()
+        self.assert_clean_failure("LEAGUE_COPY_CLOCK")
+
+    def test_no_publication_when_comparison_returns_during_replay(self):
+        path = self.folder / "comparisons" / FIRST / "report.json"
+        raw = path.read_bytes()
+        path.unlink()
+        replay = copy.replay
+
+        def changed(stage, history):
+            replay(stage, history)
+            path.write_bytes(raw)
+
+        with patch.object(copy, "replay", side_effect=changed):
+            self.assert_clean_failure("LEAGUE_COPY_CHANGED")
+
+    def test_mismatch_with_independent_second_pass_discards_stage(self):
+        shutil.rmtree(self.folder / "comparisons" / FIRST)
+        compute = bench.compute
+        calls = []
+
+        def changed(*args):
+            result = compute(*args)
+            calls.append(result["day"])
+            if len(calls) == 1:
+                result["arms"]["grid"]["trades"] += 1
+            return result
+
+        with patch.object(bench, "compute", side_effect=changed):
+            self.assert_clean_failure("LEAGUE_COPY_BENCHMARK")
+        self.assertEqual(calls, [FIRST, FIRST])
+
+    def test_cannot_relabel_recovered_day(self):
+        shutil.rmtree(self.folder / "comparisons" / FIRST)
+        result = self.restore()
+        note = self.dest / "league" / "comparisons" / FIRST / "recovery.json"
+        data = json.loads(note.read_bytes())
+        data["day"] = ALIAS
+        note.write_bytes(copy.encode(data))
+        with self.assertRaisesRegex(ValueError, "LEAGUE_COPY_RECOVERY"):
+            copy.verify(self.dest, result["manifestSha256"])
+
+    def test_verify_does_not_restore_deleted_recovery_note(self):
+        shutil.rmtree(self.folder / "comparisons" / FIRST)
+        result = self.restore()
+        note = self.dest / "league" / "comparisons" / FIRST / "recovery.json"
+        note.unlink()
+        with self.assertRaisesRegex(ValueError, "LEAGUE_COPY_CONTENT"):
+            copy.verify(self.dest, result["manifestSha256"])
+        self.assertFalse(note.exists())
+
     def test_replay_two_seasons_and_shared_forward_prices_after_move(self):
         (self.root / copy.DEMO).write_bytes(b"private note")
         (self.folder / "other.txt").write_text("private")
