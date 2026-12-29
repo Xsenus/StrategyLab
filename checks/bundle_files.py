@@ -73,10 +73,10 @@ class Members:
         return data
 
 
-def check_contents(root, files, index):
+def check_contents(root, files, index=None):
     # Only enumerate directories reached by the verifier, never follow extra entries.
     children = {}
-    for key in [index, *files]:
+    for key in files if index is None else [index, *files]:
         path = Path(key)
         while path.name:
             children.setdefault(path.parent, set()).add(path.name)

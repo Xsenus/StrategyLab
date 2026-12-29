@@ -141,6 +141,15 @@ class PilotTests(CalendarFixture, unittest.TestCase):
         self.assertTrue(days[2]["bothTimely"])
         self.assertNotIn("last", result["controls"]["totals"]["SIM-A:hold"])
 
+        self.assertNotIn("checklist", result)
+        summary = pilot_review.review(*args, include_checklist=True)["checklist"]
+        self.assertEqual(summary["missedDates"], ["2026-12-20", "2026-12-21"])
+        self.assertEqual((summary["deadlinesPassed"], summary["remainingToThreshold"]), (30, 1))
+        self.assertEqual(summary["controlRetries"], ["2026-12-22"])
+        self.assertEqual(summary["controlRetries"], summary["controlErrors"])
+        self.assertIsNone(summary["queueRetries"])
+        self.assertIsNone(summary["unknownOrigins"])
+        self.assertEqual(summary["missingEvidence"], ["MORNING_SNAPSHOTS", "CONTROL_SNAPSHOTS", "REGISTRY", "EVENTS"])
         self.record(30)
         self.assertEqual(self.cli(args, 2), "PILOT_HEAD")
         extended = self.cli(self.pin(FINAL + DAY), 1)
@@ -153,6 +162,17 @@ class PilotTests(CalendarFixture, unittest.TestCase):
         aligned = self.cli(self.pin(FINAL + DAY), 0)
         self.assertEqual((aligned["status"], aligned["timelyTogether"]), ("DEMO_ONLY", 29))
         self.assertFalse(aligned["accepted"])
+
+    def test_checklist_does_not_mark_pending_days_as_missed(self):
+        self.start()
+        for now, count in ((FIRST, 0), (FIRST + TICK, 1), (FINAL, 29)):
+            with self.subTest(now=now):
+                result = pilot_review.review(*self.pin(now), include_checklist=True)
+                summary = result["checklist"]
+                self.assertEqual(summary["deadlinesPassed"], count)
+                self.assertEqual(len(summary["missedDates"]), count)
+                self.assertEqual(summary["scope"], "DEMO_ONLY")
+                self.assertEqual(result["status"], "IN_PROGRESS")
 
     def test_pending_late_and_incomplete_read_only(self):
         self.start()
@@ -219,10 +239,13 @@ class PilotTests(CalendarFixture, unittest.TestCase):
     def test_no_successful_days_do_not_claim_any_external_replay(self):
         self.start("local")
         self.assertEqual(self.record(0)["status"], "OBS_MISSING")
+        self.book.update(schema="morning-calendar-v2", snapshots={})
         args = self.pin()
         with patch.object(obs, "inputs", side_effect=AssertionError("unexpected import")):
-            plain = pilot_review.review(*args)
-            result = pilot_review.review(*args, control_root=self.root)
+            plain = pilot_review.review(*args, include_checklist=True)
+            result = pilot_review.review(*args, control_root=self.root, include_checklist=True)
+            self.assertIn("CONTROL_SNAPSHOTS", result["checklist"]["missingEvidence"])
+            self.assertIn("MORNING_SNAPSHOTS", result["checklist"]["missingEvidence"])
             self.assertEqual(result["controls"].pop("replay"), dict(days=0, snapshots=0, rows=0))
             self.assertEqual(result, plain)
             for root in (self.root / "absent", self.root / "controls" / "..", self.path):
@@ -243,6 +266,10 @@ class PilotTests(CalendarFixture, unittest.TestCase):
         result = self.cli(self.pin(), 0)
         self.assertEqual((result["status"], result["timelyTogether"]), ("REVIEW_REQUIRED", 29))
         self.assertEqual(result["mode"], "DEMO")
+        summary = pilot_review.review(*self.pin(), include_checklist=True)["checklist"]
+        self.assertEqual((summary["scope"], summary["remainingToThreshold"]), ("OBSERVATION", 0))
+        self.assertEqual(summary["unexplainedDuplicates"], "MANUAL_REVIEW")
+        self.assertEqual(summary["unregisteredDecisions"], "MANUAL_REVIEW")
         self.assertFalse(result["accepted"])
 
 

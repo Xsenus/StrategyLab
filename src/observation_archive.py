@@ -79,7 +79,10 @@ def execute(action, root, head, target=None):
     root = root.resolve(strict=True)
     if action == "verify-backup":
         ensure(target is None, "OBS_ARCHIVE_DESTINATION")
-        return dict(verify(read_archive(root), head), status="BACKUP_VERIFIED")
+        body = read_archive(root)
+        receipt = verify(body, head)
+        ensure(read_archive(root) == body, "OBS_ARCHIVE_CHANGED")
+        return dict(receipt, status="BACKUP_VERIFIED")
 
     ensure(target is not None and not os.path.lexists(target), "OBS_ARCHIVE_DESTINATION")
     obs.calendar_folder(target.parent)
@@ -91,11 +94,14 @@ def execute(action, root, head, target=None):
             body, receipt = read_journal(root, head)
             (stage / FILE).write_bytes(body)
             ensure(verify(read_archive(stage), head) == receipt, "OBS_ARCHIVE_MISMATCH")
+            ensure(read_journal(root, head) == (body, receipt), "OBS_ARCHIVE_CHANGED")
+            ensure(read_archive(stage) == body, "OBS_ARCHIVE_CHANGED")
             status = "BACKED_UP"
         else:
             body = read_archive(root)
             with obs.connection(stage, create=True) as db:
                 receipt = rebuild(db, body, head)
+            ensure(read_archive(root) == body, "OBS_ARCHIVE_CHANGED")
             # Check the committed file through a new read-only connection.
             ensure(read_journal(stage, head) == (body, receipt), "OBS_ARCHIVE_MISMATCH")
             status = "RESTORED"

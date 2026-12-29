@@ -276,6 +276,30 @@ def evidence(result):
     return "".join(f"<p>{line}</p>" for line in texts) + identifiers(pins)
 
 
+def checklist(info):
+    if info is None:
+        return ""
+    sources = {"MORNING_SNAPSHOTS": "снимки L27", "CONTROL_SNAPSHOTS": "снимки L48",
+               "REGISTRY": "реестр очереди", "EVENTS": "журнал событий L21"}
+    missing = ", ".join(sources[k] for k in info["missingEvidence"])
+    items = []
+    for key, label in (("missedDates", "Общий срок пропущен"), ("controlErrors", "Ошибки счетов"),
+                       ("controlRetries", "Повторный расчёт счетов"), ("queueRetries", "Повторная выдача"),
+                       ("missingTerminal", "Нет подтверждённого итога в срок сверки"),
+                       ("unknownOrigins", "Источник задания неизвестен")):
+        dates = info[key]
+        value = "нет сведений" if dates is None else ", ".join(map(calendar_date, dates)) or "нет"
+        items.append(f"<li>{label} · {value}</li>")
+    return f"""<section class="panel evidence" aria-labelledby="audit">
+      <h2 id="audit">Что проверить оператору</h2>
+      <p>Срок прошёл для {info["deadlinesPassed"]} из 30 дат. До порога не хватает {info["remainingToThreshold"]}.</p>
+      <p>{'Не проверены ' + missing if missing else 'Все четыре источника проверены'}.</p>
+      <ul>{''.join(items)}</ul>
+      <p>Сопоставьте повторные выдачи с результатами и решения с журналом оператора.
+      Отдельно подтвердите отсутствие необъяснимых дублей и незарегистрированных решений.</p>
+    </section>"""
+
+
 def render(result, reports, controls):
     source = Path(__file__).resolve().parent
     mark = source.parent / "apps/StrategyLab.Web/wwwroot/mark.svg"
@@ -291,7 +315,7 @@ def render(result, reports, controls):
         morning_source="Учебные сводки" if morning["scope"] == "demo" else "Наблюдение",
         control_source="Синтетические данные" if daily["source"] == "synthetic" else "Локальные снимки",
         calendar=calendar(result["calendar"], reports, controls), accounts=accounts(controls),
-        evidence=evidence(result),
+        evidence=evidence(result), checklist=checklist(result.get("checklist")),
     ).encode("utf-8")
 
 

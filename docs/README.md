@@ -8,7 +8,7 @@
 
 ### Выбрать режим и проверить готовность
 
-[Состояние StrategyLab и порядок продолжения](research-progress.md) · [Проверка этапов StrategyLab](acceptance.md) · [Инструкция оператора](operator.md)
+[Состояние StrategyLab и порядок продолжения](research-progress.md) · [Проверка этапов StrategyLab](acceptance.md) · [Тесты по каждой задаче](acceptance.md#карта-проверок-по-каждой-задаче) · [Инструкция оператора](operator.md)
 
 ### Запустить локальную панель
 
