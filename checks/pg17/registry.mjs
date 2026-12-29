@@ -231,7 +231,34 @@ async function run(db) {
     conflictingResultsRejected: true, foreignKeyViolation: "23503", rollbackVerified: true, rowDigestMatched: true};
 }
 
+// PGlite has one database. Exercise each database's schema and role grants in isolation.
+// The real psql prompts, cluster-level ACLs and logins still need a PostgreSQL 17 stand.
+async function checkStandRoles(stage) {
+  const script = readFileSync(new URL("../../stand/New-Databases.sql", import.meta.url), "utf8");
+  const db = new PGlite("memory://");
+  try {
+    const guard = script.match(/DO \$guard\$.*?\$guard\$;/s)[0];
+    await assert.rejects(db.exec(guard), /Wrong server/);
+    await db.exec(script.match(/CREATE ROLE [^;]+;/g).join("\n"));
+    const body = script.split("\\connect strategylab_" + stage)[1].split(/\\connect|-- Do not put/)[0];
+    await db.exec(body.replace("\\ir Lab/apps/StrategyLab.Web/schema.sql", read("schema.sql")));
+    const app = "strategylab_" + stage + "_app";
+    const peer = stage === "test" ? "strategylab_dev_app" : "strategylab_test_app";
+    const result = await db.query(`SELECT
+      has_schema_privilege($1, 'public', 'CREATE') AS ddl,
+      has_table_privilege($1, 'public.search_result', 'UPDATE') AS edit,
+      has_table_privilege($1, 'public.search_job', 'DELETE') AS remove,
+      has_table_privilege($2, 'public.search_job', 'SELECT') AS peer,
+      has_table_privilege($1, 'public.search_job', 'UPDATE') AS job,
+      has_table_privilege($1, 'public.search_result', 'INSERT') AS publish`, [app, peer]);
+    assert.deepEqual(result.rows[0], {ddl: false, edit: false, remove: false, peer: false, job: true, publish: true});
+  } finally {
+    await db.close();
+  }
+}
+
 async function rehearse() {
+  for (const stage of ["test", "dev"]) await checkStandRoles(stage);
   const db = new PGlite("memory://");
   try {
     return await run(db);

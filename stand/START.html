@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>StrategyLab · Подготовка стенда</title>
+<style>
+*{box-sizing:border-box} body{font:16px/1.55 system-ui,sans-serif;margin:0;background:#f1f4f6;color:#1e3140}
+main{max-width:1010px;padding:clamp(12px,3vw,32px);margin:auto}
+header,section,nav{padding:clamp(15px,3vw,30px);margin:0 0 17px;border-radius:16px;background:white;box-shadow:0 1px 4px #143f5512}
+header{background:#103142;color:#fff}header b{color:#89ddc3;letter-spacing:1.7px;font-size:.84rem}
+h1,h2,h3{line-height:1.23} h1{font-size:clamp(25px,4vw,39px);margin:12px 0} h2{font-size:1.43rem;margin-top:0}h3{font-size:1.08rem;margin-bottom:.4rem}
+h2 span{font:600 16px ui-monospace,monospace;color:#096654;margin-right:12px}a{color:#07557a;text-underline-offset:3px}a:hover{color:#15705c}
+nav{display:flex;gap:.55em 1.2em;flex-wrap:wrap;padding:15px 23px;font-weight:600}
+aside{padding:12px 15px;margin:12px 0;background:#e2f4f0;border-left:4px solid #137765}aside.warn{background:#fff2da;border-color:#c5872a}
+pre,code{font: .91em/1.55 ui-monospace,Consolas,monospace}code{background:#eff4f6;padding:.1em .3em;border-radius:3px;overflow-wrap:anywhere}
+pre{padding:16px;background:#132f40;color:#f3fafc;border-radius:9px;overflow:auto;tab-size:2}
+ul,ol{padding-left:1.35em}li{margin:6px 0}table{width:100%;border-collapse:collapse;font-size:.96em}td,th{text-align:left;vertical-align:top;border-bottom:1px solid #dce5e9;padding:10px 8px;overflow-wrap:anywhere}th{background:#eaf1f4;color:#1d475e}
+details{margin-top:12px;padding:12px 16px;border:1px solid #c8d8df;border-radius:9px}summary{font-weight:600;cursor:pointer;color:#135776}
+p:last-child{margin-bottom:0}footer{font-size:.9rem;color:#445969;margin:12px 0;overflow-wrap:anywhere}
+@media(max-width:620px){table,tr,td,th{display:block}td:first-child{font-weight:700;border:0;padding-bottom:0;color:#105865}thead{display:none}td{padding-left:2px}pre{font-size:.82rem}}
+@media print{body{font-size:10pt;background:white}nav{display:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:black;background:#eee}section{box-shadow:none}tr,h2,h3{break-inside:avoid}}
+</style></head><body><main>
+<header><b>STRATEGYLAB &nbsp; / &nbsp; СТЕНД</b><h1>От чистого компьютера до первой ночи</h1>
+<p>Windows x64 и Linux x86-64 · PostgreSQL 17 · 14 задач приёмки</p></header>
+<nav><a href="#host">Выбор стенда</a><a href="#setup">Установка</a><a href="#db">Базы</a><a href="#queue">Очередь</a><a href="#history">История</a><a href="#night">Три ночи</a><a href="#pilot">Пилот</a><a href="#finish">Итоги</a></nav>
+<section id="host"><h2><span>01</span>Где разместить лабораторию</h2>
+<table><thead><tr><th>Размещение</th><th>Что можно подтвердить</th></tr></thead><tbody>
+<tr><td>Windows 11 x64 и локальная БД</td><td><strong>Рекомендуется для всех этапов.</strong> На одной машине доступны AppContainer, DPAPI, планировщик, локальная БД и работа без внешней сети. Нужно оставаться в системе, экран можно блокировать.</td></tr>
+<tr><td>Linux x86-64, включая VPS</td><td>Сборка, учебный расчёт, LEAN, проверка прав и восстановления PostgreSQL на том же хосте. Проверки Windows и её расписания выполняют отдельно. На арендованном сервере используйте учебные данные до согласования хранения.</td></tr>
+<tr><td>Windows и удалённая БД</td><td>Допустима для предварительной пробы через защищённый канал, описанный ниже. При потере связи с VPS встанет очередь. Для испытания без сети оставьте базу на той же машине, что и приложение.</td></tr>
+<tr><td>macOS или ARM</td><td>В поставке нет нативных пакетов под эти платформы. Используйте отдельную машину x64. Для полной приёмки подойдёт также Windows x64 в виртуальной машине с доступом к планировщику и AppContainer.</td></tr></tbody></table>
+<p>Практический ориентир для одной установки — 4–8 ядер, 16–32 ГБ ОЗУ и 100 ГБ свободного места на SSD. Для предварительных проверок на VPS ориентируйтесь на 2–4 vCPU, 4–8 ГБ ОЗУ и 50 ГБ диска. Отдельно запланируйте резервные копии. Оценки зависят от числа запусков и срока хранения. Видеокарта, Docker, биржевые ключи, платные модели и токены не нужны для первого запуска.</p>
+<aside>Всё, что идёт ниже до раздела 03, можно проверить без PostgreSQL и рыночных данных. Не отправляйте в чат пароли, файлы .dpapi, конфигурацию с приватными путями или архивы котировок.</aside></section>
+<section id="setup"><h2><span>02</span>Первый запуск без сервера</h2>
+<p>Установите <a href="https://git-scm.com/downloads">Git</a>, <a href="https://www.python.org/downloads/">CPython 3.11 x64</a> с venv и pip, <a href="https://dotnet.microsoft.com/download/dotnet/10.0">.NET SDK 10 x64</a> с ASP.NET Core 10 и <a href="https://learn.microsoft.com/powershell/scripting/install/installing-powershell">PowerShell 7</a> (7.2 или новее, предпочтительно актуальная поддерживаемая сборка x64). Для Windows сохраните штатный Windows PowerShell 5.1. После установки откройте новый терминал. Инсталляторы системных программ в архив не входят.</p>
+<h3>Если вы начали с GitHub</h3>
+<p>В чистой полной копии проекта можно сразу проверить машину. Для сборки ZIP выберите новую папку назначения вне проекта. Пример для PowerShell в корне репозитория, Python 3.11 в PATH. На Windows вместо python можно использовать py -3.11. На Linux подойдёт python3.11.</p>
+<pre>pwsh -NoProfile -File ./stand/Stand.ps1 -Action Check
+python -I -B stand/build.py --download --output ../StrategyLab-Stand.zip</pre>
+<p>Сборка загружает закреплённые зависимости из PyPI и NuGet, включает историю Git текущего коммита и выводит SHA-256 архива. Сохраните сумму отдельно. Для повторной сборки без сети замените <code>--download</code> на <code>--cache путь_к_Payload</code>. Подробнее в <a href="https://github.com/Xsenus/StrategyLab/blob/main/docs/stand.md">инструкции по сборке</a>. Если архив уже есть, сразу переходите к распаковке. Укажите реальный путь к ZIP.</p>
+<h3>Windows</h3>
+<p>Используйте свою обычную учётную запись. Выберите короткую новую приватную папку на локальном NTFS без перенаправлений, например <code>C:\SL</code>. Если на диске C нет права создавать папки, попросите администратора выделить пустой каталог. Не распаковывайте в OneDrive или сетевую папку.</p>
+<pre>$zip = Join-Path $HOME 'Downloads\StrategyLab-Stand.zip'
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+# Сначала сравните сумму с полученной отдельно.
+Expand-Archive -LiteralPath $zip -DestinationPath C:\SL
+Set-Location C:\SL
+pwsh -NoProfile -File .\Stand.ps1 -Action Check</pre>
+<p>Для <code>Install</code> нужны <code>WindowsX64</code>, <code>NativeNTFS</code>, <code>Git</code>, <code>Python311x64</code>, <code>DotNet10SDK</code> и <code>AspNet10</code> со значением true. Пустые поля PostgreSQL и расписания на этом этапе допустимы. Если Python установлен без <code>py -3.11</code>, добавьте к Check и Install <code>-PythonExe 'C:\путь\python.exe'</code>. Если система блокирует неподписанные скрипты, используйте согласованную процедуру проверки и подписи. Не отключайте политику безопасности.</p>
+<details><summary>Linux x86-64 / VPS · установка в домашний каталог</summary>
+<p>Нужна система с glibc ≥ 2.27, совместимая с .NET 10, Python 3.11 и PowerShell 7. Используйте непривилегированного пользователя на локальном диске. Поставьте Git, unzip, CPython 3.11 с venv, dotnet-sdk-10.0 и powershell из доверенных источников для своего дистрибутива. Если точной версии Python нет в системном репозитории, установите отдельный CPython 3.11 без замены системного интерпретатора.</p>
+<pre>umask 077
+sha256sum StrategyLab-Stand.zip
+# После сверки суммы в новой папке
+mkdir "$HOME/sl" &amp;&amp; unzip -q StrategyLab-Stand.zip -d "$HOME/sl"
+cd "$HOME/sl"
+python3.11 --version
+dotnet --list-sdks
+pwsh -NoProfile -File ./Stand.ps1 -Action Check</pre>
+<p>Должны быть true для LinuxX64, Git, Python311x64, DotNet10SDK и AspNet10. При нестандартном расположении передайте <code>-PythonExe /полный/путь/python3.11</code>. Значение WINDOWS_ONLY ожидаемо. Для macOS и ARM эта команда установку не выполняет.</p></details>
+<h3>Затем на любой из двух платформ</h3>
+<p>Из каталога, где лежит <code>Stand.ps1</code>, запускайте команды по одной. При ошибке остановитесь и проверьте предыдущее сообщение.</p>
+<pre>pwsh -NoProfile -File ./Stand.ps1 -Action Files
+pwsh -NoProfile -File ./Stand.ps1 -Action Install
+pwsh -NoProfile -File ./Stand.ps1 -Action Verify
+pwsh -NoProfile -File ./Stand.ps1 -Action Demo</pre>
+<ol><li><strong>Files</strong> проверяет комплект по SHA-256. Для проверки подлинности нужен отдельно полученный хеш всего ZIP.</li>
+<li><strong>Install</strong> клонирует полную локальную копию Git в новую папку Lab, создаёт в ней .venv, ставит пять проверенных пакетов Python, восстанавливает .NET из локальной папки и собирает Release. Интернет для зависимостей проекта не нужен. Источник origin — локальный bundle. Сохраните эту версию на период испытаний.</li>
+<li><strong>Verify</strong> повторяет контроль. Ожидаются <code>CONTROL_VERIFIED</code>, 32 сценария и 38 400 строк.</li>
+<li><strong>Demo</strong> создаёт учебную историю и ZIP на этой машине, распаковывает в Demo и сверяет 4 386 записей. Ожидаются <code>DEMO_KIT_VERIFIED</code>, <code>NO_CANDIDATE</code> и <code>accepted=false</code>. Откройте <code>Demo/StrategyLab-M1.html</code>, <code>StrategyLab-DEMO.html</code> и <code>StrategyLab-Controls.html</code>. Сохраните хеши вне папки. Для переноса повторяйте ту же версию Python вплоть до номера исправления.</li></ol>
+<p>Установщик не перезаписывает Lab и Demo. После прерванной установки сохраните старую папку для разбора и распакуйте комплект в другую новую папку. Копии с реальными наблюдениями не удаляйте. Для диагностики достаточно обезличенного результата Check, итоговых статусов и кода ошибки.</p></section>
+<section id="db"><h2><span>03</span>PostgreSQL 17 и две роли</h2>
+<p>Выберите последний стабильный выпуск <strong>17.x</strong> из <a href="https://www.postgresql.org/download/">официальной поставки</a> для вашей ОС. <a href="https://www.postgresql.org/support/versioning/">Сверка версий</a>. В коде проверяется диапазон 170000–179999. Обновления безопасности внутри него допустимы. Переход на другую основную версию потребует отдельной адаптации и испытаний. Если другой PostgreSQL уже используется, не меняйте его порт и версию без согласования.</p>
+<table><thead><tr><th>Назначение</th><th>База</th><th>Роль приложения</th><th>Панель</th></tr></thead><tbody>
+<tr><td>Испытания</td><td>strategylab_test</td><td>strategylab_test_app</td><td>127.0.0.1:5189</td></tr>
+<tr><td>Исследования</td><td>strategylab_dev</td><td>strategylab_dev_app</td><td>127.0.0.1:5188</td></tr></tbody></table>
+<p>Администратору нужен работающий кластер PostgreSQL 17 на <strong>127.0.0.1:5433</strong> и инструменты командной строки 17, включая psql. В Windows добавьте каталог <code>C:\Program Files\PostgreSQL\17\bin</code> в PATH, проверьте <code>psql --version</code> в новом терминале. На новой выделенной установке используйте службу с автозапуском. Проверьте параметры кластера.</p>
+<pre>listen_addresses = '127.0.0.1'
+port = 5433
+password_encryption = 'scram-sha-256'</pre>
+<p>Учётные записи приложения должны входить по SCRAM. В <code>pg_hba.conf</code> учитывается первое подходящее правило. Согласуйте с администратором правила перед более общими строками. Сохраните административный доступ. Не используйте trust. Пример для экземпляра, выделенного лаборатории</p>
+<pre>host  strategylab_test  strategylab_test_app  127.0.0.1/32  scram-sha-256
+host  strategylab_dev   strategylab_dev_app   127.0.0.1/32  scram-sha-256
+host  all  strategylab_test_app,strategylab_dev_app  127.0.0.1/32  reject</pre>
+<aside class="warn">Не публикуйте 5433, 5188 и 5189 в интернет. На панели нет аутентификации пользователей. Входите под обычной личной учётной записью на доверенном компьютере. У приложения не должно быть прав администратора PostgreSQL. Права test и dev изолированы.</aside>
+<details><summary>Linux VPS · установка и варианты соединения</summary>
+<p>Сначала проверьте архитектуру и список кластеров. Для Debian / Ubuntu при наличии официального источника пакетов PostgreSQL 17 используйте версионные пакеты. Для настройки источника следуйте <a href="https://www.postgresql.org/download/linux/debian/">руководству Debian</a> или <a href="https://www.postgresql.org/download/linux/ubuntu/">руководству Ubuntu</a>.</p>
+<pre>uname -m
+sudo apt-get update
+apt-cache policy postgresql-17 postgresql-client-17
+# На новом выделенном VPS, если доступны стабильные кандидаты 17.x
+sudo apt-get install postgresql-17 postgresql-client-17
+pg_lsclusters</pre>
+<p>Установка пакета может создать кластер на стандартном порту 5432. Если это новый выделенный кластер 17 с именем main и 5433 свободен, администратор может задать параметры ниже. В уже используемом кластере сначала согласуйте изменения и резервную копию. Не запускайте эти команды для посторонних служб.</p>
+<pre>sudo pg_conftool 17 main set listen_addresses 127.0.0.1
+sudo pg_conftool 17 main set port 5433
+sudo pg_conftool 17 main set password_encryption scram-sha-256
+# После проверки pg_hba.conf и административного доступа
+sudo pg_ctlcluster 17 main restart
+pg_lsclusters
+pg_isready -h 127.0.0.1 -p 5433</pre>
+<p>Для диагностики на VPS запускайте проверки рядом с БД под отдельным пользователем. Для пробы из Windows при наличии разрешённого доступа по SSH и свободного локального 5433 запустите отдельный сеанс. Сверьте ключ хоста у администратора. Оба конца подключения используют IPv4 loopback и порт 5433. Проверка приложения требует именно такой адрес и порт на сервере.</p>
+<pre>ssh -N -T -o ExitOnForwardFailure=yes -L 127.0.0.1:5433:127.0.0.1:5433 operator@vps.example</pre>
+<p>Замените адрес и имя пользователя своими. Оставьте процесс запущенным только на время пробы. Локальный PostgreSQL на том же порту и туннель одновременно не работают. При обрыве SSH подключение теряется. Отдельная проба через VPS не засчитывается за проверку целевой локальной установки. Содержимое стенда и конфигурацию доступа не публикуйте.</p></details>
+<h3>Новые базы · только администратор</h3>
+<p>Из каталога комплекта после Install сверить соединение с согласованным сервером. Пример подразумевает настроенный вход администратора по TCP под именем postgres. При другом имени замените его на согласованное. Администратор может проверить фактическую версию и адрес командой</p>
+<pre>psql -X -h 127.0.0.1 -p 5433 -U postgres -d postgres -W -c "SELECT version(), inet_server_addr(), inet_server_port();"</pre>
+<p>Если все четыре имени свободны, администратор проверяет <code>New-Databases.sql</code> и применяет его <strong>один раз</strong>. Скрипт создаёт две БД и роли, применяет схему из Lab и интерактивно запрашивает два разных пароля через \password. Сначала test, затем dev. Сохраните пароли в защищённом хранилище. Автоматической установки службы или удаления объектов нет.</p>
+<pre>psql -X -h 127.0.0.1 -p 5433 -U postgres -d postgres -W -v ON_ERROR_STOP=1 -f New-Databases.sql</pre>
+<p>Ожидается <code>SCHEMA_CREATED_CHECK_BOTH_LOGINS</code>. CREATE DATABASE не выполняется в одной транзакции со всем сценарием. Если он прервался, сохраните сообщение для администратора. Не удаляйте объекты и не запускайте сценарий повторно на заполненных базах. Если базы или роли уже есть, пропустите создание и следуйте <code>Lab/docs/registry-access.md</code>. Перед миграцией сохраните резервную копию и квитанцию before заполненной test. Сравните постоянные строки до и после.</p>
+<h3>Пароли на Windows и проверка ролей</h3>
+<p>Из корня комплекта в PowerShell 7 под той Windows-учётной записью, которая будет запускать расписание. Если .dpapi уже существуют, не меняйте их и переходите к Registry. Вводите именно пароли ролей приложения, по запросу и без вывода на экран.</p>
+<pre>foreach ($db in 'strategylab_test','strategylab_dev') {
+    $file = Join-Path $PWD "Lab\$db.dpapi"
+    if (Test-Path -LiteralPath $file) { throw 'Файл уже существует' }
+    Read-Host -Prompt "Пароль $($db)_app" -AsSecureString |
+        ConvertFrom-SecureString | Out-File -FilePath $file -NoClobber -Encoding ascii
+}
+pwsh -NoProfile -File .\Stand.ps1 -Action Registry</pre>
+<p>Ожидайте два <code>REGISTRY_OK</code> и <code>REGISTRY_EVIDENCE_CHECKED</code>. Сохраните квитанции Receipts-* и отдельно выданные хеши. Значение <code>LISTENER_ONLY</code> в Check подтверждает только наличие слушателя. Проверка Registry сама не выполняет миграцию или восстановление. Не переносите файлы DPAPI между пользователями.</p>
+<details><summary>Проверка ролей из Linux без DPAPI</summary>
+<p>В интерактивном PowerShell 7 перейдите в Lab. В выделенном доверенном сеансе получите данные одной роли из локального хранилища либо введите по запросу. Пример проверяет только test. Повторите для dev, заменив значение $mode и сохранив обе суммы отдельно. Не сохраняйте пароль в профиле.</p>
+<pre>$mode = 'test'
+$out = Join-Path (Get-Item ..).FullName ("receipt-$mode-" + [guid]::NewGuid())
+try {
+    $env:STRATEGYLAB_DATABASE = "strategylab_$mode"
+    $env:STRATEGYLAB_PASSWORD = Read-Host -MaskInput "Пароль $($env:STRATEGYLAB_DATABASE)_app"
+    &amp; ./.venv/bin/python -I -B checks/registry_evidence.py check --output $out
+    if ($LASTEXITCODE -ne 0) { throw 'Проверка роли не пройдена' }
+} finally {
+    $env:STRATEGYLAB_PASSWORD = $null
+    $env:STRATEGYLAB_DATABASE = $null
+}</pre>
+<p>Проверку <code>review</code> выполните по Lab/docs/registry-evidence.md. Чтобы подтвердить полную приёмку, повторите на итоговой установке.</p></details></section>
+<section id="queue"><h2><span>04</span>Проверка очереди на Windows</h2>
+<p>Начните только в <strong>test</strong>, когда Verify, Demo и Registry уже прошли. В корне комплекта откройте PowerShell 7. Исходный Demo сохраните без изменений. Выберите новое имя рабочей копии, а в последующих запусках используйте ту же копию.</p>
+<pre>$root = Join-Path $PWD 'QueueData'
+if (Test-Path -LiteralPath $root) { throw 'Папка занята' }
+Copy-Item -LiteralPath .\Demo\data-kit\data -Destination $root -Recurse -Force -ErrorAction Stop
+if (!(Test-Path (Join-Path $root 'SYNTHETIC-DEMO.txt'))) { throw 'Нет метки DEMO' }
+$env:STRATEGYLAB_DATA = $root
+Set-Location .\Lab
+.\Start-Lab.ps1 -TestDatabase -Queue Status
+.\Start-Lab.ps1 -TestDatabase</pre>
+<p>Откройте <a href="http://127.0.0.1:5189/">тестовую панель на 5189</a>. Убедитесь, что данные учебные и нет активного задания. На целевом стенде для испытания используйте <code>Lab/docs/queue-review.md</code> с самого начала. Здесь <code>$copy</code> равен папке Demo, а рабочая копия уже создана. Установите psql в PATH во всех окнах.</p>
+<ul><li>Сверьте повтор запроса с тем же ID, изменение одного окна и уникальность результатов по <code>study-api.md</code>.</li>
+<li>Для перезапуска приготовьте три окна и снимите восемь фаз очереди. Приостановка и возобновление относятся к панели test. Не останавливайте сам PostgreSQL. Пробный запрос на остановленной очереди может поставить задачу при ошибке блокировки. Выполняйте его только в согласованном испытании.</li>
+<li>Проверьте отсутствие повторной публикации, лимиты времени и диска, контрольную точку и отказы доступа. Сопоставьте <code>grid-queue.md</code>, <code>model-isolation.md</code> и <code>access-denials.md</code>. Реальные закрытые данные не нужны для проверки отказов.</li>
+<li>Для L45 в конце <code>queue-review.md</code> есть экспорт проверенной очереди. Проведите пробное восстановление только в test через <code>registry_evidence.py drill</code> и повторно сравните строки после отката. Нужны непустые выгрузки, соответствующие им снимки и хеши. Для миграции используйте before, check и review по <code>registry-evidence.md</code>.</li></ul>
+<p>По окончании закройте тестовую панель и её терминал. В окне для dev не должно остаться переменной STRATEGYLAB_DATA от теста. До приёмки L47 второй оператор самостоятельно повторяет восстановление, находит расхождение, демонстрирует остановку и повтор контрольного опыта. Инструкции в <code>operator.md</code> и <code>demo-kit.md</code>.</p></section>
+<section id="history"><h2><span>05</span>Разрешённая история и решение M2</h2>
+<p>Для личного некоммерческого исследования дневных BTC/USDT и ETH/USDT spot по декабрь 2023 года включительно владелец должен отдельно проверить <a href="https://data.binance.vision/terms-of-use.html">условия поставщика</a> и разрешение на закрытое локальное хранение. Не публикуйте данные, заявления, отчёты и журналы. Не переносите их на VPS без отдельного согласования. Период 2024–2025 остаётся закрытым.</p>
+<p>Из <code>Lab</code> в PowerShell 7 подготовьте два черновика в существующем личном каталоге вне комплекта. Если решения уже оформлены, перейдите к их проверке. Поля и порядок заполнения описаны в <code>docs/source-review.md</code>. До решения владельца остановитесь на DEMO.</p>
+<pre>$py = '.\.venv\Scripts\python.exe'
+$private = 'C:\SL-private'
+foreach ($profile in 'development','validation') {
+    $draft = &amp; $py -I -B checks/source_review.py plan --profile $profile
+    if ($LASTEXITCODE) { throw 'Черновик не создан' }
+    $draft | Out-File (Join-Path $private "$profile.json") -NoClobber -Encoding utf8NoBOM -ErrorAction Stop
+}</pre>
+<p>В этом примере одобренные документы лежат по тем же путям. Введите независимо сохранённые SHA-256 окончательных файлов. Проверьте оба профиля и оба статуса <code>OWNER_STATEMENT</code>. Это проверка документа. Условия использования и происхождение архивов проверяет человек.</p>
+<pre>$py = '.\.venv\Scripts\python.exe'
+$private = 'C:\SL-private'
+$dev = Join-Path $private 'development.json'
+$val = Join-Path $private 'validation.json'
+$devPin = (Read-Host 'SHA-256 development').Trim().ToLowerInvariant()
+$valPin = (Read-Host 'SHA-256 validation').Trim().ToLowerInvariant()
+&amp; $py -I -B checks/source_review.py check --profile development --statement $dev --sha256 $devPin
+if ($LASTEXITCODE) { throw 'Проверьте решение development' }
+&amp; $py -I -B checks/source_review.py check --profile validation --statement $val --sha256 $valPin
+if ($LASTEXITCODE) { throw 'Проверьте решение validation' }</pre>
+<p>При разрешённом доступе к data.binance.vision на компьютере владельца выполните следующие шаги по одному. При отказе сети остановите загрузку. Для уже полученных полных архивов допускается начать с inventory. Сверьте inventorySha256 с суммой при передаче. После импорта сохраните receiptSha256 отдельно.</p>
+<pre>$owners = @('--development',$dev,$devPin,'--validation',$val,$valPin)
+$archives = Join-Path $private 'transfer'
+$root = Join-Path $private 'history'
+&amp; $py -I -B checks/source_intake.py fetch @owners --archives $archives
+if ($LASTEXITCODE) { throw 'Остановите передачу' }
+&amp; $py -I -B checks/source_intake.py inventory @owners --archives $archives
+if ($LASTEXITCODE) { throw 'Проверьте опись' }
+$inventory = Read-Host 'Сохранённая inventorySha256'
+&amp; $py -I -B checks/source_intake.py import @owners --archives $archives --root $root --inventory-sha256 $inventory
+if ($LASTEXITCODE) { throw 'Прерван импорт' }
+$receipt = Read-Host 'Сохранённая receiptSha256'
+&amp; $py -I -B checks/source_intake.py verify @owners --root $root --receipt-sha256 $receipt
+if ($LASTEXITCODE) { throw 'Проверьте квитанцию импорта' }</pre>
+<p>Сохраните <code>profiles.development.dataset</code> и <code>profiles.validation.dataset</code> из квитанции импорта. Разработка охватывает 58 месячных архивов, проверка — 130 с учётом общих 58. Для M1 используйте только решение development. Сверьте 32 сценария, комиссию, сделки и независимый LEAN.</p>
+<pre>$commit = git rev-parse HEAD
+if ($LASTEXITCODE) { throw 'Проверьте версию кода' }
+$source = @('--root',$root,'--receipt-sha256',$receipt,'--development',$dev,$devPin,'--commit',$commit)
+&amp; $py -I -B checks/research_evidence.py prepare @source</pre>
+<p>Для независимого повтора используйте сохранённые <code>development.history.report</code> и <code>development.lean.comparison</code> с командой <code>replay</code> из <code>docs/m1-review.md</code>. Там же описана проверка паспорта M2. Дождитесь решения по M1 до отбора.</p>
+<h3>Привязать dev к проверенному хранилищу</h3>
+<p>В новом окне PowerShell 7 из Lab. Указатель в history.local.json нужен и при запуске из планировщика. Переменная STRATEGYLAB_DATA имеет приоритет. Если она задана для другого опыта, сначала устраните конфликт настроек.</p>
+<pre>$root = (Get-Item -LiteralPath 'C:\SL-private\history').FullName
+if ($env:STRATEGYLAB_DATA -or (Test-Path .\history.local.json)) { throw 'Проверьте настройки истории' }
+@{root=$root} | ConvertTo-Json | Out-File .\history.local.json -NoClobber -Encoding utf8NoBOM
+.\Start-Lab.ps1</pre>
+<p>На <a href="http://127.0.0.1:5188/">панели dev</a> сверьте идентификаторы обеих версий и отсутствие метки DEMO. Запустите «Проверку по протоколу» только на одобренной истории. Сохраните digest поиска и сравните ту же validation-версию с LEAN. В другом окне из Lab используйте шаги ниже по одному.</p>
+<pre>$py = '.\.venv\Scripts\python.exe'
+$val = Read-Host 'Подтверждённый profiles.validation.dataset'
+&amp; $py -B src/lean_replay.py --dataset $val --validation
+$lean = Read-Host 'Сохранённый replay'
+&amp; $py -B src/compare_lean.py --replay $lean
+# Только при MATCH
+$search = Read-Host 'digest поиска из реестра'
+$cmp = Read-Host 'digest сверки LEAN'
+&amp; $py -B src/review_packet.py --search $search --comparison $cmp</pre>
+<p><code>BLOCKED</code> требует разбора всех несовпадений по <code>lean.md</code>. При <code>NO_CANDIDATE</code> зафиксируйте отказ в журнале с <code>--scope research</code> и проверьте квитанцию. Для <code>PENDING_REVIEW</code> нужен отдельный рецензент по <code>independent-review.md</code>. Оба исхода сохраняют запрет раскрытия. Наличие кандидата не даёт согласия на финальный опыт.</p></section>
+<section id="night"><h2><span>06</span>Три последовательные ночи · L28</h2>
+<p>Только Windows. Задайте в параметрах дату и время с синхронизацией и поясом Новосибирска <code>N. Central Asia Standard Time</code>. В «Планировщике заданий» включите «Включить журнал всех заданий» и проверьте чтение канала <code>Microsoft-Windows-TaskScheduler/Operational</code>. Нужны служба Schedule, модуль ScheduledTasks, Windows PowerShell 5.1 и разрешение запускать локальные скрипты. Оставьте пользователя в системе, компьютер включённым от сети, без сна, гибернации и плановых перезапусков на время испытания.</p>
+<p>Сначала проверка без регистрации. Выполняйте в Lab с учётной записью оператора. При наличии ночного задания с другого стенда не заменяйте его. Проверьте, какой установке оно принадлежит.</p>
+<pre>$py = '.\.venv\Scripts\python.exe'
+.\Set-NightSchedule.ps1 -Action CheckLauncher
+$version = Read-Host 'Сохранённый profiles.development.dataset'
+&amp; $py -B checks/night_readiness.py --dataset $version</pre>
+<p>Проверьте <code>STRATEGYLAB_LAUNCHER_OK</code>, <code>snapshot=VERIFIED</code>, <code>eventLog=READABLE</code> и <code>queue=OPEN</code> или <code>NEW</code>. При BLOCKED сначала устраните причину. NOT_SCHEDULED ожидаем до регистрации. Следующий шаг оператор выполняет только после проверки доступа к dev и решения о начале испытания.</p>
+<pre>.\Set-NightSchedule.ps1 -Action Enable
+.\Set-NightSchedule.ps1 -Action Status
+&amp; $py -B checks/night_readiness.py --dataset $version</pre>
+<p>Ожидается CHECKS_PASSED. Автоматический запуск в <strong>02:00 НСК</strong>. На всех трёх датах не запускайте ночное исследование вручную. Обычная работа, отсутствие сети на весь расчёт и управляемый перезапуск исполнителя должны приходиться на последовательные даты. Для перезапуска до 02:00 нужны подготовка передачи задания и запуск панели по разделу «Как проверить перезапуск» в <code>nightly.md</code>. PostgreSQL оставьте включённым. Не отключайте единственный канал администрирования VPS.</p>
+<p>После каждой ночи до следующего запуска с работающей панелью dev сохраните квитанцию. Путь должен совпадать с путём панели. Для согласованного реального испытания</p>
+<pre>$root = 'C:\SL-private\history'
+&amp; $py -B checks/night_audit.py
+&amp; $py -B checks/night_series.py capture --root $root --scope observation</pre>
+<p>Отдельно запишите day, instance, evidence, время и условия каждой ночи. После третьей проверьте журнал и полную выгрузку очереди командой <code>night_series.py review</code> из <code>nightly.md</code>. Для передачи предусмотрен <code>night-bundle.md</code>. Не включайте расписание Director для этой проверки.</p></section>
+<section id="pilot"><h2><span>07</span>После M3 · 30 отчётных дат</h2>
+<aside class="warn">Для текущих котировок нужен новый одобренный источник и право хранения. Согласование до 2023 года не покрывает наблюдение за сегодняшним рынком. До такого решения возможна только репетиция с synthetic. Её даты не превращаются в реальные наблюдения.</aside>
+<ol><li>После решения об открытии наблюдения зарегистрируйте новый календарь в отдельной папке через <code>observation.py start</code>. Для local нужны ежедневные снимки двух инструментов и inbox. Сохраните первый head и first_report отдельно. Первая дата — следующий день UTC. Укажите именно этот журнал, его источник и контрольную сумму в <code>Set-ObservationSchedule.ps1 -Action Check</code>. Включайте расписание только после проверки по <code>observation-schedule.md</code>.</li>
+<li>В 07:20 НСК (00:20 UTC) обновляются шесть виртуальных счетов. Задача не загружает котировки. Подготовьте снимки заранее. Утреннюю сводку L27 надо зафиксировать отдельно, используя <code>src/morning.py --record-time</code> и сохранённое состояние панели dev. Сохраните JSON состояния, хеш, отметку наблюдения, версии снимков и новый head. Следуйте <code>morning.md</code>, <code>morning-index.md</code> и <code>observation.md</code>.</li>
+<li>Общий срок — <strong>10:00 НСК включительно</strong> (03:00 UTC). Нужны минимум 29 из первых 30 дат, когда обе части готовы вовремя. Следующая дата не заменяет пропущенную. При пустом списке кандидатов контрольные счета сохраняют пометку DEMO.</li>
+<li>Выполните <code>src/pilot_review.py</code> с <code>--checklist --html</code> и закреплёнными материалами по <code>pilot-review.md</code>. Оператор отдельно подтверждает отсутствие необъяснимых дублей и незарегистрированных решений. Отчёт не выдаёт автоматическую приёмку.</li></ol></section>
+<section id="finish"><h2><span>08</span>Что закрывает каждую из 14 задач</h2>
+<table><thead><tr><th>Задачи</th><th>Что сохранить для проверки</th></tr></thead><tbody>
+<tr><td>L05, L16</td><td>Разрешённые профили, проверка архивов и воспроизведение M1 с комиссией и сделками.</td></tr>
+<tr><td>L09, L10</td><td>Версия и роль сервера, квитанции двух БД, миграция test, контроль повторного запроса и ключа варианта.</td></tr>
+<tr><td>L18, L26, L46</td><td>Отказы и изоляция на Windows, контроль лимитов и возобновления, остановка и отклонение новых заданий.</td></tr>
+<tr><td>L25, L45</td><td>Перезапуск, единичная публикация, проверка копии, пробное восстановление и сверка после отката.</td></tr>
+<tr><td>L28</td><td>Три даты подряд с журналом планировщика, отметками условий и полной очередью.</td></tr>
+<tr><td>L36, L38</td><td>Фиксированный отбор, независимая рецензия при кандидате или проверяемая запись об отказе при пустом списке. Финальный период остаётся закрыт.</td></tr>
+<tr><td>L47</td><td>Результаты самостоятельного повтора другим оператором.</td></tr>
+<tr><td>L48</td><td>Начало наблюдения после решения M3. Для продолжения пилота нужны 30 реальных дат, минимум 29 общих сроков и ручная проверка решений и дублей.</td></tr>
+</tbody></table>
+<p>Все упомянутые инструкции лежат в <code>Lab/docs</code> после установки. Общий указатель — <code>Lab/docs/README.md</code>. <a href="https://github.com/Xsenus/StrategyLab/tree/main/docs">Текущие руководства на GitHub</a>.</p>
+<p>Для передачи результата начните с обезличенных итоговых статусов. Содержимое БД, исходные выгрузки, пути, имена пользователей, журналы событий и ключи оставьте на защищённом носителе. Не отправляйте целиком рабочую папку после установки.</p></section>
+<footer>StrategyLab · Версия исходников указана в REVISION.txt · Учебные расчёты без биржевых заявок</footer>
+</main></body></html>
