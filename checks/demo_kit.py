@@ -168,11 +168,17 @@ def main(argv=None):
         sub.add_argument("--sha256", required=True, help="Independent control-kit/controls.json SHA-256")
         if action == "pack":
             sub.add_argument("--output", type=Path, required=True, help="New ZIP outside the kit")
+        else:
+            sub.add_argument("--diagnose", action="store_true",
+                             help="Name mismatched M1 modules and dependencies on verification failure")
     args = cli.parse_args(argv)
     try:
         result = execute(args.root, args.sha256, output=getattr(args, "output", None))
     except DataError as error:
-        print(json.dumps(dict(error=str(error).split()[0])), file=sys.stderr)
+        failure = dict(error=str(error).split()[0])
+        if args.action == "verify" and args.diagnose and isinstance(error, m1_review.EnvironmentMismatch):
+            failure["environment"] = error.details
+        print(json.dumps(failure), file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RuntimeError,
             sqlite3.Error, BadZipFile):
