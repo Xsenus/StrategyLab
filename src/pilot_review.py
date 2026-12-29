@@ -239,9 +239,9 @@ def checklist(result, reports):
     registry = result.get("registry")
     declarations = registry is not None and "events" in registry
     missing = []
-    if "replay" not in result["morning"]:
+    if not result["morning"].get("replay", {}).get("days"):
         missing.append("MORNING_SNAPSHOTS")
-    if "replay" not in result["controls"]:
+    if not result["controls"].get("replay", {}).get("days"):
         missing.append("CONTROL_SNAPSHOTS")
     if registry is None:
         missing.append("REGISTRY")

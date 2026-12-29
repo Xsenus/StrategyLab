@@ -239,10 +239,13 @@ class PilotTests(CalendarFixture, unittest.TestCase):
     def test_no_successful_days_do_not_claim_any_external_replay(self):
         self.start("local")
         self.assertEqual(self.record(0)["status"], "OBS_MISSING")
+        self.book.update(schema="morning-calendar-v2", snapshots={})
         args = self.pin()
         with patch.object(obs, "inputs", side_effect=AssertionError("unexpected import")):
-            plain = pilot_review.review(*args)
-            result = pilot_review.review(*args, control_root=self.root)
+            plain = pilot_review.review(*args, include_checklist=True)
+            result = pilot_review.review(*args, control_root=self.root, include_checklist=True)
+            self.assertIn("CONTROL_SNAPSHOTS", result["checklist"]["missingEvidence"])
+            self.assertIn("MORNING_SNAPSHOTS", result["checklist"]["missingEvidence"])
             self.assertEqual(result["controls"].pop("replay"), dict(days=0, snapshots=0, rows=0))
             self.assertEqual(result, plain)
             for root in (self.root / "absent", self.root / "controls" / "..", self.path):
