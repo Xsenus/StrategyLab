@@ -99,7 +99,7 @@ def check_contents(root, study, head, sizes):
             raise RecoveryError("INVENTORY_MISMATCH")
 
 
-def replay(root, study, head, *, exact):
+def replay(root, study, head, *, exact, source=None, expect_view=None):
     sizes = inventory(root, study, head)
     if exact:
         check_contents(root, study, head, sizes)
@@ -109,6 +109,13 @@ def replay(root, study, head, *, exact):
     engine = paper.Paper(root / "fleet" / "paper" / study, study, report)
     engine.restore(head)
     view = engine.view()
+    view_digest = sha(compact(view))
+    if expect_view is not None and view_digest != expect_view:
+        raise RecoveryError("VIEW_MISMATCH")
+    # Re-read only the selected source prefix. The active pointer is allowed
+    # to advance while a historical session is being copied.
+    if source is not None and inventory(source, study, head) != sizes:
+        raise RecoveryError("COPY_MISMATCH")
     # The replay reads the chain before calculating signals. Re-read all
     # pinned digests and the exact plan after the last account is rebuilt.
     if inventory(root, study, head) != sizes:
@@ -117,7 +124,7 @@ def replay(root, study, head, *, exact):
         check_contents(root, study, head, sizes)
     return dict(
         study=study, head=head, planSha256=sha(compact(report["plan"])),
-        viewSha256=sha(compact(view)), frame=engine.frame, steps=engine.count,
+        viewSha256=view_digest, frame=engine.frame, steps=engine.count,
         startedMs=view["startedMs"], closeMs=view["closeMs"], events=len(sizes) - 3,
         files=len(sizes), bytes=sum(sizes.values()), accepted=False,
         accounts={name: {k: account[k] for k in ("fills", "cash", "equity")}
@@ -137,11 +144,13 @@ def destination(root, target):
     return dest
 
 
-def run(root, study, head, *, copy_to=None, check_copy=False):
+def run(root, study, head, *, copy_to=None, check_copy=False, expect_view=None):
     require_id(study)
     require_id(head)
+    if expect_view is not None:
+        require_id(expect_view)
     if copy_to is None:
-        result = replay(root, study, head, exact=check_copy)
+        result = replay(root, study, head, exact=check_copy, expect_view=expect_view)
         status = "FLEET_COPY_VERIFIED" if check_copy else "FLEET_SESSION_VERIFIED"
         return dict(result, status=status)
     if check_copy:
@@ -150,7 +159,7 @@ def run(root, study, head, *, copy_to=None, check_copy=False):
     with TemporaryDirectory(dir=dest.parent, prefix=".fleet-copy-") as path:
         stage = Path(path)
         written = inventory(root, study, head, stage=stage)
-        result = replay(stage, study, head, exact=True)
+        result = replay(stage, study, head, exact=True, source=root, expect_view=expect_view)
         if result["files"] != len(written) or result["bytes"] != sum(written.values()):
             raise RecoveryError("COPY_MISMATCH")
         publish_new(stage, dest, "TARGET_EXISTS")
@@ -162,13 +171,15 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("study", help="Saved study SHA-256")
     parser.add_argument("head", help="Separately recorded event SHA-256")
+    parser.add_argument("--expect-view", help="Require a separately recorded viewSha256 before publication or success")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--copy-to", type=Path, help="New directory outside the source")
     mode.add_argument("--check-copy", action="store_true", help="Also check the pointer and exact file set")
     args = parser.parse_args(argv)
     try:
         with disk_errors():
-            result = run(args.root, args.study, args.head, copy_to=args.copy_to, check_copy=args.check_copy)
+            result = run(args.root, args.study, args.head, copy_to=args.copy_to,
+                         check_copy=args.check_copy, expect_view=args.expect_view)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     except RecoveryError as exc:
