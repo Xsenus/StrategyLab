@@ -64,6 +64,9 @@ def validate(raw, database, operations):
         require(isinstance(group, dict) and set(group) == {"jobs", "results", "sha256"}
                 and all(type(group[k]) is int and minimum <= group[k] < 2**31 for k in ("jobs", "results")), code)
         require_id(group["sha256"])
+    if op == "drill":
+        # Every archived result must be linked to at least one job, each job has at most one result.
+        require(item["restored"]["results"] <= item["restored"]["jobs"], "EVIDENCE_ARCHIVE")
     return item
 
 
@@ -120,7 +123,21 @@ def observe(operation, output, *, root=None, archive=None, digest=None, windows_
                 finishedUtc=item["finishedUtc"], sha256=sha(body))
 
 
-def review(dev, dev_digest, test, test_digest, *, before=None, before_digest=None, archive_digest=None):
+def _same_environment(left, right):
+    require(left["build"] == right["build"], "EVIDENCE_BUILD")
+    require(left["oids"] == right["oids"] and left["serverVersionNum"] == right["serverVersionNum"],
+            "EVIDENCE_INSTANCE")
+
+
+def _compare_rows(earlier, later):
+    require(earlier["finishedUtc"] <= later["startedUtc"], "EVIDENCE_CLOCK")
+    rows = earlier["permanent"]
+    require(rows == later["permanent"], "EVIDENCE_ROWS_CHANGED")
+    return "ROWS_MATCH" if rows["jobs"] and rows["results"] else "INCOMPLETE_BASELINE"
+
+
+def review(dev, dev_digest, test, test_digest, *, before=None, before_digest=None, archive_digest=None,
+           after=None, after_digest=None):
     """No password, DLL or archive body required. The caller supplies independent pins."""
     def load(folder, pin, database, operations):
         path = folder / RECEIPT
@@ -129,28 +146,32 @@ def review(dev, dev_digest, test, test_digest, *, before=None, before_digest=Non
         return validate(raw, database, operations)
 
     require((before is None) == (before_digest is None), "EVIDENCE_BASELINE")
+    require((after is None) == (after_digest is None), "EVIDENCE_AFTER")
     left = load(dev, dev_digest, DEV, ("check",))
     right = load(test, test_digest, TEST, ("check", "drill"))
-    require(left["build"] == right["build"], "EVIDENCE_BUILD")
-    require(left["oids"] == right["oids"] and left["serverVersionNum"] == right["serverVersionNum"],
-            "EVIDENCE_INSTANCE")
+    _same_environment(left, right)
     restored = right["restored"]
     require(archive_digest == (restored["sha256"] if restored else None), "EVIDENCE_ARCHIVE")
     comparison = "NO_BASELINE"
     if before is not None:
         prior = load(before, before_digest, TEST, ("before",))
         require(prior["oids"] == right["oids"], "EVIDENCE_INSTANCE")
-        require(prior["finishedUtc"] <= right["startedUtc"], "EVIDENCE_CLOCK")
-        rows = prior["permanent"]
-        require(rows == right["permanent"], "EVIDENCE_ROWS_CHANGED")
-        comparison = "ROWS_MATCH" if rows["jobs"] and rows["results"] else "INCOMPLETE_BASELINE"
-    return dict(status="REGISTRY_EVIDENCE_CHECKED", accepted=False, migrationExecutionVerified=False,
-                devSha256=dev_digest, testSha256=test_digest, beforeSha256=before_digest,
-                devCheckedUtc=left["finishedUtc"], testCheckedUtc=right["finishedUtc"],
-                testOid=right["oids"]["test"], testStartedUtc=right["startedUtc"],
-                serverVersionNum=right["serverVersionNum"], build=right["build"],
-                permanent=right["permanent"], comparison=comparison,
-                drill="ROLLED_BACK" if restored else "NOT_RUN", restored=restored)
+        comparison = _compare_rows(prior, right)
+    result = dict(status="REGISTRY_EVIDENCE_CHECKED", accepted=False, migrationExecutionVerified=False,
+                  devSha256=dev_digest, testSha256=test_digest, beforeSha256=before_digest,
+                  devCheckedUtc=left["finishedUtc"], testCheckedUtc=right["finishedUtc"],
+                  testOid=right["oids"]["test"], testStartedUtc=right["startedUtc"],
+                  serverVersionNum=right["serverVersionNum"], build=right["build"],
+                  permanent=right["permanent"], comparison=comparison,
+                  drill="ROLLED_BACK" if restored else "NOT_RUN", restored=restored)
+    if after is not None:
+        # The drill reads permanent rows before restoring into temporary tables.
+        require(restored is not None, "EVIDENCE_AFTER")
+        post = load(after, after_digest, TEST, ("check",))
+        _same_environment(right, post)
+        result.update(afterSha256=after_digest, afterStartedUtc=post["startedUtc"],
+                      afterCheckedUtc=post["finishedUtc"], afterComparison=_compare_rows(right, post))
+    return result
 
 
 def main(argv=None):
@@ -173,12 +194,15 @@ def main(argv=None):
     for name in ("dev", "test", "before"):
         verify.add_argument("--" + name, type=Path, required=name != "before")
         verify.add_argument("--" + name + "-sha256", required=name != "before")
+    verify.add_argument("--after", type=Path, help="Test check receipt collected after the drill rolled back")
+    verify.add_argument("--after-sha256", help="Independent pin required with --after")
     verify.add_argument("--archive-sha256", help="Required for a drill receipt")
     args = parser.parse_args(argv)
     try:
         if args.operation == "review":
             result = review(args.dev, args.dev_sha256, args.test, args.test_sha256, before=args.before,
-                            before_digest=args.before_sha256, archive_digest=args.archive_sha256)
+                            before_digest=args.before_sha256, archive_digest=args.archive_sha256,
+                            after=args.after, after_digest=args.after_sha256)
         elif args.operation == "drill":
             result = observe("drill", args.output, root=args.root, archive=args.file, digest=args.sha256,
                              windows_dpapi=args.windows_dpapi)

@@ -8,7 +8,7 @@ using StrategyLab.Data;
 enum DailyMode { Director, Allocator, Team, Forward, League }
 
 // Independent research journals. They never enqueue a validation or a broker order.
-sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode mode = DailyMode.Director)
+sealed partial class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode mode = DailyMode.Director)
 {
     readonly string name = mode.ToString().ToLowerInvariant();
     readonly string folder = Path.Combine(storage.Root, mode.ToString().ToLowerInvariant(), "reports");
@@ -51,6 +51,23 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
             throw new InvalidDataException();
     }
 
+    (byte[] Raw, JsonElement Data, string Digest) ReadReport(string day)
+    {
+        if (!Day(day)) throw new InvalidDataException();
+        var path = Path.Combine(folder, day);
+        var digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256", 64));
+        var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
+        if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
+            throw new InvalidDataException();
+        var data = JsonElement.Parse(raw, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("day", out var date) || date.ValueKind != JsonValueKind.String || date.GetString() != day ||
+            !data.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
+            schema.GetString() != name + "-v1")
+            throw new InvalidDataException();
+        return (raw, data, digest);
+    }
+
     public IResult State(string? day, bool? download)
     {
         if (day != null && !Day(day)) return Results.BadRequest();
@@ -68,13 +85,8 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
             {
                 var path = Path.Combine(folder, selected);
                 if (!Directory.Exists(path)) return Results.NotFound();
-                digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
-                var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
-                if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
-                    throw new InvalidDataException();
-                var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
-                if (data.GetProperty("day").GetString()!=selected || data.GetProperty("schema").GetString()!=name+"-v1")
-                    throw new InvalidDataException();
+                var (raw, data, pin) = ReadReport(selected);
+                digest = pin;
                 if (download == true)
                     return Results.File(raw, "application/json", $"StrategyLab-{name}-{selected}.json");
                 report = data;

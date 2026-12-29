@@ -1,6 +1,8 @@
 """No real services. Build a real DEMO report, then vary the exported observations."""
 
+from contextlib import redirect_stdout
 from copy import deepcopy
+import io
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -113,6 +115,34 @@ class QueueReview(unittest.TestCase):
         self.events["expired"]["begin"] = point(40.000001)
         self.assertEqual(check.review(self.root, self.events)["status"], "DEMO_CONSISTENT")
 
+    def test_listener_must_already_exist_at_baseline_and_identifiers_fit_the_sources(self):
+        self.reject("interrupted.owner.started", point(1.000001), "QUEUE_RESTART")
+        self.reject("interrupted.owner.pid", 2**31, "QUEUE_CLOCK")
+        self.events["interrupted"]["owner"].update(started=point(1), pid=2**31 - 1)
+        for phase in ("before", "after"):
+            self.events[phase]["oid"] = 2**32 - 1
+        self.assertEqual(check.review(self.root, self.events)["status"], "DEMO_CONSISTENT")
+        for phase in ("before", "after"):
+            self.events[phase]["oid"] = 2**32
+        with self.assertRaisesRegex(DataError, "QUEUE_DATABASE"):
+            check.review(self.root, self.events)
+
+    def test_publication_requires_final_progress_before_the_recovered_read(self):
+        # The last pulse is committed before the publication transaction begins.
+        row = self.events["recovered"]["state"]["jobs"][0]
+        for progress in (1, 24, 88):
+            row["progress"] = progress
+            with self.subTest(progress=progress):
+                self.reject("after.registry.results.0.created_at", clock(50.999999), "QUEUE_REISSUE")
+        # A concurrent publication can start inside the read window or on its boundary.
+        for when in (51, 51.000001):
+            self.archive["results"][0]["created_at"] = clock(when)
+            self.assertEqual(check.review(self.root, self.events)["status"], "DEMO_CONSISTENT")
+        row["progress"] = 95
+        self.archive["results"][0]["created_at"] = clock(50.999999)
+        self.assertEqual(check.review(self.root, self.events)["status"], "DEMO_CONSISTENT")
+        self.reject("after.registry.results.0.created_at", clock(49.999999), "QUEUE_REISSUE")
+
     def test_stopped_busy_requires_a_free_slot_and_a_real_new_id(self):
         self.reject("expired.state.queueStopped", False, "QUEUE_GATE")
         self.reject("recovered.state.queueStopped", True, "QUEUE_GATE")
@@ -204,19 +234,62 @@ class QueueReview(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "EVIDENCE_ARCHIVE"):
                 check.check_drill(self.events["after"], "0"*64, dev, drill)
 
+    def write_observations(self, home):
+        lines = []
+        for phase in check.PHASES:
+            event = deepcopy(self.events[phase])
+            if phase in ("before", "after"):
+                event["registry"] = json.dumps(event["registry"], sort_keys=False, ensure_ascii=False)
+            data = encode(event)
+            (home / (phase + ".json")).write_bytes(data)
+            lines.append(f"{sha(data)}  {phase}.json\n")
+        pins = home / "external.sha256"
+        pins.write_bytes("".join(lines).encode())
+        return pins
+
+    def diagnose(self, home, pins, expected, *args):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = check.main(["--root", str(self.root), "--evidence", str(home), "--pins", str(pins),
+                               "--sha256", sha(pins.read_bytes()), "--diagnose", *args])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(output.getvalue()), expected)
+
+    def test_diagnose_identifies_the_expected_observation_without_echoing_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pins = self.write_observations(home)
+            for phase in check.PHASES:
+                with self.subTest(phase=phase):
+                    file = home / (phase + ".json")
+                    saved = file.read_bytes()
+                    file.write_bytes(b"private observation")
+                    self.diagnose(home, pins, dict(status="DIGEST_MISMATCH", stage="observation", phase=phase))
+                    self.assertEqual(file.read_bytes(), b"private observation")
+                    file.write_bytes(saved)
+            pins.write_bytes(pins.read_bytes().replace(b"expired.json", b"private-name.json"))
+            self.diagnose(home, pins, dict(status="QUEUE_PINS", stage="pins", phase="expired"))
+
+    def test_diagnose_distinguishes_snapshot_registry_and_sequence_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.archive["results"][0]["created_at"] = clock(50.999999)
+            pins = self.write_observations(home)
+            self.diagnose(home, pins, dict(status="QUEUE_REISSUE", stage="sequence", phase="recovered"))
+            self.events["after"]["oid"] = 0
+            pins = self.write_observations(home)
+            self.diagnose(home, pins, dict(status="QUEUE_DATABASE", stage="registry"))
+            path = home / "before.json"
+            original = path.read_bytes()
+            updated = encode(dict(json.loads(original), registry="private malformed JSON"))
+            path.write_bytes(updated)
+            pins.write_bytes(pins.read_bytes().replace(sha(original).encode(), sha(updated).encode()))
+            self.diagnose(home, pins, dict(status="INVALID_DATA", stage="snapshot", phase="before"))
+
     def test_pinned_offline_cli_is_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            lines = []
-            for phase in check.PHASES:
-                event = deepcopy(self.events[phase])
-                if phase in ("before", "after"):
-                    event["registry"] = json.dumps(event["registry"], sort_keys=False, ensure_ascii=False)
-                data = encode(event)
-                (home / (phase + ".json")).write_bytes(data)
-                lines.append(f"{sha(data)}  {phase}.json\n")
-            pins = home / "external.sha256"
-            pins.write_bytes("".join(lines).encode())
+            pins = self.write_observations(home)
 
             def review(code, expected, *options):
                 run = subprocess.run([sys.executable, "-I", "-B", CHECKS / "queue_review.py",
@@ -230,23 +303,30 @@ class QueueReview(unittest.TestCase):
 
             original = review(0, "DEMO_CONSISTENT")
             self.assertIsNone(original["drill"])
+            self.assertEqual(review(0, "DEMO_CONSISTENT", "--diagnose"), original)
             directory = home / "export"
             receipt = review(0, "DEMO_CONSISTENT", "--export-after", directory)
             raw = (directory / "queue.registry.local.json").read_bytes()
             self.assertEqual(raw, json.dumps(self.archive, sort_keys=False).encode())
             self.assertEqual(sha(raw), receipt["archiveSha256"])
-            review(1, "QUEUE_EXPORT", "--export-after", directory)
-            review(1, "QUEUE_OPTIONS", "--drill", home, "a"*64)
+            self.assertEqual(review(1, "QUEUE_EXPORT", "--export-after", directory), dict(status="QUEUE_EXPORT"))
+            self.assertEqual(review(1, "QUEUE_EXPORT", "--export-after", directory, "--diagnose"),
+                             dict(status="QUEUE_EXPORT", stage="export"))
+            self.assertEqual(review(1, "QUEUE_OPTIONS", "--drill", home, "a"*64),
+                             dict(status="QUEUE_OPTIONS"))
+            self.diagnose(home, pins, dict(status="QUEUE_OPTIONS", stage="options"), "--drill", str(home), "a"*64)
             dev, drill = self.make_receipts(home, receipt["archiveSha256"])
             linked = review(0, "DEMO_CONSISTENT", "--drill", *drill, "--dev", *dev)
             self.assertEqual(linked["drill"]["status"], "ROLLBACK_MATCH")
             self.assertFalse(linked["drill"]["accepted"])
+            self.diagnose(home, pins, dict(status="DIGEST_MISMATCH", stage="drill"),
+                          "--drill", str(drill[0]), "0"*64, "--dev", str(dev[0]), dev[1])
             with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
                 check.load_evidence(home, pins, "0" * 64)
             (home / "expired.json").write_bytes(b"{}")
-            review(1, "DIGEST_MISMATCH")
+            self.assertEqual(review(1, "DIGEST_MISMATCH"), dict(status="DIGEST_MISMATCH"))
             self.assertEqual((home / "expired.json").read_bytes(), b"{}")
-            pins.write_bytes("".join(lines[:-1]).encode())
+            pins.write_bytes(b"".join(pins.read_bytes().splitlines(keepends=True)[:-1]))
             review(1, "QUEUE_PINS")
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7.5+")

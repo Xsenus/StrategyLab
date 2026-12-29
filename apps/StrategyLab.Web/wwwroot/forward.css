@@ -45,11 +45,89 @@ li {
 .measure:last-child .track span {
   background: #137c77;
 }
-#search {
-  width: 110px;
+#leaders .filters {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: 0.7fr 1fr 1.8fr 1fr;
+  gap: 12px;
 }
-#clear {
-  margin-top: 12px;
+#leaders label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+#leaders select,
+#search {
+  height: 38px;
+  width: 100%;
+}
+#rows input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0 14px;
+  vertical-align: middle;
+  cursor: pointer;
+  accent-color: var(--blue);
+}
+#rows input:disabled {
+  cursor: default;
+}
+.scroll tbody th {
+  background: white;
+  color: var(--ink);
+  font-weight: 600;
+}
+.scroll .chosen > * {
+  background: #eef2ff;
+}
+#picked {
+  border-radius: 16px;
+  min-width: 21px;
+  line-height: 21px;
+  background: #d5def4;
+  color: #29469e;
+  font-size: 12px;
+}
+#matrix .verdict {
+  display: inline-block;
+  max-width: 240px;
+  min-width: 130px;
+  white-space: normal;
+}
+#matrix button {
+  min-width: 28px;
+  min-height: 28px;
+  margin-left: 5px;
+  font-size: 19px;
+}
+#matrix button:hover {
+  background: #dde6fa;
+}
+#matrix tr > *:first-child {
+  position: sticky;
+  left: 0;
+  border-right: 1px solid var(--line);
+  white-space: normal;
+  min-width: 110px;
+}
+.sources {
+  display: grid;
+  justify-items: start;
+  white-space: normal;
+  max-width: 290px;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.sources code {
+  font-weight: 400;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#fills details p {
+  width: 220px;
 }
 #rows details p {
   font-size: 13px;
@@ -87,15 +165,12 @@ li + li {
     transform: translateY(0);
   }
 }
+@media (max-width: 980px) {
+  #leaders .filters {
+    grid-template-columns: 1fr 1fr;
+  }
+}
 @media (max-width: 740px) {
-  #leaders .actions,
-  #leaders label {
-    width: 100%;
-  }
-  #leaders select,
-  #search {
-    flex: 1;
-  }
   #result {
     font-size: 20px;
   }
@@ -114,10 +189,20 @@ li + li {
     grid-template-columns: 1fr 1fr;
   }
 }
-@media (max-width: 450px) {
+@media (max-width: 550px) {
   .switch {
-    grid-template-columns: 1fr 1fr 1fr;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
   }
+  #leaders .filters {
+    grid-template-columns: 1fr;
+  }
+  #matrix tr > *:first-child {
+    max-width: 114px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 450px) {
   #totals strong {
     font-size: 16px;
   }

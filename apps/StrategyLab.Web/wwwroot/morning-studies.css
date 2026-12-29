@@ -1,0 +1,114 @@
+#morningStudies {
+  margin-bottom: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#morningStudies summary {
+  padding: 15px 18px;
+  cursor: pointer;
+  color: var(--blue);
+}
+#morningStudies summary:hover {
+  background: var(--shade);
+}
+#morningStudies summary:focus-visible {
+  outline-offset: -4px;
+}
+#morningStudies summary strong {
+  margin-left: 4px;
+  font-size: 15px;
+}
+#morningBrief {
+  margin-left: 12px;
+}
+.morningIntro,
+#morningCards h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.morningIntro {
+  margin: 0 18px 14px;
+}
+#morningStatus {
+  font-weight: 600;
+}
+#morningRefresh {
+  height: 34px;
+  padding-inline: 12px;
+}
+#morningCards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-block: 1px solid var(--line);
+}
+#morningCards:empty {
+  display: none;
+}
+#morningCards article {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  padding: 16px 18px;
+  background: white;
+}
+#morningCards h3 {
+  width: 100%;
+  font-size: 16px;
+  margin: 0 0 3px;
+}
+#morningCards h3 span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+#morningCards h3 .warn {
+  color: var(--red);
+}
+#morningCards strong {
+  margin-top: 14px;
+  font-size: 15px;
+}
+#morningCards dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  margin: 8px 0 12px;
+  gap: 5px 8px;
+}
+#morningCards dt {
+  color: var(--muted);
+}
+#morningCards dd {
+  text-align: right;
+  margin: 0;
+}
+#morningCards .morningAction {
+  color: var(--muted);
+  margin: 7px 0 12px;
+}
+#morningCards article > a {
+  margin-top: auto;
+}
+.morningNote {
+  margin: 12px 18px 15px;
+}
+@media (max-width: 1180px) {
+  #morningCards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 660px) {
+  #morningCards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #morningBrief {
+    display: block;
+    margin: 4px 0 0 16px;
+  }
+}

@@ -6,6 +6,8 @@
     <title>StrategyLab · Поиск стратегий</title>
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="morning-studies.css" />
+    <script type="module" src="morning-studies.js"></script>
     <script defer src="study.js"></script>
     <script defer src="validation-command.js"></script>
     <script defer src="app.js"></script>
@@ -79,6 +81,22 @@
       <div role="status" id="notice" hidden></div>
       <div id="active" hidden></div>
       <section id="overview">
+        <details class="box" id="morningStudies">
+          <summary>
+            <strong>Утренняя сводка</strong>
+            <span id="morningBrief" class="muted">Директор · Управляющий · Команда · Допуск</span>
+          </summary>
+          <div class="morningIntro">
+            <p id="morningStatus" role="status"></p>
+            <button id="morningRefresh" aria-controls="morningCards">Обновить сводку</button>
+          </div>
+          <div id="morningCards"></div>
+          <p class="morningNote muted">
+            Даты выпусков указаны в UTC. Отметка о расписании отражает настройку
+            панели. Фактический запуск проверьте в Планировщике Windows.
+            Виртуальные счета и расчёты на истории учитываются отдельно.
+          </p>
+        </details>
         <div id="empty" class="box blank" aria-live="polite" aria-atomic="true">
           <h2>Получаем результаты…</h2>
         </div>

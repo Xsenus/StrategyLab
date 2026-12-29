@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import night_audit as night  # noqa: E402
 
 
+INSTANCE = "c3a3684d-adf7-46e7-9c52-6b221fea4ec5"
+OTHER = "7fb8f899-aef6-4169-bd7a-808d4b8dd917"
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self):
         day = "2026-12-23"
@@ -18,7 +22,7 @@ class AuditTests(unittest.TestCase):
         finish = "2026-12-22T19:01:00Z"
         self.task = dict(
             state="Ready", start=start, result=0,
-            events=[dict(id=i, instance="a", time=finish if i == 102 else start)
+            events=[dict(id=i, instance=INSTANCE, time=finish if i == 102 else start)
                     for i in [107, 100, 102]],
         )
         self.job = dict(
@@ -31,7 +35,7 @@ class AuditTests(unittest.TestCase):
         self.state = dict(jobs=[self.job], test=False)
         for n, event in zip((10, 12, 13), self.task["events"]):
             event["record"] = n
-        self.process = dict(record=11, time=start, pid=812, launcher=True, activity="a")
+        self.process = dict(record=11, time=start, pid=812, launcher=True, activity=INSTANCE)
         self.task["processes"] = [self.process]
         self.receipt = dict(id=self.job["id"], dataset=self.job["dataset"],
                             created=self.job["created"], pid=812, started=start)
@@ -65,7 +69,7 @@ class AuditTests(unittest.TestCase):
     def test_timer_and_control_only(self):
         result = self.check("MATCH")
         self.assertEqual(result["planned"], "2026-12-23T02:00:00+07:00")
-        self.assertEqual(result["instance"], "a")
+        self.assertEqual(result["instance"], INSTANCE)
         self.assertEqual(result["launched"], "2026-12-23T02:00:01+07:00")
         self.assertEqual(result["jobCreated"], "2026-12-23T02:00:02+07:00")
         self.assertEqual(result["jobUpdated"], "2026-12-23T02:00:55+07:00")
@@ -198,7 +202,7 @@ class AuditTests(unittest.TestCase):
     def test_manual_missing_and_unrelated_events(self):
         self.task["events"][0]["id"] = 110
         self.assertEqual(self.check("TIMER_UNCONFIRMED")["trigger"], "manual")
-        self.task["events"][0].update(id=107, instance="b")
+        self.task["events"][0].update(id=107, instance=OTHER)
         self.check("TIMER_UNCONFIRMED")
         self.task["events"] = []
         self.check("TIMER_UNCONFIRMED")
@@ -219,11 +223,82 @@ class AuditTests(unittest.TestCase):
         self.task.pop("historyFrom")
         self.check("SCHEDULE_WINDOW")
 
+    def test_schedule_window_covers_every_record_at_windows_precision(self):
+        self.task.update(startBoundary="2026-12-23T02:00:00+07:00",
+                         historyFrom="2026-12-22T17:00:00Z",
+                         start="2026-12-22T19:00:01.0000001Z")
+        for record, time in ((1, "2026-12-23T00:00:00+07:00"),
+                             (20, "2026-12-22T19:41:01.0000001Z")):
+            extra = dict(id=102, record=record, instance=OTHER, time=time)
+            with self.subTest(time=time), patch.dict(self.task, events=[extra, *self.task["events"]]):
+                self.assertEqual(self.check("MATCH")["scheduleCheck"], "BOUNDARY_AND_STARTS")
+        for record, time in ((1, "2026-12-22T16:59:59.9999999Z"),
+                             (20, "2026-12-23T02:41:01.0000002+07:00")):
+            for field, extra in (("events", dict(id=102, instance=OTHER)),
+                                 ("processes", dict(self.process, activity=OTHER, pid=813))):
+                extra.update(record=record, time=time)
+                with self.subTest(time=time, field=field), patch.dict(
+                        self.task, {field: [extra, *self.task[field]]}):
+                    self.check("SCHEDULE_WINDOW")
+
+    def test_process_at_query_end_is_in_range_but_too_late_to_launch(self):
+        self.task.update(startBoundary="2026-12-23T02:00:00+07:00",
+                         historyFrom="2026-12-22T17:00:00Z")
+        # This is the only process between the timer and completion records.
+        # It also has to agree with the launch and the INSERT, not just the query.
+        self.process["time"] = "2026-12-23T02:41:01+07:00"
+        self.check("ORIGIN_UNCONFIRMED")
+        self.process["time"] = "2026-12-22T19:41:01.0000001Z"
+        self.check("SCHEDULE_WINDOW")
+
+    def test_manual_launch_cannot_hide_behind_an_alternate_guid_spelling(self):
+        manual = dict(id=110, record=9, instance=OTHER, time=self.task["start"])
+        self.task["events"].append(manual)
+        self.check("MATCH")
+        for value in (INSTANCE, INSTANCE.upper(), "{" + INSTANCE + "}", INSTANCE.replace("-", ""),
+                      "00000000-0000-0000-0000-000000000000", None, "invalid"):
+            with self.subTest(value=value), patch.dict(manual, instance=value):
+                self.check("TIMER_UNCONFIRMED")
+        manual.update(id=129)
+        self.check("TIMER_UNCONFIRMED")
+
+    def test_process_can_lack_activity_when_the_record_interval_is_unique(self):
+        self.process.pop("activity")
+        self.check("MATCH")
+        self.process["activity"] = None
+        self.check("MATCH")
+        self.task["processes"].append(dict(self.process, record=12))
+        self.task["events"][1]["record"] = 13
+        self.task["events"][2]["record"] = 14
+        self.check("ORIGIN_UNCONFIRMED")
+
+    def test_event_log_record_numbers_are_unique_across_both_lists(self):
+        extra = dict(id=102, record=9, instance=OTHER, time=self.task["start"])
+        self.task["events"].append(extra)
+        self.check("MATCH")
+        with patch.dict(extra, record=2**63 - 1):
+            self.check("MATCH")
+        for record in (0, -1, True, 8.0, 9, 2**63):
+            with self.subTest(record=record), patch.dict(
+                    self.task, events=[dict(extra, record=record), *self.task["events"]]):
+                self.check("ORIGIN_UNCONFIRMED")
+        with patch.dict(self.task, processes=[dict(self.process, record=9), self.process]):
+            self.check("ORIGIN_UNCONFIRMED")
+
+    def test_process_id_must_fit_the_signed_night_origin_argument(self):
+        for pid in (1, 2**31 - 1):
+            self.process["pid"] = self.receipt["pid"] = pid
+            self.assertEqual(self.check("MATCH")["launcherPid"], pid)
+        for pid in (2**31, 2**32 - 1, 0, -1, True, 812.0):
+            with self.subTest(pid=pid):
+                self.process["pid"] = self.receipt["pid"] = pid
+                self.check("ORIGIN_UNCONFIRMED")
+
     def test_earlier_invocation_cannot_hide_behind_last_run_and_one_job(self):
         # Midnight in Novosibirsk is on the previous calendar date in UTC.
-        earlier = [dict(id=i, record=r, time=f"2026-12-22T17:00:0{r - 5}Z", instance="other")
+        earlier = [dict(id=i, record=r, time=f"2026-12-22T17:00:0{r - 5}Z", instance=OTHER)
                    for i, r in ((110, 5), (100, 7), (102, 8))]
-        process = dict(self.process, record=6, time="2026-12-22T17:00:01Z", pid=813, activity="other")
+        process = dict(self.process, record=6, time="2026-12-22T17:00:01Z", pid=813, activity=OTHER)
         for events, processes in ((earlier, [process]), (earlier, []), ([], [process])):
             with self.subTest(events=len(events), processes=len(processes)), patch.dict(
                     self.task, events=self.task["events"] + events,
@@ -253,7 +328,7 @@ class AuditTests(unittest.TestCase):
 
     def test_launcher_must_belong_to_only_this_instance(self):
         for change in (dict(pid=813), dict(pid=812.0), dict(launcher=False),
-                       dict(activity="b"), dict(record=9), dict(record=13),
+                       dict(activity=OTHER), dict(record=9), dict(record=13),
                        dict(time="2026-12-22T19:00:04Z")):
             self.task["processes"] = [dict(self.process, **change)]
             self.check("ORIGIN_UNCONFIRMED")
@@ -261,7 +336,7 @@ class AuditTests(unittest.TestCase):
             self.task["processes"] = entries
             self.check("ORIGIN_UNCONFIRMED")
         self.task["processes"] = [self.process]
-        self.task["events"].append(dict(id=110, record=11, instance="b", time=self.task["start"]))
+        self.task["events"].append(dict(id=110, record=11, instance=OTHER, time=self.task["start"]))
         self.check("ORIGIN_UNCONFIRMED")
 
     def test_completion_cannot_precede_trigger_or_launch(self):

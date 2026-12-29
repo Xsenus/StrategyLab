@@ -212,6 +212,34 @@ class RegistryBackup(unittest.TestCase):
                 backup.execute("drill", self.root, target, "f" * 64)
             self.assertEqual(call.call_count, 1)
 
+    def test_completed_error_is_rejected_at_each_link_in_both_archives(self):
+        # Even two successful jobs sharing a cached result have distinct states.
+        self.archive["jobs"].insert(0, dict(self.job, id=str(uuid.uuid4())))
+        previous = self.root / "contradictory.registry.local.json"
+        with patch.dict(self.job, error="INTERRUPTED"):
+            previous.write_bytes(self.data())
+            self.assertEqual(self.cli("--locate"), dict(error="REGISTRY_ERROR",
+                                                       location=dict(archive="current", job=2)))
+        self.assertEqual(self.cli("--locate", "--previous-registry", str(previous),
+                                  "--previous-sha256", vision.sha(previous.read_bytes())),
+                         dict(error="REGISTRY_ERROR", location=dict(archive="previous", job=2)))
+        self.assertEqual(self.cli(code=0)["status"], "VERIFIED")
+
+    def test_completed_error_blocks_export_and_drill_without_changing_other_states(self):
+        for state in ("cancelled", "failed"):
+            self.archive["jobs"].append(dict(self.job, id=str(uuid.uuid4()), state=state,
+                                             error="INTERRUPTED", progress=5, fingerprint=None))
+        self.assertEqual(self.cli(code=0)["status"], "VERIFIED")
+        self.job["error"] = "INTERRUPTED"
+        self.assertEqual(self.cli(action="drill"), {"error": "REGISTRY_ERROR"})
+        for action in ("export", "export-attempts"):
+            target = self.root / (action + ".registry.local.json")
+            with self.subTest(action=action), patch.object(backup, "database", return_value=self.data()) as call:
+                with self.assertRaisesRegex(vision.DataError, "REGISTRY_ERROR"):
+                    backup.execute(action, self.root, target)
+                call.assert_called_once_with("export", b"")
+                self.assertFalse(target.exists())
+
     def test_wrong_links_active_jobs_and_unexpected_fields(self):
         for changes in (dict(fingerprint="b" * 64), dict(state="running"),
                         dict(spec=dict(self.spec, symbol="BTC")), dict(lease=str(uuid.uuid4())),
