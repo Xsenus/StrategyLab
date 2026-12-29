@@ -151,6 +151,17 @@ class MatrixTest(unittest.TestCase):
         path.write_bytes(b"{}")
         self.invoke(error="REPORT_INVALID ADA/USDT 1d")
 
+    def test_missing_or_changed_last_plan_fails_before_first_recalculation(self):
+        folder = self.root / "evolution"
+        data = (folder / "studies" / self.rows[-1]["digest"] / "report.json").read_bytes()
+        plan = compact(json.loads(data)["plan"])
+        path = folder / "plans" / sha(plan) / "plan.json"
+        path.unlink()
+        self.invoke(error="PLAN_INVALID ADA/USDT 1d")
+        for changed in (plan + b"\n", b"x" * 4097):
+            path.write_bytes(changed)
+            self.invoke(error="PLAN_INVALID ADA/USDT 1d")
+
     def test_last_replay_mismatch_never_prints_partial_totals(self):
         def changed(_, plan):
             value = report(plan)

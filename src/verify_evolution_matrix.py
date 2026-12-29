@@ -72,8 +72,18 @@ def preflight(root, rows):
             current = (plan["seed"], plan["population"], plan["generations"])
             snapshot = require_id(plan["snapshot"])
             expected = lab.plan(symbol, frame, snapshot, *current)
-            if compact(plan) != compact(expected):
+            plan_bytes = compact(expected)
+            if compact(plan) != plan_bytes:
                 raise MatrixError("PLAN_MISMATCH", *cell)
+            # replay() checks the separate plan again. Catch an incomplete
+            # transfer here, before recalculating any earlier study.
+            plan_path = root / "evolution" / "plans" / sha(plan_bytes) / "plan.json"
+            try:
+                stored = bounded_bytes(plan_path, 4096, "PLAN_SIZE")
+            except INPUT_ERRORS as err:
+                raise MatrixError("PLAN_INVALID", *cell) from err
+            if stored != plan_bytes:
+                raise MatrixError("PLAN_INVALID", *cell)
             if compact(row["summary"]) != compact(report["summary"]):
                 raise MatrixError("SUMMARY_MISMATCH", *cell)
         except MatrixError:
@@ -107,7 +117,15 @@ def shared_candidates(selection, budget):
 
 def compare(root, path, pin):
     rows = read_index(path, pin)
-    (seed, population, generations), snapshots = preflight(root, rows)
+    settings, snapshots = preflight(root, rows)
+    result, _ = replay_matrix(root, rows, pin, settings, snapshots)
+    return result
+
+
+def replay_matrix(root, rows, pin, settings, snapshots):
+    """Replay a preflighted matrix. Keep paired outcomes for cross-seed checks."""
+    seed, population, generations = settings
+    quarters_by_cell = {}
     budget = 1 + (population - 1) * generations
     counts = {field: dict(wins=0, ties=0, losses=0) for field in ("netPct", "stressPct")}
     shared = identical = 0
@@ -119,8 +137,10 @@ def compare(root, path, pin):
             folds = report["folds"]
             if len(folds) != 4:
                 raise ValueError("QUARTERS")
-            for fold in folds:
+            for quarter, fold in enumerate(folds, 1):
                 picks = fold["selection"]
+                pair = dict(genetic=tuple(picks["winner"]), random=tuple(picks["randomWinner"]))
+                quarters_by_cell[(*cell, quarter)] = pair
                 shared += shared_candidates(picks, budget)
                 identical += int(picks["winner"] == picks["randomWinner"])
                 result = fold["result"]
@@ -128,6 +148,7 @@ def compare(root, path, pin):
                     a, b = result["genetic"][field], result["random"][field]
                     outcome = "wins" if a > b else "losses" if a < b else "ties"
                     scores[outcome] += 1
+                    pair[field] = outcome
         except MatrixError as err:
             raise MatrixError(*err.args, *cell) from err
         except INPUT_ERRORS as err:
@@ -140,7 +161,7 @@ def compare(root, path, pin):
         snapshots=snapshots, verifiedStudies=len(verified), pairedQuarters=quarters,
         evaluationsPerArm=budget * quarters, sharedCandidates=shared,
         sameWinner=identical, geneticVsRandom=counts, studies=verified,
-    )
+    ), quarters_by_cell
 
 
 def main(argv=None):
