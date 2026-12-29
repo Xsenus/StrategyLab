@@ -75,6 +75,18 @@ def read_index(source):
         raise MatrixError("INDEX_INVALID") from err
 
 
+def recheck_files(folder, files, *, exact=False):
+    """Compare only independently derived names with the original input bytes."""
+    try:
+        for name, data in files.items():
+            if bounded_bytes(folder / name, len(data), "COPY_SIZE") != data:
+                raise MatrixError("COPY_MISMATCH")
+        if exact and {path.name for path in folder.iterdir()} != set(files):
+            raise MatrixError("COPY_MISMATCH")
+    except (DataError, FileNotFoundError, NotADirectoryError) as err:
+        raise MatrixError("COPY_MISMATCH") from err
+
+
 def pack(root, pin, target, expected):
     target = destination(root, target)
     folder = root / "intraday"
@@ -86,7 +98,8 @@ def pack(root, pin, target, expected):
     check_markets(folder, plans)
     # Derive all names from the pinned calendar. No cache, pending reports,
     # lock files or neighbouring studies can enter the recovery directory.
-    full, _ = inputs(folder / "markets" / plans["1d"]["snapshot"], plans)
+    daily = folder / "markets" / plans["1d"]["snapshot"]
+    full, short = inputs(daily, plans)
     files = {**full, "batch.json": spec, "index.json": compact(rows)}
     size = sum(map(len, files.values()))
     state = batch.progress(pin, rows, 0)
@@ -94,11 +107,11 @@ def pack(root, pin, target, expected):
         for name, data in files.items():
             with (staged / name).open("xb") as stream:
                 stream.write(data)
-        for name, data in files.items():
-            if bounded_bytes(staged / name, len(data), "COPY_SIZE") != data:
-                raise MatrixError("COPY_MISMATCH")
         if batch.resume(root, pin) != state:
             raise MatrixError("CHECKPOINT_CHANGED")
+        recheck_files(daily, full)
+        recheck_files(folder / "markets" / plans["5m"]["snapshot"], short)
+        recheck_files(staged, files, exact=True)
     return dict(state, status="INTRADAY_PACKED", files=len(files), bytes=size, verifiedStudies=0)
 
 
@@ -133,6 +146,10 @@ def restore(source, pin, target, expected, seconds=None):
         state = batch.resume(staged, pin)
         if state != batch.progress(pin, index, 0):
             raise MatrixError("CHECKPOINT_CHANGED")
+        # A long replay can outlive a change to the original recovery media.
+        recheck_files(source, {**full, "batch.json": spec, "index.json": compact(index)})
+        if deadline is not None:
+            batch.remaining(deadline)
     return dict(state, status="INTRADAY_RESTORED", verifiedStudies=len(index))
 
 
@@ -156,6 +173,9 @@ def main(argv=None):
                 result = restore(args.root, args.batch, args.target, args.expect, args.seconds)
     except MatrixError as err:
         print("INTRADAY_RECOVERY_FAILED", *err.args, file=sys.stderr)
+        return 2
+    except PermissionError:
+        print("INTRADAY_RECOVERY_FAILED COPY_ACCESS", file=sys.stderr)
         return 2
     except INPUT_ERRORS as err:
         code = str(err) if isinstance(err, DataError) and str(err) in ("DISK_LIMIT", "DISK_CONFIG") else "INVALID_INPUT"

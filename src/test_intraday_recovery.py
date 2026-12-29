@@ -179,6 +179,60 @@ class IntradayRecoveryTests(BatchFixture, unittest.TestCase):
         self.assertFalse(self.kit.exists())
         self.calc.assert_not_called()
 
+    def test_staged_bytes_and_membership_checked_after_checkpoint(self):
+        self.advance(1)
+        resume = batch.resume
+
+        for name in ("manifest.json", "extra"):
+            def drift(*args, **kwargs):
+                state = resume(*args, **kwargs)
+                staged = next(self.work.glob(".intraday-*/copy"))
+                (staged / name).write_bytes(b"{}")
+                return state
+
+            with self.subTest(name=name), patch.object(batch, "resume", side_effect=drift):
+                target = self.work / ("packed-" + name)
+                self.command("pack", target=target, error="COPY_MISMATCH")
+                self.assertFalse(target.exists())
+
+    def test_input_archive_removed_during_pack(self):
+        resume = batch.resume
+
+        def drift(*args, **kwargs):
+            state = resume(*args, **kwargs)
+            (self.source / "BTCUSDT-5m-2020-02.zip").unlink()
+            return state
+
+        with patch.object(batch, "resume", side_effect=drift):
+            self.command("pack", error="COPY_MISMATCH")
+        self.assertFalse(self.kit.exists())
+
+    def test_restore_rechecks_original_kit_after_last_calculation(self):
+        self.advance(1)
+        self.command("pack")
+        for name in ("index.json", "batch.json", "BTCUSDT-5m-2020-02.zip.CHECKSUM"):
+            path = self.kit / name
+            original = path.read_bytes()
+
+            def drift(root, plan):
+                result = synthetic(root, plan)
+                path.write_bytes(b"!" * len(original))
+                return result
+
+            with self.subTest(name=name):
+                self.calc.side_effect = drift
+                target = self.work / ("restored-" + name)
+                try:
+                    self.command("restore", target=target, error="COPY_MISMATCH")
+                    self.assertFalse(target.exists())
+                finally:
+                    path.write_bytes(original)
+
+    def test_denied_publication_never_reports_invalid_input_or_a_path(self):
+        with patch.object(recovery, "publish_new", side_effect=PermissionError(errno.EACCES, "private")):
+            self.command("pack", error="COPY_ACCESS")
+        self.assertFalse(self.kit.exists())
+
     def test_existing_or_nested_target_is_preserved(self):
         existing = self.work / "used"
         existing.mkdir()
