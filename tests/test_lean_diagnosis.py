@@ -152,3 +152,57 @@ class LeanDiagnosis(unittest.TestCase):
             body = encode(dict(original, **edits))
             dataset.publish(self.reports / sha(body), {"comparison.json": body})
             self.reject(code, digest=sha(body))
+
+    def test_all_covers_both_symbols_in_one_run_and_stays_blocked(self):
+        folder = self.lean / self.original
+        raw = (folder / "BTC.json").read_bytes()
+        start = raw.rindex(b'"signal":') + len(b'"signal":')
+        edited = raw[:start] + b"false" + raw[start + 1:]
+        manifest = json.loads((folder / "manifest.json").read_bytes())
+        manifest["files"]["BTC.json"] = sha(edited)
+        body = encode(manifest)
+        dataset.publish(self.lean / sha(body), {
+            "manifest.json": body, "BTC.json": edited, "ETH.json": (folder / "ETH.json").read_bytes(),
+        })
+        digest = compare_lean.compare(self.root, sha(body))["digest"]
+        with (patch.object(lean_replay, "replay", wraps=lean_replay.replay) as replay,
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(audit.main(self.flags(digest)[:4] + ["--all"]), 4)
+        replay.assert_called_once_with(self.root, self.version, validation=True)
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["status"], result["disclosure_authorized"]), ("BLOCKED", False))
+        self.assertEqual((result["original_count"], result["archived_count"], result["current_count"]), (2, 2, 0))
+        self.assertEqual([r["case"] for r in result["rows"]], [18, 36])
+        for row in result["rows"]:
+            self.assertEqual((row["archived"], row["current"]), ("REPRODUCED", "DISAPPEARED"))
+            self.assertEqual(row["archived_fields"], ["signal"])
+
+    def test_all_rejects_duplicate_bars_and_invalid_tail_before_replay(self):
+        for duplicate in (True, False):
+            saved = json.loads(self.saved.read_bytes())
+            issues = saved["cases"][-1]["issues"]
+            if duplicate:
+                issues.append(issues[0])
+                saved["differences"] += 1
+            else:
+                issues[0]["lean"]["signal"] = 1
+            body = encode(saved)
+            dataset.publish(self.reports / sha(body), {"comparison.json": body})
+            with (patch.object(lean_replay, "replay", side_effect=AssertionError("rerun")),
+                  self.assertRaisesRegex(audit.DataError, "LEAN_BAR")):
+                audit.diagnose_all(self.root, sha(body))
+
+    def test_all_keeps_new_issues_even_if_original_disappears(self):
+        real = compare_lean.decisions
+
+        def changed(prices, family, period, validation):
+            signals = real(prices, family, period, validation)
+            if family == "sma" and period == 20:
+                signals[-2] = 1 - signals[-2]
+            return signals
+
+        with patch.object(compare_lean, "decisions", changed):
+            result = audit.diagnose_all(self.root, self.comparison)
+        self.assertTrue(any(row["current"] == "NEW" for row in result["rows"]))
+        self.assertEqual(result["rows"][-1]["current"], "DISAPPEARED")
+        self.assertEqual(result["current_count"], sum(bool(r["current_fields"]) for r in result["rows"]))
