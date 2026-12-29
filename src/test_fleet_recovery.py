@@ -269,3 +269,79 @@ class FleetRecoveryTests(unittest.TestCase):
 
         with patch.object(fleet, "signals", side_effect=change):
             self.reject("INVENTORY_MISMATCH")
+
+    def test_selected_source_event_changed_during_copy_blocks_publication(self):
+        signals = fleet.signals
+        event = self.event(self.middle)
+        raw = event.read_bytes()
+
+        def change(*args):
+            event.write_bytes(b"!" + raw[1:])
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            with self.assertRaisesRegex(recovery.RecoveryError, "^PAPER_DIGEST$"):
+                recovery.run(self.source, self.study, self.head, copy_to=self.dest)
+        self.assertEqual(event.read_bytes(), b"!" + raw[1:])
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(any(self.home.glob(".fleet-copy-*")))
+
+    def test_selected_source_plan_lost_during_copy_blocks_publication(self):
+        signals = fleet.signals
+
+        def change(*args):
+            self.plan.unlink()
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            with self.assertRaises(FileNotFoundError):
+                recovery.run(self.source, self.study, self.head, copy_to=self.dest)
+        self.assertFalse(self.plan.exists())
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(any(self.home.glob(".fleet-copy-*")))
+
+    def test_later_source_pointer_does_not_invalidate_selected_prefix(self):
+        signals = fleet.signals
+        pointer = self.folder / "head"
+        pointer.write_bytes(self.head.encode())
+
+        def change(*args):
+            pointer.write_bytes(self.current.encode())
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            copied = recovery.run(self.source, self.study, self.head, copy_to=self.dest)
+        self.assertEqual(copied["viewSha256"], self.view_pin)
+        self.assertEqual(paper.pointer(self.folder), self.current)
+        self.assertEqual(paper.pointer(self.dest / self.relative), self.head)
+
+    def test_expect_view_verifies_the_same_state_in_all_modes(self):
+        pin = ("--expect-view", self.view_pin)
+        original = self.invoke()
+        self.assertEqual(self.invoke(*pin), original)
+        result = self.invoke("--copy-to", self.dest, *pin)
+        self.assertEqual(result, dict(original, status="FLEET_SESSION_COPIED"))
+        self.source.rename(self.home / "detached")
+        checked = self.invoke(*pin, "--check-copy", root=self.dest)
+        self.assertEqual(checked, dict(original, status="FLEET_COPY_VERIFIED"))
+
+    def test_wrong_view_blocks_copy_before_publication(self):
+        other = self.invoke(head=self.middle)["viewSha256"]
+        self.assertNotEqual(other, self.view_pin)
+        self.invoke("--expect-view", other, error="VIEW_MISMATCH")
+        with patch.object(recovery, "publish_new", side_effect=AssertionError("premature publication")):
+            self.invoke("--copy-to", self.dest, "--expect-view", other, error="VIEW_MISMATCH")
+        self.assertFalse(self.dest.exists())
+
+    def test_wrong_view_rejects_an_otherwise_valid_copy(self):
+        self.invoke("--copy-to", self.dest)
+        self.invoke("--check-copy", "--expect-view", "0" * 64, root=self.dest, error="VIEW_MISMATCH")
+        self.assertEqual(self.invoke("--check-copy", root=self.dest)["viewSha256"], self.view_pin)
+
+    def test_malformed_view_rejected_before_io(self):
+        with patch.object(recovery, "inventory", side_effect=AssertionError("unexpected read")), \
+                patch.object(recovery, "TemporaryDirectory", side_effect=AssertionError("unexpected write")):
+            for value in ("", "a" * 63, "g" * 64, "../private", "0" * 64 + " "):
+                with self.subTest(value=value):
+                    self.invoke("--copy-to", self.dest, "--expect-view", value, error="INVALID_ID")
+        self.assertFalse(self.dest.exists())
