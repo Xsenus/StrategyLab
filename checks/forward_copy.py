@@ -15,7 +15,7 @@ import forward_audit
 import forward_feed as feed
 import forward_rules as rules
 from atomic_directory import publish_new
-from bundle_files import DEMO, LABEL, Members, check_contents, marked, require
+from bundle_files import DEMO, LABEL, Members, marked, recheck, require
 from dataset import _release_parents, bounded_bytes, require_id
 from vision import DataError, encode, sha
 
@@ -116,18 +116,8 @@ def verify(root, digest):
     index = json.loads(raw)
     actual = inventory(root, index["day"], index["sha256"])
     require(encode(actual) == raw, "FORWARD_COPY_CONTENT")
-    check_contents(root, actual["files"], INDEX)
     files = actual.pop("files")
-    # Replay may take minutes. Earlier inputs can change while a later snapshot
-    # is being rebuilt. Only follow paths derived from the verified history.
-    for name, info in files.items():
-        data = bounded_bytes(root / name, info["bytes"], "FORWARD_COPY_CHANGED")
-        require(sha(data) == info["sha256"], "FORWARD_COPY_CHANGED")
-    check_contents(root, files, INDEX)
-    require(
-        bounded_bytes(root / INDEX, MAX_INDEX, "FORWARD_COPY_CHANGED") == raw,
-        "FORWARD_COPY_CHANGED",
-    )
+    recheck(root, files, INDEX, raw, "FORWARD_COPY_CHANGED")
     return dict(
         status="FORWARD_COPY_VERIFIED",
         manifestSha256=digest,
