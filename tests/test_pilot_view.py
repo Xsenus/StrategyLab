@@ -231,7 +231,7 @@ class PilotView(CalendarFixture, unittest.TestCase):
         sample.add(delay=1)
         pin = {str(registry.FIRST.date()): sample.version}
         entries = [dict(kind="pause", at=registry.FIRST.isoformat(), reason="PRIVATE", event="secret")]
-        flags = ["--html", str(self.out), *sample.event_flags(entries)]
+        flags = ["--checklist", "--html", str(self.out), *sample.event_flags(entries)]
         sample.review("DIGEST_MISMATCH", [*flags[:-1], "0" * 64], snapshots=pin)
         self.assertFalse(self.out.exists())
         result = sample.review(flags=flags, snapshots=pin)
@@ -241,6 +241,13 @@ class PilotView(CalendarFixture, unittest.TestCase):
         self.assertIn(sample.version, page.markup)
         self.assertIn("TERMINAL_MATCH", page.markup)
         self.assertIn("пауз 1", page.markup)
+        review = result["checklist"]
+        self.assertEqual(review["queueRetries"], [str(registry.FIRST.date())])
+        self.assertEqual(review["queueRetries"], review["unknownOrigins"])
+        self.assertEqual(review["missingEvidence"], ["CONTROL_SNAPSHOTS"])
+        self.assertNotIn(str(registry.FIRST.date()), review["missingTerminal"])
+        self.assertIn("Что проверить оператору", page.markup)
+        self.assertIn("Не проверены снимки L48", page.markup)
         self.assertIn("Пересчёт L27", page.markup)
         self.assertNotIn("PRIVATE", page.markup)
         self.assertNotIn("secret", page.markup)

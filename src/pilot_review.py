@@ -230,9 +230,48 @@ def summarize_events(days, data, started, checked, digest, previous_digest):
     return totals
 
 
+def checklist(result, reports):
+    """Identify evidence gaps for a human reviewer at the original read cutoff."""
+    checked = morning.timestamp(result["checkedUtc"])
+    calendar = result["calendar"]
+    due = [day for day, report in zip(calendar, reports["calendar"], strict=True)
+           if checked > morning.timestamp(report["deadlineUtc"])]
+    registry = result.get("registry")
+    declarations = registry is not None and "events" in registry
+    missing = []
+    if "replay" not in result["morning"]:
+        missing.append("MORNING_SNAPSHOTS")
+    if "replay" not in result["controls"]:
+        missing.append("CONTROL_SNAPSHOTS")
+    if registry is None:
+        missing.append("REGISTRY")
+    if not declarations:
+        missing.append("EVENTS")
+
+    # One entry per date, even for repeated receipts of the same job.
+    # An unobserved retry is not evidence of a duplicate transaction.
+    return dict(
+        scope="DEMO_ONLY" if (result["morning"]["scope"] == "demo"
+                              or result["controls"]["source"] == "synthetic") else "OBSERVATION",
+        deadlinesPassed=len(due), remainingToThreshold=max(0, result["required"] - result["timelyTogether"]),
+        missingEvidence=missing,
+        missedDates=[d["day"] for d in due if not d["bothTimely"]],
+        controlErrors=[d["day"] for d in calendar if d["controlErrors"]],
+        controlRetries=[d["day"] for d in calendar if d["controlAttempts"] > 1],
+        queueRetries=([d["day"] for d in calendar if (d["registryAttempts"] or 0) > 1]
+                      if registry is not None else None),
+        missingTerminal=([d["day"] for d in due if d["registryLink"] != "TERMINAL_MATCH"]
+                         if registry is not None else None),
+        unknownOrigins=([d["day"] for d in calendar if d["events"]["source"] == "unknown"]
+                        if declarations else None),
+        unexplainedDuplicates="MANUAL_REVIEW", unregisteredDecisions="MANUAL_REVIEW",
+    )
+
+
 def review(pilot, head, root, index, digest, *, registry=None, registry_digest=None, registry_root=None,
            previous_registry=None, previous_digest=None, events=None, event_digest=None,
-           previous_events=None, previous_event_digest=None, html=None, control_root=None):
+           previous_events=None, previous_event_digest=None, html=None, control_root=None,
+           include_checklist=False):
     morning.require((registry is None) == (registry_digest is None)
                     and (previous_registry is None) == (previous_digest is None)
                     and (registry is not None or all(arg is None for arg in (
@@ -297,6 +336,8 @@ def review(pilot, head, root, index, digest, *, registry=None, registry_digest=N
             info["events"] = summarize_events(days, data, started, checked,
                                                event_digest, previous_event_digest)
         result["registry"] = info
+    if include_checklist:
+        result["checklist"] = checklist(result, reports)
     if html is not None:
         # Use the verified read snapshots, including the balances at the end
         # of the first window. A second read could include newer events.
@@ -313,6 +354,8 @@ def main(argv=None):
     cli.add_argument("--root", type=Path, required=True, help="L27 report directory")
     cli.add_argument("--index", type=Path, required=True, help="L27 calendar index")
     cli.add_argument("--sha256", required=True, help="Pinned SHA-256 of the L27 index")
+    cli.add_argument("--checklist", action="store_true",
+                     help="List overdue dates, retries and missing evidence for manual review")
     cli.add_argument("--html", type=Path, metavar="PATH",
                      help="Write a new standalone .html outside the input directories")
     cli.add_argument("--registry", type=Path, help="Full registry export from the drained queue")
@@ -331,7 +374,7 @@ def main(argv=None):
                         previous_registry=args.previous_registry, previous_digest=args.previous_sha256,
                         events=args.events, event_digest=args.events_sha256,
                         previous_events=args.previous_events, previous_event_digest=args.previous_events_sha256,
-                        html=args.html, control_root=args.control_root)
+                        html=args.html, control_root=args.control_root, include_checklist=args.checklist)
     except DataError as error:
         code = str(error).partition(" ")[0]
         print(error if code == "PILOT_REGISTRY_MISMATCH" else code, file=sys.stderr)
