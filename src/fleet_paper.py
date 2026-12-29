@@ -22,6 +22,12 @@ POLL_SECONDS = 15
 MAX_EVENT = 8 * 1024 * 1024
 ARMS = ("portfolio", "observation", "equal")
 SCHEMA = "fleet-paper-v1"
+# Chronological source versions with identical event calculation. The switch
+# at #122 affected only polling after the final committed batch.
+REPLAY_COMPATIBLE = (
+    "3e6cc9303a946a552ba5439f989cad9ca6887736b0e55fda109e47778b9f0c40",  # 5bf49d3
+    "94bd95368ecf20e951c0a54cf09f34ed1e05f5c5cf43f67cb3fb143c84dc3536",  # ec1d3e2
+)
 
 
 class SessionLimit(ValueError):
@@ -173,6 +179,10 @@ class Paper:
     def restore(self, head):
         """Check every link and recompute each fill, not just the final balance."""
         links = []
+        versions = [dict(self.code, fleet_paper=pin) for pin in REPLAY_COMPATIBLE] + [self.code]
+        # Walking backwards can cross an upgrade, never a downgrade. The
+        # quote reader and all other version fields must match exactly.
+        latest = len(versions) - 1
         cursor = require_id(head)
         while cursor is not None:
             raw = bounded_bytes(
@@ -183,16 +193,16 @@ class Paper:
             if sha(raw) != cursor:
                 raise ValueError("PAPER_DIGEST")
             record = json.loads(raw)
-            if (
-                record["study"] != self.study
-                or record["code"] != self.code
-                or len(links) > MAX_STEPS
-            ):
+            if record["study"] != self.study or len(links) > MAX_STEPS:
                 raise ValueError("PAPER_VERSION")
-            links.append((cursor, record["batch"]))
+            try:
+                latest = versions.index(record.get("code"), 0, latest + 1)
+            except ValueError as error:
+                raise ValueError("PAPER_VERSION") from error
+            links.append((cursor, record["batch"], versions[latest]))
             cursor = record["previous"]
         previous = None
-        for _, batch in reversed(links):
+        for _, batch, _ in reversed(links):
             if not self._validate(batch, previous):
                 raise ValueError("PAPER_REPEAT")
             self._join(batch)
@@ -200,8 +210,12 @@ class Paper:
                 raise ValueError("PAPER_LIMIT")
             previous = batch["closedMs"]
         paths = fleet.signals(self.history, self.model, WARMUP - 1)
-        for digest, batch in reversed(links):
-            if sha(compact(self._apply(batch, paths))) != digest:
+        for digest, batch, code in reversed(links):
+            # Hash the original envelope around the newly calculated event.
+            # Subsequent commits still record the current engine version.
+            event = self._apply(batch, paths)
+            event["code"] = code
+            if sha(compact(event)) != digest:
                 raise ValueError("PAPER_REPLAY")
             self.head = digest
 
