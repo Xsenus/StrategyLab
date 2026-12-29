@@ -117,6 +117,60 @@ class ForwardCopy(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "FORWARD_COPY_DESTINATION"):
             copy.create(self.root, self.day, self.digest, self.root / "new")
 
+    def change_during_last_snapshot(self, relative):
+        load = feed.load
+        changed = []
+
+        def wrapped(root, asset, digest):
+            bars = load(root, asset, digest)
+            if digest == self.pin and not changed:
+                path = root / relative
+                raw = path.read_bytes()
+                # Replace a byte in an already inspected file, keeping its length.
+                path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+                changed.append(path)
+            return bars
+
+        self.enterContext(patch.object(feed, "load", side_effect=wrapped))
+        return changed
+
+    def test_plan_changed_during_replay_blocks_publication(self):
+        changed = self.change_during_last_snapshot("forward/plan/report.json")
+        with self.assertRaisesRegex(DataError, "FORWARD_COPY_CHANGED"):
+            self.build()
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(list(self.dest.parent.iterdir()), [])
+        self.assertEqual(forward.read(self.root / "forward" / "plan")[1], self.key)
+
+    def test_index_changed_during_verify_cannot_return_old_pin(self):
+        info = self.build()
+        changed = self.change_during_last_snapshot(copy.INDEX)
+        with self.assertRaisesRegex(DataError, "FORWARD_COPY_CHANGED"):
+            copy.verify(self.dest, info["manifestSha256"])
+        self.assertEqual(changed, [self.dest / copy.INDEX])
+
+    def test_same_size_demo_label_change_is_not_silently_accepted(self):
+        (self.root / copy.DEMO).write_bytes(copy.LABEL)
+        info = self.build()
+        changed = self.change_during_last_snapshot(copy.DEMO)
+        with self.assertRaisesRegex(DataError, "FORWARD_COPY_CHANGED"):
+            copy.verify(self.dest, info["manifestSha256"])
+        self.assertEqual(changed, [self.dest / copy.DEMO])
+
+    def test_receipt_deleted_during_last_snapshot_returns_change_code(self):
+        load = feed.load
+
+        def changed(root, asset, digest):
+            bars = load(root, asset, digest)
+            if digest == self.pin:
+                (root / "forward" / "plan" / "sha256").unlink()
+            return bars
+
+        with patch.object(feed, "load", side_effect=changed):
+            with self.assertRaisesRegex(DataError, "FORWARD_COPY_CHANGED"):
+                self.build()
+        self.assertEqual(list(self.dest.parent.iterdir()), [])
+
     def test_bad_hash_at_cli_and_mismatched_day(self):
         output = io.StringIO()
         with redirect_stdout(output):

@@ -69,6 +69,39 @@ class RegistryBundle(unittest.TestCase):
                           separators=(",", ":")).encode()
         return vision.sha(body), body
 
+    def change_after_registry(self, relative):
+        verify = bundle.backup.verify
+
+        def changed(members, data):
+            result = verify(members, data)
+            if members.stage is None:
+                path = members.root / relative
+                original = path.read_bytes()
+                path.write_bytes(b"!" + original[1:])
+            return result
+
+        self.enterContext(patch.object(bundle.backup, "verify", side_effect=changed))
+
+    def test_registry_changed_during_inventory_prevents_publication(self):
+        self.change_after_registry(bundle.REGISTRY)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_CHANGED"):
+            self.create()
+        self.assertFalse(self.target.exists())
+        self.assertFalse(list(self.target.parent.glob(".pending-bundle-*")))
+        self.assertEqual(vision.sha(self.file.read_bytes()), self.pin)
+
+    def test_registry_manifest_changed_during_verification(self):
+        pin = self.create()
+        self.change_after_registry(bundle.INDEX)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_CHANGED"):
+            bundle.verify(self.target, pin)
+
+    def test_result_replaced_after_registry_review(self):
+        pin = self.create()
+        self.change_after_registry(self.summary)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_CHANGED"):
+            bundle.verify(self.target, pin)
+
     def test_cli_restore_only_the_description_from_a_moved_v1_copy(self):
         second = dict(self.job, id=str(uuid.uuid4()))
         self.save([self.job, second], [self.result])
