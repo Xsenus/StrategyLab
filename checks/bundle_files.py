@@ -91,6 +91,10 @@ def recheck(root, files, index, raw, changed="BUNDLE_CHANGED"):
     # The first member may have changed during a long review of later entries.
     # Preserve the original receipts and compare against them before returning.
     try:
+        # A system directory above the bundle can be an alias (e.g. /tmp
+        # on macOS). Never resolve the bundle itself or any member through it.
+        root = root.parent.resolve(strict=True) / root.name
+        regular(root, folder=True)
         for name, info in files.items():
             data = bounded_bytes(root / name, info["bytes"], changed)
             require(sha(data) == info["sha256"], changed)
