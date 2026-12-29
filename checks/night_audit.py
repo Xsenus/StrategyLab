@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
-from itertools import combinations
+from itertools import chain, combinations
 from pathlib import Path
 
 NSK = timezone(timedelta(hours=7))
+HISTORY_AFTER_START = timedelta(minutes=41)  # EndTime in night_task.ps1
 # Registry.Claim only recovers a lease with updated_at < now() - 30s.
 # PostgreSQL timestamps advance in microseconds, including at the boundary.
 MIN_REISSUE = timedelta(seconds=30, microseconds=1)
@@ -126,30 +127,48 @@ def job_timestamp(value):
     return instant
 
 
-def schedule_check(task, planned):
+def schedule_check(task, planned, start):
     # Older archives only queried the 30 seconds preceding LastRunTime.
     if "startBoundary" not in task and "historyFrom" not in task:
         return "LEGACY_WINDOW"
     require("startBoundary" in task and "historyFrom" in task, "SCHEDULE_WINDOW")
     boundary = timestamp(task["startBoundary"])
     # A schedule valid for the *next* night may not cover this execution.
+    midnight = planned.shift(-timedelta(hours=2))
     require(boundary <= planned and boundary.local.time() == planned.local.time() and not boundary.tick
-            and timestamp(task["historyFrom"]) == planned.shift(-timedelta(hours=2)), "SCHEDULE_WINDOW")
+            and timestamp(task["historyFrom"]) == midnight, "SCHEDULE_WINDOW")
+    # The collector filters all instances of this task, including event 129.
+    until = start.shift(HISTORY_AFTER_START)
+    require(all(midnight <= timestamp(row["time"]) <= until
+                for row in chain(task["events"], task["processes"])), "SCHEDULE_WINDOW")
     return "BOUNDARY_AND_STARTS"
+
+
+def valid_event(event):
+    # night_events.ps1 emits nonempty GUIDs in D format. Reject aliases
+    # before grouping so a manual launch cannot look like another instance.
+    if type(event["id"]) is not int or event["id"] not in (100, 102, 107, 110):
+        return False
+    value = event["instance"]
+    if not isinstance(value, str):
+        return False
+    try:
+        instance = uuid.UUID(value)
+    except ValueError:
+        return False
+    return instance.int != 0 and str(instance) == value
 
 
 def trigger(events, start):
     # Event 100 alone is also produced by a manual launch. Require the same instance.
     unknown = ("unknown", None, None, None)
-    if not isinstance(events, list) or any(type(e["id"]) is not int for e in events):
+    if not isinstance(events, list) or not all(map(valid_event, events)):
         return unknown
     starts = [e for e in events if e["id"] == 100
               and timestamp(e["time"]).within(start, timedelta(seconds=2))]
     if len(starts) != 1:
         return unknown
     instance = starts[0]["instance"]
-    if not isinstance(instance, str) or not instance.strip():
-        return unknown
     linked = [e for e in events if e["instance"] == instance]
     if any(e["id"] == 110 for e in linked):
         return "manual", None, None, None
@@ -163,7 +182,7 @@ def trigger(events, start):
             return unknown
     timer, launched, end = [timestamp(e["time"]) for e in ordered]
     if (start.shift(-timedelta(seconds=30)) <= timer <= launched < end
-            and start <= end <= start.shift(timedelta(minutes=41))):
+            and start <= end <= start.shift(HISTORY_AFTER_START)):
         return "timer", launched, end, instance
     return unknown
 
@@ -219,6 +238,11 @@ def origin(task, instance, job, launched, created, load):
         # 129 carries ProcessID and Path, unlike the instance events. Require
         # an unambiguous record interval even if activity metadata is absent.
         events = task["events"]
+        require(isinstance(task["processes"], list), failure)
+        # Both collections come from one Windows event log query.
+        records = [row["record"] for row in chain(events, task["processes"])]
+        require(all(type(n) is int and 0 < n < 2**63 for n in records)
+                and len(set(records)) == len(records), failure)
         timer, end = [next(e for e in events if e["instance"] == instance and e["id"] == i)
                       for i in (107, 102)]
         low, high = timer["record"], end["record"]
@@ -227,10 +251,10 @@ def origin(task, instance, job, launched, created, load):
         processes = [p for p in task["processes"] if low < p["record"] < high]
         require(len(processes) == 1, failure)
         p = processes[0]
-        require(type(p["record"]) is int and all(e["record"] != p["record"] for e in events)
-                and p["launcher"] is True and p.get("activity") in (None, instance), failure)
+        require(p["launcher"] is True and p.get("activity") in (None, instance), failure)
         pid = p["pid"]
-        require(type(pid) is int and 0 < pid <= 0xffffffff, failure)
+        # Event 129 uses UInt32, but NightOrigin.Record parses a positive Int32.
+        require(type(pid) is int and 0 < pid < 2**31, failure)
         recorded = timestamp(p["time"])
         proof = load(job["id"])
         require(proof["id"] == job["id"] and proof["dataset"] == job["dataset"]
@@ -260,7 +284,7 @@ def audit(task, read=get, load=receipt):
                      trigger=cause, lastTaskResult=task["result"])
         require(task["state"] == "Ready", "TASK_NOT_READY")
         require(type(task["result"]) is int and task["result"] == 0, "TASK_FAILED")
-        schedule = schedule_check(task, planned)
+        schedule = schedule_check(task, planned, start)
         state = parse(read("state"))
         require(state["test"] is False, "TEST_DATABASE")
         key = daily_id(day)
