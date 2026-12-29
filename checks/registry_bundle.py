@@ -11,7 +11,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import registry_backup as backup  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
-from bundle_files import DEMO, LABEL, Members, check_contents, marked, regular  # noqa: E402
+from bundle_files import DEMO, LABEL, Members, check_contents, marked, recheck, regular  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
 
 REGISTRY = "checkpoint.registry.local.json"
@@ -46,7 +46,7 @@ def verified_export(root, digest, *, freeze_digest=None):
     data = regular(root / REGISTRY).read_bytes()
     actual = inventory(root, data, freeze_digest=freeze_digest)
     backup.require(encode(actual) == index, "BUNDLE_INDEX")
-    check_contents(root, actual["files"], INDEX)
+    recheck(root, actual["files"], INDEX, index)
     info = actual["registry"]
     result = dict(status="BUNDLE_VERIFIED", manifestSha256=digest, registrySha256=info["sha256"],
                   demoMarker=actual["demoMarker"], files=len(actual["files"]),
