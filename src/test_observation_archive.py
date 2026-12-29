@@ -41,6 +41,48 @@ class CalendarRecovery(unittest.TestCase):
         self.assertFalse(receipt["accepted"])
         return receipt
 
+    def test_verify_and_restore_reject_archive_changed_during_rebuild(self):
+        head = self.save()["head"]
+        rebuild = archive.rebuild
+        original = self.file.read_bytes()
+
+        def change(*args):
+            receipt = rebuild(*args)
+            self.file.write_bytes(original + b" ")
+            return receipt
+
+        for action, target in (("restore", self.output), ("verify-backup", None)):
+            self.file.write_bytes(original)
+            with (self.subTest(action=action), patch.object(archive, "rebuild", change),
+                  self.assertRaisesRegex(DataError, "OBS_ARCHIVE_CHANGED")):
+                archive.execute(action, self.copy, head, target)
+            self.assertFalse(self.output.exists())
+
+    def test_backup_detects_new_observation_during_verification(self):
+        verify = archive.verify
+
+        def advance(*args):
+            receipt = verify(*args)
+            obs.observe(self.source)
+            return receipt
+
+        with patch.object(archive, "verify", advance), self.assertRaisesRegex(DataError, "OBS_ARCHIVE_HEAD"):
+            archive.execute("backup", self.source, self.registration, self.copy)
+        self.assertFalse(self.copy.exists())
+
+    def test_backup_rechecks_staged_bytes_after_verification(self):
+        verify = archive.verify
+
+        def change(*args):
+            receipt = verify(*args)
+            stage, = self.base.glob(".pending-*")
+            (stage / archive.FILE).write_bytes(b"changed")
+            return receipt
+
+        with patch.object(archive, "verify", change), self.assertRaisesRegex(DataError, "OBS_ARCHIVE_CHANGED"):
+            archive.execute("backup", self.source, self.registration, self.copy)
+        self.assertFalse(self.copy.exists())
+
     def test_registration_only_and_first_event_after_recovery(self):
         receipt = self.save()
         self.assertEqual((receipt["events"], receipt["controls"]), (0, 0))
