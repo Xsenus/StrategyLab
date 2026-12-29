@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Сверка виртуального счёта · StrategyLab</title>
+<style>$style</style>
+</head>
+<body>
+<header><div class="wrap row">
+<div class="brand">$mark StrategyLab</div>
+<nav aria-label="Разделы"><a href="#audit">Сверка</a><a href="#daily">По дням</a><a href="#source">Источники</a></nav>
+<span class="tag">FORWARD</span>
+</div></header>
+<main class="wrap">
+<section class="lead">
+<p class="kicker">Выпуски с $first по $through · UTC</p>
+<h1>Виртуальный счёт в USDT</h1>
+<p class="summary">Повторный расчёт по ценам сделок и зафиксированным правилам. Проверка охватывает назначения, расходы, капитал и остановку при просадке. $halt</p>
+</section>
+<section class="panel" id="audit">
+<div class="row"><h2>$status</h2><span class="$tone">Расхождений · $issues</span></div>
+<p>Проверено выпусков · $reports. Даты без выпуска · $gaps.</p>
+$discrepancies
+<dl class="stats">
+<div><dt>Расчётный капитал</dt><dd>$equity USDT</dd></div>
+<div><dt>Сделки</dt><dd>$fills</dd></div>
+<div><dt>Расходы</dt><dd>$costs USDT</dd></div>
+<div><dt>Макс. просадка</dt><dd>$drawdown%</dd></div>
+</dl>
+</section>
+<section class="panel" id="daily">
+<h2>Движение средств по дням</h2>
+<p>Обычный выпуск появляется через два дня после торговой даты. В таблице показаны дни сверх этого срока и суммарные часы задержки выхода из позиций. Разница равна капиталу в журнале за вычетом расчётного.</p>
+$ledger
+<p>Просадка на конец дня и максимум с начала наблюдения рассчитаны по закрытым 12-часовым интервалам. Назначения остаются видимыми после остановки счёта.</p>
+</section>
+<section class="panel" id="source">
+<h2>Контрольные суммы SHA-256</h2>
+<p>$provenance</p>
+<dl class="pins"><dt>План</dt><dd><code>$plan</code></dd>
+<dt>Выпуск $through</dt><dd><code>$pin</code></dd></dl>
+</section>
+<footer>Сверка не проверяет котировки и полноту сигналов. Для их проверки повторите расчёт по снимкам рынка.</footer>
+</main>
+</body>
+</html>

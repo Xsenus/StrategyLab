@@ -211,6 +211,7 @@ app.MapPost("/api/league/run", async () =>
     return Results.Accepted();
 });
 app.MapGet("/api/forward", forward.State);
+app.MapGet("/api/forward/snapshot", forward.Snapshot);
 app.MapPost("/api/forward/run", async () =>
 {
     if (test || await gate.IsStopped() || forward.Launch(app.Lifetime.ApplicationStopping) == null)
