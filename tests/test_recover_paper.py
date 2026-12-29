@@ -15,7 +15,7 @@ from test_history import dataset, response, vision
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
 import recover_paper as recovery  # noqa: E402
 from paper import Journal, inputs  # noqa: E402
-from paper_review import review  # noqa: E402
+from paper_review import review, save_review  # noqa: E402
 from vision import DAY, SCORE, DataError, encode, sha  # noqa: E402
 
 
@@ -115,6 +115,63 @@ class RecoverPaper(unittest.TestCase):
             next((self.dest / "snapshots").glob("*/bars.csv")).write_bytes(b"changed")
             with self.assertRaisesRegex(DataError, "DIGEST_MISMATCH"):
                 recovery.execute(self.dest, self.head, self.digest)
+
+    def reissued_copy(self, symbol, *, keep_id=False, change_volume=False):
+        # Build a complete single-account copy. The journal and its report refer
+        # to the new release, so a report checksum alone cannot catch the error.
+        with patch.object(vision.Client, "get", side_effect=response):
+            version = dataset.sync(self.backup)
+        copy = self.root / "transferred"
+        recovery.snapshot(self.backup, copy, version, set())
+        folder = copy / "versions" / version
+        release = json.loads((folder / "manifest.json").read_bytes())
+        entry = release["series"][symbol]
+        pair = copy / "snapshots" / entry["id"]
+        meta = json.loads((pair / "manifest.json").read_bytes())
+        lines = (pair / "source.csv").read_bytes().splitlines()
+        if change_volume:
+            row = lines[1].split(b",")
+            row[-1] = b"999"
+            lines[1] = b",".join(row)
+        raw = b"\xef\xbb\xbf" + b"\r\n".join(lines) + b"\r\n"
+        (pair / "source.csv").write_bytes(raw)
+        meta["source_sha256"] = sha(raw)
+        if not keep_id:
+            entry["id"] = meta["id"] = sha(f"StrategyLab/daily-v1/{vision.STOP}/{sha(raw)}".encode())
+            pair = pair.rename(pair.with_name(entry["id"]))
+        (pair / "manifest.json").write_bytes(encode(meta))
+        entry["manifest_sha256"] = sha(encode(meta))
+        version = sha(encode(release))
+        (folder.rename(folder.with_name(version)) / "manifest.json").write_bytes(encode(release))
+        (copy / "paper").mkdir()
+        with closing(sqlite3.connect(copy / recovery.DATABASE)) as db:
+            journal = Journal(db, *inputs(copy, version, "ETH", "sma20"))
+            journal.apply("replay", SCORE + DAY)
+            result = save_review(copy / "paper", journal)
+        return copy, result["head"], result["digest"]
+
+    def reject_snapshot(self, code, copy, head, digest):
+        before = {p: sha(p.read_bytes()) for p in copy.rglob("*") if p.is_file()}
+        command = [sys.executable, "-I", "-B", recovery.__file__, "--head", head, "--digest", digest]
+        for mode in (["--verify-restored", copy], ["--backup", copy, "--destination", self.dest]):
+            with self.subTest(mode=mode[0]):
+                result = subprocess.run(command + mode, cwd=self.root, capture_output=True, timeout=60)
+                self.assertEqual((result.returncode, result.stdout), (3, b""))
+                self.assertEqual(json.loads(result.stderr), {"error": code})
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(list(self.root.glob(".restore-*")))
+        self.assertEqual(before, {p: sha(p.read_bytes()) for p in copy.rglob("*") if p.is_file()})
+
+    def test_reissued_volume_on_other_pair_must_match_bars(self):
+        self.reject_snapshot("SNAPSHOT_SOURCE", *self.reissued_copy("BTC/USDT", change_volume=True))
+
+    def test_snapshot_identity_covers_original_source_bytes(self):
+        self.reject_snapshot("SNAPSHOT_ID", *self.reissued_copy("ETH/USDT", keep_id=True))
+
+    def test_equivalent_reissued_source_with_bom_and_crlf(self):
+        copy, head, digest = self.reissued_copy("ETH/USDT")
+        restored = recovery.execute(copy, head, digest, self.dest)
+        self.assertEqual(recovery.execute(self.dest, head, digest), dict(restored, status="VERIFIED"))
 
     def test_rejects_extra_files_and_modified_html_or_json(self):
         result = recovery.execute(self.backup, self.head, self.digest, self.dest)
