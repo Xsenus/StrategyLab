@@ -54,3 +54,15 @@ __pycache__/
 *.suo
 *.zip
 .DS_Store
+# Offline stand and local evidence
+*.bundle
+*.nupkg
+*.whl
+/stand/Payload/
+/stand/Lab/
+/stand/Demo/
+/stand/QueueData/
+/stand/Receipts-*/
+/stand/Rehearsal-*/
+/stand/REVISION.txt
+/stand/SHA256SUMS.txt

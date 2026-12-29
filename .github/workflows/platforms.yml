@@ -8,6 +8,7 @@ on:
       - 'src/**'
       - 'checks/**'
       - 'tests/**'
+      - 'stand/**'
       - 'protocol/**'
       - 'requirements.txt'
       - '*.ps1'
@@ -158,3 +159,42 @@ jobs:
           & $python -I -B checks/recover_report.py --verify-restored $target --digest $drill.report
           if ($LASTEXITCODE -ne 0) { throw 'Restored report verification failed' }
       - run: git diff --exit-code
+
+  stand:
+    name: Windows stand installation
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and install the Windows kit with a private package cache
+        shell: pwsh
+        run: |
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          $zip = Join-Path $env:RUNNER_TEMP 'stand.zip'
+          $kit = Join-Path $env:RUNNER_TEMP 'SL'
+          $summary = & $python -I -B stand/build.py --download --output $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $info = $summary | ConvertFrom-Json
+          if ($info.revision -ne $env:GITHUB_SHA -or $info.sha256 -ne (Get-FileHash -LiteralPath $zip).Hash) {
+            throw 'Unexpected archive or revision'
+          }
+          & $python -I -B -m zipfile -e $zip $kit
+          if ($LASTEXITCODE -ne 0) { throw 'Extraction failed' }
+          Set-Location -LiteralPath $kit
+          foreach ($action in 'Check','Files','Install','Verify') {
+            pwsh -NoProfile -NonInteractive -File ./Stand.ps1 -Action $action -PythonExe $python
+            if ($LASTEXITCODE -ne 0) { throw "Failed $action" }
+          }
