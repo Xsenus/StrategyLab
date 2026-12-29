@@ -202,3 +202,38 @@ class FleetRecoveryTests(unittest.TestCase):
 
         with patch.object(recovery, "replay", side_effect=change):
             self.reject("HEAD_MISMATCH")
+
+    def test_check_copy_rejects_event_changed_while_replaying(self):
+        self.invoke("--copy-to", self.dest)
+        signals = fleet.signals
+
+        def change(*args):
+            event = self.dest / self.event(self.middle).relative_to(self.source)
+            event.write_bytes(b"{}")
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            with self.assertRaisesRegex(recovery.RecoveryError, "^PAPER_DIGEST$"):
+                recovery.run(self.dest, self.study, self.head, check_copy=True)
+
+    def test_replay_rechecks_pointer_before_publication(self):
+        signals = fleet.signals
+
+        def change(*args):
+            stage = next(self.home.glob(".fleet-copy-*"))
+            (stage / self.relative / "head").write_bytes(self.start.encode())
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            self.reject("HEAD_MISMATCH")
+
+    def test_replay_rechecks_exact_inventory_before_publication(self):
+        signals = fleet.signals
+
+        def change(*args):
+            stage = next(self.home.glob(".fleet-copy-*"))
+            (stage / self.relative / "extra").mkdir()
+            return signals(*args)
+
+        with patch.object(fleet, "signals", side_effect=change):
+            self.reject("INVENTORY_MISMATCH")
