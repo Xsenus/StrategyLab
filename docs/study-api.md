@@ -2,6 +2,24 @@
 
 Маршруты из раздела 10 плана дополняют [API панели](console.md). Старые пути `/api` и схема PostgreSQL сохраняются. Работайте из доверенного локального сеанса. Для тестовой установки используйте только порт 5189. Для разработки используется порт 5188. Базу и папку данных выбирают при запуске сервера.
 
+## Маршруты панели
+
+Паспорт `/studies` относится к исследованиям в очереди. У дополнительных модулей отдельные точки входа и файловые отчёты. Чтобы посмотреть готовый выпуск, запрашивайте его состояние. Запуск через POST может выполнить расчёт, скачать данные и изменить виртуальный журнал.
+
+| Раздел | Чтение | Запуск или управление |
+|---|---|---|
+| [Обзор](console.md) | `GET /api/state`, `GET /api/jobs/{id}`, `GET /api/jobs/{id}/variants/{key}` | `POST /api/jobs`, `POST /api/research`, `POST /api/jobs/{id}/cancel`, `POST /api/queue/stop` |
+| [Гипотезы](language-lab.md) | `GET /api/language` | `POST /api/language` |
+| [Эволюция](evolution.md) | `GET /api/evolution/{asset}/{frame}` | `POST /api/evolution/{asset}/{frame}/{seed}` |
+| [Режимы](intraday.md) | `GET /api/intraday/{asset}/{frame}/{through}` | `POST /api/intraday/{asset}/{frame}/{through}/{seed}` |
+| [Портфель](capital.md) | `GET /api/capital/{asset}/{frame}/{through}/{slip}` | `POST /api/capital/{asset}/{frame}/{through}/{slip}/{seed}` |
+| [Симулятор](fleet.md) | `GET /api/fleet/{symbols}/{frame}`, `GET /api/fleet-sessions`, `GET /api/fleet-live/{digest}` | `POST /api/fleet/{symbols}/{frame}/{trials}/{seed}`, `POST /api/fleet-live/{digest}/{command}` |
+| [Директор](director.md), [управляющий](allocator.md), [команда](team.md) | `GET /api/director`, `GET /api/allocator`, `GET /api/team` | `POST /api/director/run`, `POST /api/allocator/run`, `POST /api/team/run` |
+| [Forward](forward-view.md) | `GET /api/forward`, `GET /api/forward/snapshot` | `POST /api/forward/run` |
+| [Лига](league.md) | `GET /api/league`, `GET /api/league/comparison` | `POST /api/league/run` |
+
+Фигурные скобки обозначают параметры пути. Ограничения маршрутов и тела запросов заданы в [Program.cs](../apps/StrategyLab.Web/Program.cs), [StudyApi.cs](../apps/StrategyLab.Web/StudyApi.cs) и [DisclosureDenials.cs](../apps/StrategyLab.Web/DisclosureDenials.cs). [Утренняя сводка](morning-studies.md) читает четыре состояния независимо. Она не ставит новые задачи. При остановке очереди возобновление доступно из [локальной консоли](console.md).
+
 ## Создать серию и запустить расчёт
 
 `POST /studies` принимает JSON с тремя обязательными полями. Паспорт `passport` задаёт правило, пару и сетку. `dataset` фиксирует версию именно этого режима. `budget` равен числу вариантов до вычисления. Новый запрос с тем же описанием даёт прежний ID. Серия сохраняется в `studies/<id>.json` под корнем данных. Включите эту папку в локальную копию при переносе серий. В реестре до запуска нет нового задания.
