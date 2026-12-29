@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StrategyLab · Чемпионат стратегий</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="director.css" />
+    <link rel="stylesheet" href="forward.css" />
+    <link rel="stylesheet" href="league.css" />
+    <script defer src="league.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell bar">
+        <a class="brand" href="./"
+          ><img src="mark.svg" width="33" height="33" alt="" />StrategyLab</a
+        >
+        <nav aria-label="Разделы">
+          <a href="./#overview">Обзор</a><a href="./#runs">Запуски</a
+          ><a href="./#data">Данные</a><a href="language.html">Гипотезы</a
+          ><a href="evolution.html">Эволюция</a
+          ><a href="intraday.html">Режимы</a><a href="capital.html">Портфель</a
+          ><a href="fleet.html">Симулятор</a><a href="director.html">Директор</a
+          ><a href="allocator.html">Управление</a
+          ><a href="team.html">Команда</a>
+          <a href="forward.html">Допуск</a>
+          <a aria-current="page" href="league.html">Лига</a>
+        </nav>
+        <div class="right muted">Исследования</div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="title">
+        <div>
+          <h1>Чемпионат стратегий</h1>
+          <p class="muted">
+            50 контрактов USD-M · Эволюция NSGA-II · Историческое исследование
+          </p>
+        </div>
+        <div class="actions">
+          <label
+            >Выпуск
+            <select id="issue" disabled>
+              <option value="">Последний</option>
+            </select></label
+          >
+          <button id="reload">Обновить</button>
+          <button id="launch" class="primary" disabled>
+            Запустить за сегодня
+          </button>
+        </div>
+      </div>
+      <p id="loading" role="status">Загружаем результаты…</p>
+      <section id="blank" class="box" hidden>
+        <h2>Нет завершённых выпусков</h2>
+        <p id="hint"></p>
+      </section>
+      <div id="report" hidden>
+        <div class="layout">
+          <section class="box" id="decision">
+            <div class="line">
+              <h2>Лидер сезона</h2>
+              <span class="tag" id="round"></span>
+            </div>
+            <p class="headline" id="result"></p>
+            <p id="reason"></p>
+            <div class="facts" id="totals"></div>
+            <p id="period" class="note muted"></p>
+          </section>
+          <section class="box">
+            <h2>Итоги сезона</h2>
+            <p id="scope" class="muted"></p>
+            <div id="distribution"></div>
+          </section>
+        </div>
+        <div class="line tabsRow">
+          <div class="switch" role="group" aria-label="Разделы отчёта">
+            <button data-pane="leaders">Рейтинг</button>
+            <button data-pane="ideas">Формулы</button>
+            <button data-pane="benchmark">Сравнение</button>
+            <button data-pane="method">Методика</button>
+          </div>
+          <a id="download" class="link" download>Скачать JSON ↓</a>
+        </div>
+        <section id="leaders" class="box part">
+          <div class="line">
+            <h2>Турнирная таблица</h2>
+            <div class="actions">
+              <label
+                >Контракт<input
+                  type="search"
+                  id="search"
+                  placeholder="BTC"
+                  autocomplete="off"
+                  maxlength="20"
+              /></label>
+              <label
+                >Отбор<select id="filter">
+                  <option value="all">Все</option>
+                  <option value="up">В плюсе</option>
+                  <option value="stress">В плюсе при стрессе</option>
+                  <option value="robust">Стресс и ограничения</option>
+                  <option value="swap">Смена чемпиона</option>
+                  <option value="active">Цель по сделкам</option>
+                </select></label
+              >
+              <label
+                >Порядок<select id="order">
+                  <option value="rank">По рейтингу</option>
+                  <option value="name">По алфавиту</option>
+                  <option value="netPct">Доходность ↓</option>
+                  <option value="stressPct">Стресс ↓</option>
+                  <option value="trades">Сделки ↓</option>
+                  <option value="drawdownPct">Просадка ↑</option>
+                </select></label
+              >
+            </div>
+          </div>
+          <p class="note muted" id="found" role="status"></p>
+          <div
+            class="scroll"
+            id="rows"
+            role="region"
+            aria-label="Показатели кандидатов"
+            tabindex="0"
+          ></div>
+          <button id="clear" hidden>Сбросить фильтры</button>
+          <p class="note muted">
+            Раскройте контракт, чтобы увидеть параметры, финансирование и
+            результаты отбора. Стресс удваивает комиссию и проскальзывание.
+            Фильтр «Стресс и ограничения» оставляет правила с положительным
+            итогом при стрессе, целевым числом сделок и стрессовой просадкой до
+            20%.
+          </p>
+        </section>
+
+        <section id="ideas" class="box part" hidden>
+          <h2>Новые индикаторы</h2>
+          <p id="agents" class="note"></p>
+          <p class="note muted">
+            Автор составляет формулы из двух факторов. Критик сохраняет,
+            изменяет или заменяет каждую. Число справа показывает, сколько
+            претендентов используют формулу после отбора.
+          </p>
+          <div
+            class="scroll"
+            id="formulas"
+            role="region"
+            tabindex="0"
+            aria-label="Формулы и решения критика"
+          ></div>
+        </section>
+        <section id="benchmark" class="box part" hidden>
+          <div class="line">
+            <h2>Формулы против планового перебора</h2>
+            <a id="downloadComparison" class="link" download hidden
+              >Скачать сравнение ↓</a
+            >
+          </div>
+          <p class="note" id="comparisonStatus"></p>
+          <div id="comparisonBody" hidden>
+            <div
+              class="scroll"
+              id="comparisonRows"
+              role="region"
+              tabindex="0"
+              aria-label="Результаты равного бюджета"
+            ></div>
+            <p class="note muted">
+              Исполнимой считается проверка хотя бы с одной сделкой. Повтор
+              сигнала означает совпадение последовательности входов на одном
+              контракте. Время процессора измеряется для проверки формул и
+              зависит от нагрузки. Оно не включает генерацию гипотез.
+            </p>
+            <p class="note muted">
+              Обе группы используют одни и те же правила исполнения без подбора
+              параметров. Повторяемость показывает, сколько результатов совпало
+              при повторном расчёте на тех же данных. Сравнение не влияет на
+              рейтинг.
+            </p>
+          </div>
+        </section>
+        <section id="method" class="box part" hidden>
+          <h2>Как определяется чемпион</h2>
+          <ol>
+            <li id="years"></li>
+            <li>
+              На каждом контракте проверяются пять поколений по 32 варианта.
+              NSGA-II сравнивает итог при повышенных расходах, просадку, худшую
+              четверть периода и частоту сделок. Цель — примерно две сделки в
+              неделю. Приоритет у правил, достигших цели с просадкой до 20% при
+              стрессе. В отдельном критерии частоты больше сделок учитывается до
+              удвоенной цели.
+            </li>
+            <li>
+              Место в рейтинге зависит от ограничений, фронта Парето и
+              разнообразия результатов. При равенстве этих показателей порядок
+              алфавитный. Для поиска максимальной прибыли выберите сортировку по
+              доходности.
+            </li>
+            <li>
+              Чемпион каждого контракта встречается с новым претендентом на
+              отдельном периоде. Для замены нужно выполнить ограничения и обойти
+              действующее правило по баллу либо воспользоваться его выходом за
+              ограничения. При равенстве действующий чемпион остаётся.
+            </li>
+            <li>
+              Вход по открытию часа дважды в сутки. Номинал 25% капитала.
+              Комиссия 0,10% и проскальзывание 0,05% на сторону. Ставки
+              финансирования из архива, цена для расчёта приближена открытием
+              часа. Пропущенное начисление оценивается расходом 0,10% номинала.
+              Просадка учитывает неблагоприятные цены внутри позиции
+              относительно предыдущего максимума капитала по закрытым сделкам.
+            </li>
+          </ol>
+          <p class="muted">
+            Рейтинг служит для поиска гипотез. Результаты чемпионата не
+            открывают позиции на виртуальном или реальном счёте. Состав
+            контрактов подвержен смещению выживших.
+          </p>
+          <details>
+            <summary>Контрольные суммы</summary>
+            <p id="proof"></p>
+          </details>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

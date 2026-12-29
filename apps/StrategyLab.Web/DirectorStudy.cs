@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using StrategyLab.Data;
 
-enum DailyMode { Director, Allocator, Team, Forward }
+enum DailyMode { Director, Allocator, Team, Forward, League }
 
 // Independent research journals. They never enqueue a validation or a broker order.
 sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode mode = DailyMode.Director)
@@ -13,7 +13,7 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
     readonly string name = mode.ToString().ToLowerInvariant();
     readonly string folder = Path.Combine(storage.Root, mode.ToString().ToLowerInvariant(), "reports");
     readonly string teamPython = Path.Combine(storage.Root, "team", "python", "Scripts", "python.exe");
-    bool UsesBoosters => mode is DailyMode.Team or DailyMode.Forward;
+    bool UsesBoosters => mode is DailyMode.Team or DailyMode.Forward or DailyMode.League;
     bool Enabled => !test && (!UsesBoosters ||
         (BoundToWorkspace(name + ".local.json") && File.Exists(teamPython)));
     readonly object sync = new();
@@ -97,20 +97,63 @@ sealed class DirectorStudy(Storage storage, QueueGate gate, bool test, DailyMode
 
     public Task Drain() { lock (sync) return (Task?)worker ?? Task.CompletedTask; }
 
+    static (JsonElement data, string digest, byte[] raw) ReadRelease(string path, string schema, string day)
+    {
+        Regular(path);
+        var digest = Encoding.ASCII.GetString(EvolutionStudy.Read(path, "sha256",64));
+        var raw = EvolutionStudy.Read(path, "report.json", 8 * 1024 * 1024);
+        if (!Storage.IsDigest(digest) || digest != Convert.ToHexStringLower(SHA256.HashData(raw)))
+            throw new InvalidDataException();
+        var data = JsonElement.Parse(raw,new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (data.GetProperty("day").GetString()!=day || data.GetProperty("schema").GetString()!=schema)
+            throw new InvalidDataException();
+        return (data, digest, raw);
+    }
+
+
+    public IResult Comparison(string day, string digest)
+    {
+        if (test || mode != DailyMode.League) return Results.NotFound();
+        if (!Day(day) || !Storage.IsDigest(digest)) return Results.BadRequest();
+        var root = Path.GetDirectoryName(folder)!;
+        var path = Path.Combine(folder, day);
+        if (!Directory.Exists(path)) return Results.NotFound();
+        Regular(root);
+        Regular(folder);
+        var release = ReadRelease(path, "league-v1", day);
+        if (release.digest != digest) return Results.Conflict();
+        var decided = release.data.GetProperty("decided").GetString();
+        if (decided is null || !Day(decided) || string.CompareOrdinal(decided,day)>0)
+            throw new InvalidDataException();
+        var comparisons = Path.Combine(root, "comparisons");
+        var target = Path.Combine(comparisons, decided);
+        if (!Directory.Exists(target)) return Results.NotFound();
+        Regular(comparisons);
+        var match = ReadRelease(target, "league-comparison-v1", decided);
+        var original = day == decided ? release : ReadRelease(Path.Combine(folder, decided), "league-v1", decided);
+        if (match.data.GetProperty("report").GetString() != original.digest ||
+            match.data.GetProperty("slate").GetString() != release.data.GetProperty("slate").GetString() ||
+            match.data.GetProperty("slate").GetString() != original.data.GetProperty("slate").GetString())
+            throw new InvalidDataException();
+        return Results.File(match.raw, "application/json", $"StrategyLab-comparison-{decided}.json",
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + match.digest + "\""));
+    }
+
     async Task<bool> Execute(CancellationToken stop)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromMinutes(mode == DailyMode.Forward ? 35 : UsesBoosters ? 20 : 14));
+        limit.CancelAfter(TimeSpan.FromMinutes(mode is DailyMode.Forward or DailyMode.League ? 35 : UsesBoosters ? 20 : 14));
         var token=limit.Token;
         try
         {
             var useModel = Model;
             var python = UsesBoosters ? teamPython : Environment.GetEnvironmentVariable("STRATEGYLAB_PYTHON") ?? "python";
+            var script = mode == DailyMode.League ? "league_benchmark" : name;
             var start = new ProcessStartInfo(python)
             {
                 UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true,
-                ArgumentList = { "-B","-E","-s","-X","utf8",$"src/{name}.py","--root",storage.Root,"run" }
+                ArgumentList = { "-B","-E","-s","-X","utf8",$"src/{script}.py","--root",storage.Root,"run" }
             };
             if (!useModel && mode != DailyMode.Forward) start.ArgumentList.Add("--no-model");
             start.Environment.Clear();

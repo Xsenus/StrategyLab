@@ -17,7 +17,7 @@ if (args.Contains("--recover-research"))
 var test = Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") == "strategylab_test";
 var database = test ? "strategylab_test" : "strategylab_dev";
 var gate = new QueueGate(database);
-if (args.Contains("--director") || args.Contains("--allocator") || args.Contains("--team") || args.Contains("--forward"))
+if (args.Contains("--director") || args.Contains("--allocator") || args.Contains("--team") || args.Contains("--forward") || args.Contains("--league"))
 {
     if (args.Length != 1 || test || Environment.GetEnvironmentVariable("STRATEGYLAB_DATABASE") != "strategylab_dev"
         || Environment.GetEnvironmentVariable("STRATEGYLAB_DATA") is not string data || !Path.IsPathFullyQualified(data))
@@ -26,7 +26,7 @@ if (args.Contains("--director") || args.Contains("--allocator") || args.Contains
         return;
     }
     var daily = new DirectorStudy(new Storage(data), gate, false, args[0] switch {
-        "--forward" => DailyMode.Forward, "--team" => DailyMode.Team,
+        "--league" => DailyMode.League, "--forward" => DailyMode.Forward, "--team" => DailyMode.Team,
         "--allocator" => DailyMode.Allocator, _ => DailyMode.Director
     });
     var launched = daily.Launch(CancellationToken.None);
@@ -201,6 +201,15 @@ var director = new DirectorStudy(paths, gate, test);
 var allocator = new DirectorStudy(paths, gate, test, DailyMode.Allocator);
 var team = new DirectorStudy(paths, gate, test, DailyMode.Team);
 var forward = new DirectorStudy(paths, gate, test, DailyMode.Forward);
+var league = new DirectorStudy(paths, gate, test, DailyMode.League);
+app.MapGet("/api/league", league.State);
+app.MapGet("/api/league/comparison", league.Comparison);
+app.MapPost("/api/league/run", async () =>
+{
+    if (test || await gate.IsStopped() || league.Launch(app.Lifetime.ApplicationStopping) == null)
+        return Results.Conflict();
+    return Results.Accepted();
+});
 app.MapGet("/api/forward", forward.State);
 app.MapPost("/api/forward/run", async () =>
 {
@@ -297,4 +306,4 @@ app.MapPost("/api/jobs/{id:guid}/cancel", async (Guid id) =>
     await registry.Cancel(id) ? Results.Ok() : Results.Conflict());
 Console.WriteLine($"StrategyLab {origin}");
 await app.RunAsync();
-await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain(), director.Drain(), allocator.Drain(), team.Drain(), forward.Drain());
+await Task.WhenAll(language.Drain(), evolution.Drain(), fleet.Drain(), director.Drain(), allocator.Drain(), team.Drain(), forward.Drain(), league.Drain());
