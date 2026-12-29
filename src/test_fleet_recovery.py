@@ -142,6 +142,38 @@ class FleetRecoveryTests(unittest.TestCase):
     def test_self_consistent_digest_with_wrong_balances_cannot_pass_replay(self):
         self.reject("PAPER_REPLAY", head=self.altered_head(accounts={}))
 
+    def test_resume_and_copy_legacy_prefix_without_rewriting_events(self):
+        for version in ("3e6cc9303a946a552ba5439f989cad9ca6887736b0e55fda109e47778b9f0c40",
+                        "94bd95368ecf20e951c0a54cf09f34ed1e05f5c5cf43f67cb3fb143c84dc3536"):
+            with self.subTest(version=version):
+                old = paper.Paper(self.folder, self.study, self.data)
+                old.code["fleet_paper"] = version
+                old.commit(pack(0, paper.WARMUP))
+                old.commit(pack(1, 1))
+                before = self.event(old.head).read_bytes()
+                resumed = paper.Paper(self.folder, self.study, self.data)
+                resumed.restore(old.head)
+                self.assertEqual(resumed.view(), old.view())
+                resumed.commit(pack(4, 3))
+                event = json.loads(self.event(resumed.head).read_bytes())
+                self.assertEqual(event["code"]["fleet_paper"], fleet.code_hash("fleet_paper"))
+                self.assertEqual(event["previous"], old.head)
+                result = self.invoke("--copy-to", self.home / version, head=resumed.head)
+                self.assertEqual(result["viewSha256"], sha(compact(dict(self.view, head=resumed.head))))
+                self.assertEqual(self.event(old.head).read_bytes(), before)
+
+    def test_legacy_replay_still_checks_quotes_code_and_balances(self):
+        code = dict(fleet_paper="3e6cc9303a946a552ba5439f989cad9ca6887736b0e55fda109e47778b9f0c40",
+                    fleet_quotes=fleet.code_hash("fleet_quotes"))
+        old = paper.Paper(self.folder, self.study, self.data)
+        old.code = code
+        old.commit(pack(0, paper.WARMUP))
+        old.commit(pack(1, 1))
+        self.head = old.head
+        self.reject("PAPER_REPLAY", head=self.altered_head(accounts={}))
+        self.reject("PAPER_VERSION", head=self.altered_head(code=dict(code, fleet_quotes="0"*64)))
+        self.reject("PAPER_VERSION", head=self.altered_head(code=dict(code, fleet_paper="0"*64)))
+
     def test_wrong_code_version_is_not_silently_migrated(self):
         self.reject("PAPER_VERSION", head=self.altered_head(code={}))
 

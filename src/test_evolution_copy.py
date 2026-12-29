@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import evolution as lab
 import evolution_batch as batch
 import evolution_copy as transfer
 import evolution_market as market
@@ -174,6 +173,40 @@ class CopyTests(unittest.TestCase):
         self.copy(state, error="REPLAY_FAILED BTC/USDT 1h")
         self.assertFalse(self.target.exists())
         self.assertEqual(snapshot(self.case.root), before)
+
+    def test_replay_cannot_publish_a_changed_staged_market(self):
+        state = self.case.invoke("run", self.pin)
+
+        def change(root, plan):
+            manifest = next((root / "evolution" / "markets").glob("*/manifest.json"))
+            manifest.write_bytes(b"!" * manifest.stat().st_size)
+            return report(plan)
+
+        self.case.calc.side_effect = change
+        self.copy(state, error="COPY_MISMATCH")
+        self.assertFalse(self.target.exists())
+
+    def test_replay_cannot_publish_an_unlisted_directory(self):
+        state = self.case.invoke("run", self.pin)
+
+        def change(root, plan):
+            (root / "evolution" / "batches" / self.pin / "extra").mkdir()
+            return report(plan)
+
+        self.case.calc.side_effect = change
+        self.copy(state, error="COPY_MISMATCH")
+        self.assertFalse(self.target.exists())
+
+    def test_replay_cannot_ignore_changed_source_archives(self):
+        state = self.case.invoke("run", self.pin)
+
+        def change(root, plan):
+            next((self.case.folder / "markets").glob("*/*.zip")).unlink()
+            return report(plan)
+
+        self.case.calc.side_effect = change
+        self.copy(state, error="COPY_MISMATCH")
+        self.assertFalse(self.target.exists())
 
     def test_source_progress_during_replay_cancels_publication(self):
         state = self.case.invoke("run", self.pin)
