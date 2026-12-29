@@ -1,6 +1,7 @@
 """Exercise the offline kit with a tiny local Git history and synthetic packages."""
 
 import json
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -69,7 +70,7 @@ class StandTests(unittest.TestCase):
             path.write_text(name, encoding="ascii")
             pins[name] = build.digest(path)
         (root / "stand/packages.json").write_text(json.dumps(pins))
-        (root / ".gitignore").write_text("private/\n")
+        (root / ".gitignore").write_text("private/\n.venv/\nbin/\n")
         build.git(root, "init", "-q", "--initial-branch=topic")
         build.git(root, "add", ".")
         build.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -108,6 +109,111 @@ class StandTests(unittest.TestCase):
             result = subprocess.run(command, cwd=kit, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"Expected one bundle", result.stderr)
+
+    def installed_fixture(self):
+        """Run the actual PowerShell entry point with a small, offline Lab."""
+        if (not shutil.which("pwsh") or sys.platform not in ("win32", "linux")
+                or platform.machine().lower() not in ("amd64", "x86_64")):
+            self.skipTest("Stand requires PowerShell on Windows or Linux x64")
+        root, cache, output = self.fixture()
+        checks = root / "checks"
+        checks.mkdir()
+        (checks / "offline_control.py").write_text(
+            'print(\'{"status":"CONTROL_VERIFIED","runs":32,"bars_verified":38400}\')\n')
+        (checks / "registry_evidence.py").write_text("""
+import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "review":
+    if (Path.cwd().parent / "scenario").read_text() == "registry-change":
+        Path("stand/START.html").write_text("changed")
+    print(json.dumps(dict(status="REGISTRY_EVIDENCE_CHECKED", comparison=True, drill=False, accepted=False)))
+else:
+    db = sys.argv[sys.argv.index("--windows-dpapi") + 1]
+    print(json.dumps(dict(status="REGISTRY_OK", database=db, serverVersionNum=170000, sha256="a" * 64)))
+""")
+        (checks / "roadmap.py").write_text("""
+import hashlib
+import json
+from pathlib import Path
+
+kit = Path.cwd().parent
+scenario = (kit / "scenario").read_text()
+if scenario == "source":
+    Path("stand/START.html").write_text("changed")
+if scenario in ("package", "manifest"):
+    wheel = next((kit / "Payload/win311").glob("*.whl"))
+    previous = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel.write_bytes(b"edited")
+    if scenario == "manifest":
+        path = kit / "SHA256SUMS.txt"
+        path.write_text(path.read_text().replace(previous, hashlib.sha256(b"edited").hexdigest()))
+tasks = [dict(id=f"L{i:02}", requires="pilot" if i <= 14 else None,
+              result=dict(status="NOT_RUN")) for i in range(1, 49)]
+if scenario == "duplicate":
+    tasks[-1]["id"] = tasks[0]["id"]
+print(json.dumps(dict(schema="roadmap-v1", status="NOT_RUN", counts=dict(NOT_RUN=48),
+                      tasks=tasks, external=0 if scenario == "external" else 14, accepted=scenario == "accepted")))
+""")
+        build.git(root, "add", "checks")
+        build.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                  "-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic control")
+        build.build(root, output, cache)
+        kit = output.parent / "kit"
+        with ZipFile(output) as archive:
+            archive.extractall(kit)
+        build.git(kit, "clone", "-q", "-b", "main", "Payload/main.bundle", "Lab")
+        lab = kit / "Lab"
+        subprocess.run([sys.executable, "-I", "-B", "-m", "venv", "--without-pip", ".venv"],
+                       cwd=lab, check=True, timeout=60)
+        for app in ("Data", "Web", "Lean"):
+            release = lab / "apps" / f"StrategyLab.{app}" / "bin/Release/net10.0"
+            release.mkdir(parents=True)
+            (release / f"StrategyLab.{app}.dll").write_bytes(b"fixture")
+        return kit
+
+    def test_verify_withholds_success_on_late_changes_or_inconsistent_roadmap(self):
+        kit = self.installed_fixture()
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "./Stand.ps1", "-Action", "Verify"]
+        inputs = [kit / "Lab/stand/START.html", kit / "SHA256SUMS.txt", *kit.glob("Payload/win311/*.whl")]
+        originals = {path: path.read_bytes() for path in inputs}
+        for case, message in (("normal", None), ("source", b"local changes"), ("package", b"Changed file"),
+                              ("manifest", b"Manifest changed"), ("accepted", b"Unexpected roadmap"),
+                              ("duplicate", b"Unexpected roadmap"), ("external", b"Unexpected roadmap")):
+            with self.subTest(case=case):
+                for path, saved in originals.items():
+                    if path.read_bytes() != saved:
+                        path.write_bytes(saved)
+                (kit / "scenario").write_text(case)
+                result = subprocess.run(command, cwd=kit, capture_output=True, timeout=90)
+                if message is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    proof = json.loads(result.stdout)
+                    self.assertEqual(proof["status"], "CONTROL_VERIFIED")
+                    self.assertEqual(proof["external"], 14)
+                    self.assertIs(proof["accepted"], False)
+                else:
+                    self.assertNotEqual(result.returncode, 0, case)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn(b"CONTROL_VERIFIED", result.stdout)
+
+    @unittest.skipUnless(sys.platform == "win32", "Registry action is Windows-only")
+    def test_registry_withholds_both_synthetic_receipts_if_review_changes_source(self):
+        kit = self.installed_fixture()
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "./Stand.ps1", "-Action", "Registry"]
+        (kit / "scenario").write_text("normal")
+        result = subprocess.run(command, cwd=kit, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        test, dev, review = map(json.loads, result.stdout.splitlines())
+        self.assertEqual([test["database"], dev["database"]], ["test", "dev"])
+        self.assertEqual(review["status"], "REGISTRY_EVIDENCE_CHECKED")
+        (kit / "scenario").write_text("registry-change")
+        result = subprocess.run(command, cwd=kit, capture_output=True, timeout=90)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"local changes", result.stderr)
+        self.assertNotIn(b"REGISTRY_OK", result.stdout)
+        self.assertNotIn(b"REGISTRY_EVIDENCE_CHECKED", result.stdout)
 
     def test_no_zip_on_dirty_source_changed_package_or_invalid_path(self):
         root, cache, output = self.fixture()

@@ -22,11 +22,15 @@ function Invoke-LabTool([string]$File,[string[]]$Parameters) {
 function Test-LabPlatform {
     return ($IsWindows -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'X64' -and [Environment]::Is64BitProcess)
 }
-function Test-LabFiles {
+function Get-LabManifestHash {
     $manifest = Join-Path $PSScriptRoot 'SHA256SUMS.txt'
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
         throw 'Build the ZIP with stand/build.py and extract it first. See docs/stand.md.'
     }
+    return (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+}
+function Test-LabFiles {
+    $manifest = Join-Path $PSScriptRoot 'SHA256SUMS.txt'
     $rows = @(Get-Content -LiteralPath $manifest -Encoding utf8)
     if ($rows.Count -ne 29) { throw 'Incomplete manifest' }
     foreach ($dir in 'Payload','Payload/nuget','Payload/win311','Payload/linux311') {
@@ -57,6 +61,7 @@ function Test-LabFiles {
     foreach ($required in 'Stand.ps1','New-Databases.sql','START.html','REVISION.txt','Payload/main.bundle') {
         if (!$seen.ContainsKey($required)) { throw 'Incomplete kit' }
     }
+    if ((Get-LabManifestHash) -cne $manifestHash) { throw 'Manifest changed during verification.' }
 }
 function Test-LabBasePython {
     try {
@@ -125,17 +130,40 @@ function Assert-LabSource {
     $dirty = Invoke-LabTool git @('-C',$lab,'status','--porcelain','--untracked-files=normal')
     if ($dirty) { throw 'The checkout has local changes. Use a clean installation.' }
 }
+function Assert-LabUnchanged {
+    # Keep the original manifest pinned even if a package and its checksum both change.
+    Test-LabFiles
+    Assert-LabSource
+}
+function Assert-LabRoadmap($State) {
+    # This command reads the index only. It must not claim tests ran or gates closed.
+    if ($State -is [array] -or $State.schema -cne 'roadmap-v1' -or $State.status -cne 'NOT_RUN' -or
+        $State.accepted -isnot [bool] -or $State.accepted -or $State.tasks.Count -ne 48 -or
+        $State.counts.NOT_RUN -isnot [long] -or $State.counts.NOT_RUN -ne 48 -or
+        $State.external -isnot [long]) { throw 'Unexpected roadmap' }
+    $external = 0
+    for ($i = 0; $i -lt 48; $i++) {
+        $task = $State.tasks[$i]
+        if ($task.id -cne ('L{0:D2}' -f ($i + 1)) -or $task.result.status -cne 'NOT_RUN') {
+            throw 'Unexpected roadmap'
+        }
+        if ($null -ne $task.requires) { $external++ }
+    }
+    if ($State.external -ne $external) { throw 'Unexpected roadmap' }
+}
 function Confirm-LabControl {
     $control = Invoke-LabTool $py @('-I','-B','checks/offline_control.py') | ConvertFrom-Json
     if ($control.status -ne 'CONTROL_VERIFIED' -or $control.runs -ne 32 -or $control.bars_verified -ne 38400) { throw 'Unexpected baseline' }
-    $state = Invoke-LabTool $py @('-I','-B','checks/roadmap.py') | ConvertFrom-Json
-    if ($state.tasks.Count -ne 48) { throw 'Unexpected roadmap' }
+    $state = Invoke-LabTool $py @('-I','-B','checks/roadmap.py') | ConvertFrom-Json -NoEnumerate
+    Assert-LabRoadmap $state
     foreach ($name in 'Data','Web','Lean') {
         if (!(Test-Path -LiteralPath "apps/StrategyLab.$name/bin/Release/net10.0/StrategyLab.$name.dll" -PathType Leaf)) { throw 'Release assembly missing' }
     }
+    Assert-LabUnchanged
     [ordered]@{status='CONTROL_VERIFIED';commit=$commit;runs=32;bars=38400;external=$state.external;accepted=$false} | ConvertTo-Json -Compress
 }
 if ($Action -eq 'Check') { Get-LabFacts | ConvertTo-Json; return }
+$manifestHash = Get-LabManifestHash
 Test-LabFiles
 $commit = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'REVISION.txt') -Raw -Encoding ascii).Trim()
 if ($commit -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid Git revision' }
@@ -179,6 +207,7 @@ try {
         Invoke-LabTool $py @('-I','-B','-m','zipfile','-e',$archive,$demo)
         $proof = Invoke-LabTool $py @('-I','-B','checks/demo_kit.py','verify','--root',$demo,'--sha256',$pin) | ConvertFrom-Json
         if ($proof.status -ne 'DEMO_KIT_VERIFIED' -or $proof.holdoutRead -or $proof.disclosureAuthorized -or $proof.calendarDays -ne 0 -or $proof.accepted -or $proof.files -ne $packed.files -or $proof.verifiedRows -ne 4386 -or $proof.manifestSha256 -ne $native.manifestSha256) { throw 'Unexpected DEMO result' }
+        Assert-LabUnchanged
         $proof | Select-Object status,files,verifiedRows,decision,holdoutRead,accepted,controlsSha256,manifestSha256 | ConvertTo-Json -Compress
         $packed | Select-Object zipSha256 | ConvertTo-Json -Compress
         return
@@ -187,7 +216,7 @@ try {
         $folder = Join-Path $PSScriptRoot ('Receipts-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $folder | Out-Null
         $review = @('-I','-B','checks/registry_evidence.py','review')
-        foreach ($db in 'test','dev') {
+        $receipts = foreach ($db in 'test','dev') {
             $output = Join-Path $folder $db
             $proof = Invoke-LabTool $py @('-I','-B','checks/registry_evidence.py','check','--windows-dpapi',$db,'--output',$output) | ConvertFrom-Json
             if ($proof.status -ne 'REGISTRY_OK' -or $proof.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Registry check failed' }
@@ -196,6 +225,8 @@ try {
         }
         $checked = Invoke-LabTool $py $review | ConvertFrom-Json
         if ($checked.status -ne 'REGISTRY_EVIDENCE_CHECKED') { throw 'Missing confirmation' }
+        Assert-LabUnchanged
+        $receipts
         $checked | Select-Object status,comparison,drill,accepted | ConvertTo-Json -Compress
     }
 } finally {
