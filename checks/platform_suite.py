@@ -3,6 +3,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import os
+import re
 import sys
 import unittest
 
@@ -25,10 +26,16 @@ class EvidenceResult(unittest.TextTestResult):
     def evidence(self, folder):
         counts = {key: {"passed": count, "skipped": 0, "failures": 0}
                   for key, count in self.passed.items()}
-        # A class/module setup error may not have an associated TestCase.
-        # Keep such errors in the overall result even if no test started.
+
         def record(test, key):
-            module = type(getattr(test, "test_case", test)).__module__
+            case = getattr(test, "test_case", test)
+            module = type(case).__module__
+            # unittest reports fixture failures as a holder whose id is
+            # "setUpClass (test_sample.SomeClass)" or "tearDownModule (test_sample)".
+            if not isinstance(case, unittest.TestCase):
+                fixture = re.fullmatch(r"(?:setUp|tearDown)(?:Class|Module) \((test_\w+)(?:\..+)?\)", case.id())
+                if fixture:
+                    module = fixture[1]
             counts.setdefault(module, dict(passed=0, skipped=0, failures=0))[key] += 1
 
         for test, _ in self.skipped + self.expectedFailures:

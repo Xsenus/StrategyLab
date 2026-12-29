@@ -38,7 +38,7 @@ def render(report):
         <p>{path(row['guide'])} · {files}</p><ul>{items}</ul></div></details>"""
 
     stats = ("Карта проверок без запуска тестов." if not commit else
-             f'{report["system"]} · Python {report["python"]} · {report["checkedUtc"][:16]} UTC · '
+             f'Общий результат · {STATUS[report["status"]]}<br>{report["system"]} · Python {report["python"]} · {report["checkedUtc"][:16]} UTC · '
              f'{commit[:12]}<br>Запущено {report["run"]} · успешно {report["passed"]} · '
              f'пропуски {report["skipped"]} · ошибки {report["failures"]}')
     total = len(report["tasks"])
@@ -61,7 +61,7 @@ details[open] b:before{{content:"− "}}em{{color:#394c5a;font:600 13px system-u
 .PASSED em{{color:#096853}}.FAILED em,.MISSING em{{color:#aa1f14}}.PARTIAL em,.SKIPPED em{{color:#975006}}
 details div{{padding:0 18px 10px;overflow-wrap:anywhere}}.external summary span:after{{content:" •";color:#a85904}}
 .next{{background:#fff3db;border-left:4px solid #c4750c;padding:12px}}li{{margin:6px 0}}
-label{{display:inline-block;margin:6px 16px 10px 0;cursor:pointer}}input{{accent-color:#127268}}
+label{{display:block;padding:5px 0 5px 28px;cursor:pointer}}input{{float:left;margin:11px 0;accent-color:#127268}}
 #outside:checked~section .local,#issues:checked~section .PASSED{{display:none}}
 @media(max-width:600px){{summary{{grid-template-columns:auto 1fr}}em{{grid-column:2}}ul{{padding-left:16px}}}}
 @media print{{label,input{{display:none}}details{{break-inside:avoid}}}}

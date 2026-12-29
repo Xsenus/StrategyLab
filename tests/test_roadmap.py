@@ -75,6 +75,22 @@ class RoadmapTests(unittest.TestCase):
         result = unittest.TextTestRunner(stream=StringIO(), resultclass=platform_suite.EvidenceResult).run(suite)
         self.assertFalse(result.evidence("tests")["successful"])
 
+    def test_a_setup_failure_belongs_to_the_same_module_as_its_successful_peer(self):
+        class Healthy(unittest.TestCase):
+            def test_ok(self):
+                pass
+
+        class Broken(Healthy):
+            @classmethod
+            def setUpClass(cls):
+                raise RuntimeError("private")
+
+        suite = unittest.TestSuite([Healthy("test_ok"), Broken("test_ok")])
+        result = unittest.TextTestRunner(stream=StringIO(), resultclass=platform_suite.EvidenceResult).run(suite)
+        rows = result.evidence("tests")["modules"]
+        self.assertEqual(rows, {f"tests/{__name__}.py": dict(passed=1, skipped=0, failures=1)})
+        self.assertEqual(roadmap.classify(list(rows), rows)["status"], "FAILED")
+
     def test_missing_skipped_and_failing_modules_are_distinct(self):
         modules = {"a": dict(passed=1, skipped=0, failures=0), "b": dict(passed=0, skipped=2, failures=0),
                    "c": dict(passed=1, skipped=0, failures=1)}
