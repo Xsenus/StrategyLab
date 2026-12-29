@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from bundle_alias import directory_alias
 from test_history import vision
 import test_morning_calendar as examples
 
@@ -74,6 +75,18 @@ class CopyTests(unittest.TestCase):
             return result
 
         self.enterContext(patch.object(copy.calendar, "review", side_effect=changed))
+
+    def test_morning_copy_below_directory_alias(self):
+        self.sample.add(0)
+        real = self.base / "physical"
+        real.mkdir()
+        alias = directory_alias(self.base / "alias", real)
+        self.dest = alias / "copy"
+        digest = self.create()["manifestSha256"]
+        self.assertEqual(self.verify(digest)["status"], "MORNING_COPY_VERIFIED")
+        link = directory_alias(self.base / "direct", self.dest)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+            copy.verify(link, digest)
 
     def test_changed_evidence_index_blocks_morning_publication(self):
         self.sample.add(0)

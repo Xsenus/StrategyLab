@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from bundle_alias import directory_alias
 from test_history import dataset, response, vision
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "checks"))
@@ -68,6 +69,18 @@ class RegistryBundle(unittest.TestCase):
         body = json.dumps(dict(passport=job["spec"], dataset=job["dataset"], budget=budget),
                           separators=(",", ":")).encode()
         return vision.sha(body), body
+
+    def test_registry_bundle_below_directory_alias(self):
+        base = self.target.parent
+        real = base / "physical"
+        real.mkdir()
+        alias = directory_alias(base / "alias", real)
+        self.target = alias / "bundle"
+        digest = self.create()
+        self.assertEqual(bundle.verify(self.target, digest)["status"], "BUNDLE_VERIFIED")
+        link = directory_alias(base / "direct", self.target)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+            bundle.verify(link, digest)
 
     def change_after_registry(self, relative):
         verify = bundle.backup.verify
