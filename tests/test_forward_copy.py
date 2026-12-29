@@ -157,6 +157,20 @@ class ForwardCopy(unittest.TestCase):
             copy.verify(self.dest, info["manifestSha256"])
         self.assertEqual(changed, [self.dest / copy.DEMO])
 
+    def test_receipt_deleted_during_last_snapshot_returns_change_code(self):
+        load = feed.load
+
+        def changed(root, asset, digest):
+            bars = load(root, asset, digest)
+            if digest == self.pin:
+                (root / "forward" / "plan" / "sha256").unlink()
+            return bars
+
+        with patch.object(feed, "load", side_effect=changed):
+            with self.assertRaisesRegex(DataError, "FORWARD_COPY_CHANGED"):
+                self.build()
+        self.assertEqual(list(self.dest.parent.iterdir()), [])
+
     def test_bad_hash_at_cli_and_mismatched_day(self):
         output = io.StringIO()
         with redirect_stdout(output):

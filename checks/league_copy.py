@@ -11,7 +11,16 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from atomic_directory import publish_new
-from bundle_files import DEMO, LABEL, Members, check_contents, marked, regular, require
+from bundle_files import (
+    DEMO,
+    LABEL,
+    Members,
+    check_contents,
+    marked,
+    recheck,
+    regular,
+    require,
+)
 from dataset import _release_parents, bounded_bytes, require_id
 import forward
 import league
@@ -299,15 +308,7 @@ def verify(root, digest):
     files = actual["files"]
     check_contents(root, files, INDEX)
     replay(root, actual["reports"])
-    # Catch changes made to an earlier season while a later season ran.
-    check_contents(root, files, INDEX)
-    for name, info in files.items():
-        data = bounded_bytes(root / name, info["bytes"], "LEAGUE_COPY_CHANGED")
-        require(sha(data) == info["sha256"], "LEAGUE_COPY_CHANGED")
-    require(
-        bounded_bytes(root / INDEX, MAX_INDEX, "LEAGUE_COPY_SIZE") == raw,
-        "LEAGUE_COPY_CHANGED",
-    )
+    recheck(root, files, INDEX, raw, "LEAGUE_COPY_CHANGED")
     result = dict(
         status="LEAGUE_COPY_VERIFIED",
         day=actual["day"],

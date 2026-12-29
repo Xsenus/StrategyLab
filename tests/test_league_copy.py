@@ -411,6 +411,24 @@ class Transfer(unittest.TestCase):
         with patch.object(copy, "replay", side_effect=changed):
             self.rejected("LEAGUE_COPY_CHANGED")
 
+    def test_extra_file_during_final_read_blocks_league_copy(self):
+        import bundle_files
+
+        read = bundle_files.bounded_bytes
+        touched = []
+
+        def changed(path, *args):
+            data = read(path, *args)
+            if path.name == "report.json" and not touched:
+                extra = path.with_name("unexpected.txt")
+                extra.touch()
+                touched.append(extra)
+            return data
+
+        with patch.object(bundle_files, "bounded_bytes", side_effect=changed):
+            self.rejected("BUNDLE_CONTENTS")
+        self.assertEqual(len(touched), 1)
+
     def test_existing_or_nested_destination(self):
         self.dest.mkdir()
         with self.assertRaisesRegex(ValueError, "LEAGUE_COPY_DESTINATION"):
