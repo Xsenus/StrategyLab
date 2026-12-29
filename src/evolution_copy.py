@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 from atomic_directory import publish_new
-from dataset import _release_parents, bounded_bytes, require_id
+from dataset import _release_entry, _release_parents, bounded_bytes, require_id
 from evolution import LIMIT as REPORT_LIMIT
 import evolution_batch as batch
 from evolution_batch import BatchError
@@ -50,6 +50,27 @@ def collect(root, pin, plans, index, ready):
     return files
 
 
+def recheck(root, staged, files):
+    """Compare selected input and output bytes, allowing unrelated files only at source."""
+    children = {}
+    try:
+        for path, data in files.items():
+            for base in (root, staged):
+                if bounded_bytes(base / path, len(data), "COPY_MEMBER") != data:
+                    raise BatchError("COPY_MISMATCH")
+            while path.parts:
+                children.setdefault(path.parent, set()).add(path.name)
+                path = path.parent
+        for parent, names in children.items():
+            folder = staged / parent
+            _release_parents(folder)
+            _release_entry(folder, folder=True)
+            if {entry.name for entry in folder.iterdir()} != names:
+                raise BatchError("COPY_MISMATCH")
+    except (DataError, FileNotFoundError, NotADirectoryError) as err:
+        raise BatchError("COPY_MISMATCH") from err
+
+
 def destination(root, target):
     if not target.name or target.name == "..":
         raise BatchError("COPY_TARGET")
@@ -89,6 +110,7 @@ def copy_series(root, pin, target, expected):
         if (result["progressSha256"] != expected or result["indexSha256"] != state["indexSha256"]
                 or batch.resume(root, pin) != state):
             raise BatchError("CHECKPOINT_CHANGED")
+        recheck(root, staged, files)
         batch.check_space(target.parent, 0)
         try:
             publish_new(staged, target, "COPY_TARGET")
