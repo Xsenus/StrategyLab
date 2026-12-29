@@ -195,6 +195,38 @@ class PortableKit(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(DataError, "KIT_NAME"):
                 kit.checksums(self.pages, {kit.DATA: {**self.members[kit.DATA], name: self.pin}})
 
+    def test_final_verification_rechecks_both_trees_after_rendering(self):
+        kit.execute(self.root, self.pin, output=self.output)
+        for name, body in (("data-kit/data/.release.lock", b"X"),
+                           ("control-kit/controls.json", b"controlX"),
+                           ("data-kit/data/extra", b""),
+                           ("control-kit/extra", b"")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                target = Path(temp).resolve()
+                with ZipFile(self.output) as archive:
+                    archive.extractall(target)
+                original = kit.reports.side_effect
+
+                def during_render(*args):
+                    result = original(*args)
+                    (target / name).write_bytes(body)
+                    return result
+
+                with patch.object(kit, "reports", side_effect=during_render), self.assertRaises(DataError):
+                    kit.execute(target, self.pin)
+
+    def test_no_zip_on_change_after_last_member_was_written(self):
+        check = ZipFile.testzip
+
+        def during_verification(archive):
+            (self.root / kit.CONTROLS / "controls.json").write_bytes(b"controlX")
+            return check(archive)
+
+        with patch.object(ZipFile, "testzip", during_verification), self.assertRaises(DataError):
+            kit.execute(self.root, self.pin, output=self.output)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.output.parent.glob(".demo-kit-*")))
+
     def test_no_replacement_even_on_race_or_changed_file(self):
         for target in (self.root / "in-place.zip", self.output.with_suffix(".html")):
             with self.assertRaisesRegex(DataError, "KIT_DESTINATION"):

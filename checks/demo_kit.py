@@ -16,7 +16,7 @@ import demo_controls  # noqa: E402
 import demo_rehearsal  # noqa: E402
 import m1_review  # noqa: E402
 import validation_audit  # noqa: E402
-from bundle_files import require  # noqa: E402
+from bundle_files import check_contents, require  # noqa: E402
 from contracts import unique_object  # noqa: E402
 import dataset  # noqa: E402
 import lab_view  # noqa: E402
@@ -97,6 +97,15 @@ def checksums(pages, inventories):
     return "".join(f"{files[n]}  {n}\n" for n in names).encode("ascii")
 
 
+def recheck_inputs(root, inventories):
+    """Check the same verified members again after the slow render or ZIP pass."""
+    for prefix, members in inventories.items():
+        folder = root / prefix
+        for name, digest in members.items():
+            load(folder / name, digest)
+        check_contents(folder, members)
+
+
 def publish_zip(root, target, pages, inventories):
     target = target.absolute()
     require(target.suffix.lower() == ".zip" and ":" not in target.name and not target.is_reserved()
@@ -123,6 +132,7 @@ def publish_zip(root, target, pages, inventories):
             require(archive.testzip() is None, "KIT_WRITE")
             count = len(archive.namelist())
         digest = sha(pending.read_bytes())
+        recheck_inputs(root, inventories)
         pending.chmod(0o600)
         try:
             os.link(pending, target)
@@ -156,6 +166,8 @@ def execute(root, pin, *, output=None):
         return dict(result, **publish_zip(root, output, pages, inventories))
     for name, body in pages.items():
         require(load(root / name, sha(body)) == body, "KIT_CONTENTS")
+    recheck_inputs(root, inventories)
+    require({p.name for p in root.iterdir()} == {DATA, CONTROLS, *pages}, "KIT_CONTENTS")
     return dict(result, status="DEMO_KIT_VERIFIED", files=len(pages) + sum(map(len, inventories.values())))
 
 
