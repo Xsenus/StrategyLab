@@ -86,7 +86,7 @@ nav span{color:#506773}
 <div class="layout"><aside>
 <div class="brand"><b><i></i><i></i><i></i></b><span>StrategyLab</span><a class="mobileStatus" href="#s9">Задачи 0/48</a></div>
 <nav><a href="#s1"><span>01</span>Результат проекта</a><a href="#s2"><span>02</span>Проверенный образец</a><a href="#s3"><span>03</span>Архитектура</a><a href="#s4"><span>04</span>Данные и контракты</a><a href="#s5"><span>05</span>Отбор стратегий</a><a href="#s6"><span>06</span>Автоматизация</a><a href="#s7"><span>07</span>Панель и отчёты</a><a href="#s8"><span>08</span>Репозитории</a><a href="#s9"><span>09</span>План на 12 недель</a><a href="#s10"><span>10</span>Приёмка проекта</a></nav>
-<a class="progress" href="#s9"><div class="info">Готовность <span id="count" aria-live="polite">0 из 48</span></div><progress max="48" value="0" aria-label="Выполнено задач"></progress></a>
+<a class="progress" href="#s9"><div class="info">Мои отметки <span id="count" aria-live="polite">0 из 48</span></div><progress max="48" value="0" aria-label="Выполнено задач"></progress></a>
 <button onclick="window.print()">Печать плана</button>
 </aside>
 <main><header>
@@ -94,8 +94,14 @@ nav span{color:#506773}
 <div class="tag">ПЛАН РАЗРАБОТКИ &nbsp; / &nbsp; 1.0</div>
 <h1>Лаборатория<br>торговых стратегий</h1>
 <p>От проверяемой гипотезы до виртуального портфеля.<br>12 недель разработки · 48 задач · 30 дней наблюдения</p>
-<div class="path"><a href="#s2"><span>СЕЙЧАС</span>Контрольный опыт</a><a href="#w1"><span>01 — 04</span>История и расчёты</a><a href="#w5"><span>05 — 09</span>Проверка идей</a><a href="#w10"><span>10 — 12</span>Пилот</a></div>
+<div class="path"><a href="#s2"><span>ОБРАЗЕЦ</span>Контрольный опыт</a><a href="#w1"><span>01 — 04</span>История и расчёты</a><a href="#w5"><span>05 — 09</span>Проверка идей</a><a href="#w10"><span>10 — 12</span>Пилот</a></div>
 </header>
+<section id="current">
+<div class="marker">ВЕРСИЯ MAIN / 29 ДЕКАБРЯ 2026</div>
+<h2>Как пользоваться планом</h2>
+<p>Ниже сохранены исходные сроки и критерии 48 задач. Счётчик показывает ваши отметки в этом браузере. Для приёмки нужны результаты проверок на конкретной установке.</p>
+<p>Начните с <a href="../README.md">учебного запуска и обзора 11 страниц панели</a>. Сопоставьте <a href="../docs/research-progress.md">реализацию с задачами L01–L48</a>, затем откройте <a href="../docs/acceptance.md">порядок приёмки</a> и <a href="../docs/README.md">указатель руководств</a>.</p>
+</section>
 <section id="s1"><div class="marker">РАЗДЕЛ 01 / 10</div><h2>Результат проекта</h2><p>Каждое утро пользователь получает короткий ответ на три вопроса. Какие идеи проверены? Какие выдержали сравнение с простыми правилами после расходов? Что может объяснить результат случайностью или ошибкой? Из каждого числа можно перейти к исходным свечам, сделкам и версии расчёта.</p>
 <p><strong>Первый продукт — воспроизводимый эксперимент.</strong> По идентификатору можно повторить расчёт на тех же данных, увидеть отказы и проследить любое решение. Денег, брокерских ключей и отправки заявок в первой версии нет. Вывод «подходящих идей нет» считается полноценным результатом.</p>
 <div class="scroll"><table>
@@ -144,7 +150,7 @@ nav span{color:#506773}
 </ul>
 <h3>Что перенесли из двух публикаций</h3>
 <p>Из <a target="_blank" rel="noreferrer" href="https://x.com/codexneo4/status/2133821061733224467">карточек @codexneo4</a> берём распределение ролей, плановые запуски, независимую проверку, программные ограничения и журнал. Из <a target="_blank" rel="noreferrer" href="https://x.com/51bodila/status/2132175013155590344">подборки @51bodila</a> и <a target="_blank" rel="noreferrer" href="https://x.com/51bodila/status/2131767814860001647">сопутствующего руководства</a> берём конкретные компоненты, тестирование на случайных рядах, проверку устойчивости и учёт отвергнутых вариантов. Обе схемы адаптированы для исследовательского режима. Ежедневная переоптимизация по закрытому тесту запрещена самой архитектурой.</p>
-</section><section id="s2"><div class="marker">РАЗДЕЛ 02 / 10</div><h2>Что уже проверено</h2><p>В комплекте есть небольшой контрольный эксперимент на Python. Его задача — поймать ошибки в расчётах до подключения рыночной истории. Использованы фрагмент <a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/code/qtlib.py">qtlib.py</a> и порт логики <a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/SimpleMovingAverage.cs">SMA из LEAN</a>. Полный движок LEAN пока не запускался.</p>
+</section><section id="s2"><div class="marker">РАЗДЕЛ 02 / 10</div><h2>Что уже проверено</h2><p>В комплекте есть небольшой контрольный эксперимент на Python. Его задача — поймать ошибки в расчётах до подключения рыночной истории. Использованы фрагмент <a target="_blank" rel="noreferrer" href="https://github.com/51bodila/awesome-chatgpt-trading/blob/8c9a1d24c4cd9ac144cdf980c842ee4e40c85daa/code/qtlib.py">qtlib.py</a> и порт логики <a target="_blank" rel="noreferrer" href="https://github.com/QuantConnect/Lean/blob/0111a989e7f534ef84f0fa3ef1fa17543a06f096/Indicators/SimpleMovingAverage.cs">SMA из LEAN</a>. Для сверок в текущей версии есть <a href="../docs/lean.md">автономный адаптер LEAN</a>. Он использует библиотеки Common и Indicators без запуска полного движка.</p>
 <div class="scroll"><table>
 <thead>
 <tr>
@@ -167,7 +173,7 @@ nav span{color:#506773}
 </tr>
 <tr>
 <td>Автотесты</td>
-<td>10 проверок, включая задержку исполнения, прогрев, повтор, подмену будущих цен и просадку с первой операции.</td>
+<td>В исходном контрольном примере 10 проверок, включая задержку исполнения, прогрев, повтор, подмену будущих цен и просадку с первой операции.</td>
 </tr>
 <tr>
 <td>Граница вывода</td>
