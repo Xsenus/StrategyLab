@@ -1,6 +1,6 @@
 """Synthetic L28 preflight. No real task, event log, database or credentials."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import io
 import json
@@ -42,6 +42,9 @@ class ReadinessTests(unittest.TestCase):
         release.mkdir(parents=True)
         for name in ready.BUNDLE:
             shutil.copyfile(CHECKS.parent / ready.RELEASE / name, release / name)
+        self.protocol = self.root / "protocol/search-v1.json"
+        self.protocol.parent.mkdir()
+        shutil.copyfile(CHECKS.parent / "protocol/search-v1.json", self.protocol)
         self.credentials = self.root / "strategylab_dev.dpapi"
         self.credentials.write_bytes(b"must-not-be-read")
         self.marker = self.root / "nightly.local.json"
@@ -114,6 +117,60 @@ class ReadinessTests(unittest.TestCase):
         self.marker.unlink()
         self.assertEqual(self.invoke(registration="ABSENT", workerTemp=False)["host"], "CHECKED")
         self.invoke("NOT_SCHEDULED", registration="ABSENT")
+
+    def test_receipt_requires_a_directory_chain_but_never_creates_it(self):
+        origin = self.root / "runs" / "night-origin"
+        leaf = origin / "strategylab_dev"
+        self.assertEqual(self.invoke("CHECKS_PASSED")["originDirectory"], "NEW")
+        self.assertFalse(origin.exists())
+        origin.write_bytes(b"private")
+        self.assertEqual(self.invoke()["originDirectory"], "INVALID")
+        origin.unlink()
+        origin.mkdir()
+        leaf.write_bytes(b"private")
+        self.assertEqual(self.invoke()["originDirectory"], "INVALID")
+        leaf.unlink()
+        leaf.mkdir()
+        self.assertEqual(self.invoke("CHECKS_PASSED")["originDirectory"], "PRESENT")
+
+    def test_unreadable_receipt_directory_blocks_an_otherwise_ready_host(self):
+        target = self.root / "runs" / "night-origin"
+        target.mkdir()
+        original = Path.lstat
+
+        def denied(path):
+            if path == target:
+                raise PermissionError("private")
+            return original(path)
+
+        with patch.object(Path, "lstat", denied):
+            report = self.invoke("BLOCKED")
+            self.assertEqual(report["originDirectory"], "UNKNOWN")
+            self.assertEqual(report["registration"], "ENABLED")
+            self.assertEqual(report["eventLog"], "READABLE")
+            self.assertEqual(report["snapshot"], "VERIFIED")
+            self.assertTrue(all(report["launch"].values()))
+        self.assertEqual(self.invoke("CHECKS_PASSED")["originDirectory"], "NEW")
+
+    def test_receipt_directory_cannot_be_blocked_or_redirected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runs").touch()
+            self.assertEqual(ready.origin_directory(root), "INVALID")
+            with patch.object(Path, "lstat", side_effect=PermissionError("private")):
+                self.assertEqual(ready.origin_directory(root), "UNKNOWN")
+            with patch.object(Path, "lstat") as probe:
+                probe.return_value.st_mode = (self.root / "runs").stat().st_mode
+                probe.return_value.st_file_attributes = ready.stat.FILE_ATTRIBUTE_REPARSE_POINT
+                self.assertEqual(ready.origin_directory(root), "INVALID")
+                probe.assert_called_once()
+
+    def test_protocol_must_match_the_worker_before_scheduling(self):
+        self.assertTrue(self.invoke("CHECKS_PASSED")["launch"]["protocol"])
+        self.protocol.write_bytes(self.protocol.read_bytes() + b"\n")
+        self.assertFalse(self.invoke()["launch"]["protocol"])
+        self.protocol.unlink()
+        self.assertFalse(self.invoke(registration="ABSENT")["launch"]["protocol"])
 
     def test_stopped_queue_and_unusable_credential_file(self):
         self.lock.write_bytes(b"1")
@@ -249,6 +306,123 @@ class ReadinessTests(unittest.TestCase):
                     encode(dict(GOOD, path="private")), b'{"launcher":false,' + encode(GOOD)[1:]):
             with self.assertRaises(ValueError):
                 ready.parse_host(raw)
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.exe = self.root / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        self.exe.parent.mkdir(parents=True)
+        for file in (self.exe, self.root / "Start-Lab.ps1", self.root / "Set-NightSchedule.ps1"):
+            file.write_bytes(b"private")
+        self.enterContext(patch.object(ready, "ROOT", self.root))
+        self.enterContext(patch.object(sys, "platform", "win32"))
+        self.enterContext(patch.dict(ready.os.environ, SystemRoot=str(self.root),
+                                      STRATEGYLAB_DATA="private", PSModulePath="private"))
+        self.temp = self.enterContext(patch.object(ready, "diagnostic_temp", return_value=True))
+        self.enterContext(patch.object(shutil, "which", return_value="pwsh.exe"))
+        for name in ("environment", "snapshot", "queue", "marker", "check"):
+            self.enterContext(patch.object(ready, name, side_effect=AssertionError))
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+
+    def invoke(self, reason, policy=None):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = ready.main(["--launcher-only"])
+        self.assertEqual(code, int(reason is not None))
+        self.assertEqual(json.loads(output.getvalue()), dict(
+            status="LAUNCHER_UNAVAILABLE" if reason else "LAUNCHER_OK",
+            reason=reason, executionPolicy=policy, databaseChecked=False, accepted=False))
+
+    def test_exactly_one_mode_is_required_before_any_probe(self):
+        for args in ([], ["--launcher-only", "--dataset", "a" * 64],
+                     ["--dataset", "a" * 64, "--launcher-only"]):
+            with self.subTest(args=args):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                    ready.main(args)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("--launcher-only", err.getvalue())
+                self.assertIn("--dataset", err.getvalue())
+        self.temp.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_only_stock_check_can_confirm_the_launcher(self):
+        self.run.return_value = subprocess.CompletedProcess([], 0, b"STRATEGYLAB_LAUNCHER_OK\r\n", b"")
+        self.invoke(None)
+        self.run.assert_called_once()
+        args, kwargs = self.run.call_args
+        self.assertEqual(args[0], ["pwsh.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                                   str(self.root / "Set-NightSchedule.ps1"), "-Action", "CheckLauncher"])
+        self.assertNotIn("STRATEGYLAB_DATA", kwargs["env"])
+        self.assertEqual(kwargs["cwd"], self.root)
+        self.assertGreater(kwargs["timeout"], 0)
+
+    def test_success_without_pwsh_needs_no_policy_query(self):
+        self.run.return_value = subprocess.CompletedProcess([], 0, b"STRATEGYLAB_LAUNCHER_OK\r\n", b"")
+        with patch.object(shutil, "which", return_value=None):
+            self.invoke(None)
+        self.run.assert_called_once()
+        args, kwargs = self.run.call_args
+        self.assertEqual(args[0], [str(self.exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                                   str(self.root / "Set-NightSchedule.ps1"), "-Action", "CheckLauncher"])
+        self.assertNotIn("PSMODULEPATH", {k.upper() for k in kwargs["env"]})
+        self.assertEqual(ready.os.environ["PSModulePath"], "private")
+
+    def test_without_pwsh_only_the_task_interpreter_is_used(self):
+        with patch.object(shutil, "which", return_value=None):
+            self.run.side_effect = [subprocess.CompletedProcess([], 1, b"", b"private"),
+                                    subprocess.CompletedProcess([], 0, b"RemoteSigned\r\n", b"")]
+            self.invoke("CHECK_FAILED", "RemoteSigned")
+        self.assertEqual([call.args[0][0] for call in self.run.call_args_list], [str(self.exe)] * 2)
+        self.assertEqual(self.run.call_args_list[0].args[0][-2:], ["-Action", "CheckLauncher"])
+
+    def test_failed_probe_can_report_policy_but_never_infer_success(self):
+        ack = b"STRATEGYLAB_LAUNCHER_OK\n"
+        for code, out, err in ((1, ack, b""), (0, ack, b"private"), (0, b"", ack),
+                               (0, ack * 2, b""), (0, b"private", b"")):
+            with self.subTest(code=code, out=out):
+                self.run.side_effect = [subprocess.CompletedProcess([], code, out, err),
+                                        subprocess.CompletedProcess([], 0, b"Restricted\r\n", b"")]
+                self.invoke("CHECK_FAILED", "Restricted")
+                self.assertNotIn("PSMODULEPATH", {k.upper() for k in self.run.call_args.kwargs["env"]})
+                self.assertEqual(ready.os.environ["PSModulePath"], "private")
+                self.assertEqual(self.run.call_args.args[0], [str(self.exe), "-NoLogo", "-NoProfile",
+                                                             "-NonInteractive", "-Command", "Get-ExecutionPolicy"])
+
+    def test_untrusted_or_unavailable_policy_is_never_printed(self):
+        for result in (subprocess.CompletedProcess([], 0, b"private", b""),
+                       subprocess.CompletedProcess([], 0, b"Restricted\nprivate", b""),
+                       subprocess.CompletedProcess([], 1, b"Restricted", b""),
+                       subprocess.CompletedProcess([], 0, b"RemoteSigned", b"private"),
+                       subprocess.TimeoutExpired("private", 15), PermissionError("private")):
+            self.run.side_effect = [subprocess.CompletedProcess([], 1, b"", b"private"), result]
+            self.invoke("CHECK_FAILED")
+
+    def test_missing_host_bad_temp_or_missing_script_do_not_start_children(self):
+        self.temp.return_value = False
+        self.invoke("DIAGNOSTIC_TEMP")
+        self.temp.return_value = True
+        self.exe.unlink()
+        self.invoke("POWERSHELL_MISSING")
+        self.exe.write_bytes(b"private")
+        (self.root / "Start-Lab.ps1").unlink()
+        self.invoke("SCRIPT_MISSING")
+        (self.root / "Start-Lab.ps1").mkdir()
+        self.invoke("INVALID_FILE")
+        self.run.assert_not_called()
+
+    def test_probe_errors_and_non_windows_are_not_policy_denials(self):
+        for exc, reason in ((PermissionError("private"), "ACCESS_DENIED"),
+                            (FileNotFoundError("private"), "HOST_UNAVAILABLE"),
+                            (subprocess.TimeoutExpired("private", 15), "TIMEOUT")):
+            self.run.side_effect = exc
+            self.invoke(reason)
+        self.run.reset_mock()
+        with patch.object(sys, "platform", "linux"):
+            self.invoke("WINDOWS_REQUIRED")
+        self.run.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 is unavailable")

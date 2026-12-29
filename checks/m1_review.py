@@ -44,6 +44,28 @@ def code_hashes(modules):
     return {name: sha((dataset.ROOT / "src" / (name + ".py")).read_bytes()) for name in modules}
 
 
+class EnvironmentMismatch(DataError):
+    """Describe the first mismatching report using only names from the local verifier."""
+    def __init__(self, stage, saved, modules, versions):
+        super().__init__("M1_ENVIRONMENT")
+        code = saved["code"]
+        self.details = dict(stage=stage, modules=[],
+                            versions=[k for k, v in versions.items() if saved.get(k) != v])
+        if isinstance(code, dict):
+            self.details["modules"] = [k for k, v in modules.items() if code.get(k) != v]
+            if code.keys() - modules.keys():
+                self.details["unexpectedModules"] = True
+        else:
+            self.details["invalidModuleMap"] = True
+
+
+def check_environment(stage, saved, names, **versions):
+    modules = code_hashes(names)
+    # Keep the original short-circuit order for incomplete manifests.
+    if saved["code"] != modules or any(saved[k] != v for k, v in versions.items()):
+        raise EnvironmentMismatch(stage, saved, modules, versions)
+
+
 def producer(commit, hashes):
     """Bind the report's seven module digests to local Git objects without loading their code."""
     require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit), "M1_COMMIT")
@@ -179,9 +201,8 @@ def check_history(root, version, report, series, release):
     require(saved.get("demo", False) is series.demo, "M1_SCOPE")
     attribution = rights(release, saved, series.demo)
     require(saved["dataset"] == version and set(saved["files"]) == OUTPUTS, "M1_REPORT")
-    require(saved["code"] == code_hashes(HISTORY_MODULES) and saved["python"] == platform.python_version()
-            and saved["numpy"] == np.__version__ and saved["pandas"] == pd.__version__,
-            "M1_ENVIRONMENT")
+    check_environment("history", saved, HISTORY_MODULES, python=platform.python_version(),
+                      numpy=np.__version__, pandas=pd.__version__)
 
     # Replay in memory, without history.backtest's publication step.
     summary, trace = history.evaluate(series, 130)
@@ -236,8 +257,7 @@ def check_lean(root, version, comparison, series, *, rerun=False, validation=Fal
     saved = metadata(folder / "comparison.json", comparison)
     require(saved["dataset"] == version and saved["mode"] == mode
             and saved["status"] == "MATCH", "M1_COMPARISON")
-    require(saved["code"] == code_hashes(COMPARISON_MODULES) and saved["python"] == sys.version.split()[0],
-            "M1_ENVIRONMENT")
+    check_environment("comparison", saved, COMPARISON_MODULES, python=sys.version.split()[0])
     replay = require_id(saved["replay"])
     folder = root / "reports" / "lean" / replay
     files = {symbol[:3] + ".json" for symbol in SYMBOLS}

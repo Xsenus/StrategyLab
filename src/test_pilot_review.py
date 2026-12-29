@@ -52,6 +52,24 @@ class PilotTests(CalendarFixture, unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "")
         return json.loads(stdout.getvalue())
 
+    def test_registry_progress_cannot_fall_on_failure_or_cancellation(self):
+        self.add(0, status="running", progress=95)
+        raw = morning.compact(self.book)
+        self.path.write_bytes(raw)
+        reports = pilot_review.morning_calendar.review(
+            self.root, self.path, sha(raw), FIRST.date(), include_jobs=True, checked=FIRST)
+        row = reports["calendar"][0]
+        seen = row["checks"][0]["job"]
+        updated = morning.timestamp(seen["updated"])
+        for state, error in (("failed", "DISK_BUSY"), ("cancelled", None)):
+            final = dict(seen, state=state, error=error, created=morning.timestamp(seen["created"]),
+                         updated=updated, progress=1)
+            # Even with identical timestamps, the terminal transition is last.
+            with self.subTest(state=state), self.assertRaisesRegex(DataError, f"PILOT_REGISTRY_MISMATCH {row['day']}"):
+                pilot_review.match_registry(row, final)
+            final.update(attempts=2, updated=updated + timedelta(seconds=30) + TICK)
+            self.assertEqual(pilot_review.match_registry(row, final)["registryLink"], "INTERMEDIATE_ONLY")
+
     def test_calendar_and_controls_share_one_cutoff_across_deadlines(self):
         self.start()
         opening = FIRST.replace(hour=0, minute=20)

@@ -20,7 +20,7 @@ TERMINAL = {"COMPLETE", "CONTROL_ONLY", "cancelled", "failed"}
 
 
 def check_attempt(job, previous, code):
-    """Bound retries using registry updates, independent of receipt read order."""
+    """Check progress and retries in registry order, independent of receipt read order."""
     attempts = job["attempts"]
     if job["state"] == "queued":
         # Claim recovers and reissues the single active job in one transaction.
@@ -32,6 +32,9 @@ def check_attempt(job, previous, code):
     since, attempt = job["created"], 1
     if previous is not None:
         require(previous["updated"] <= job["updated"] and previous["attempts"] <= attempts, code)
+        # WorkerOutput forbids regressions. Only Claim resets progress on a new lease.
+        if previous["attempts"] == attempts:
+            require(previous["progress"] <= job["progress"], code)
         if previous["attempts"]:
             since, attempt = previous["updated"], previous["attempts"]
     expiries = max(0, attempts - attempt)
@@ -120,7 +123,9 @@ def daily(day, entries, now):
                 updates.append(job)
         checks.append(data)
     # Repeated terminal observations represent the same transition.
-    updates.sort(key=lambda j: (j["updated"], j["attempts"]))
+    # Pulses can share a microsecond. Order ties by progress within the attempt,
+    # but keep the terminal transition last even when it has the same timestamp.
+    updates.sort(key=lambda j: (j["updated"], j["attempts"], j["progress"]))
     if terminal is not None:
         updates.append(terminal)
     previous = None

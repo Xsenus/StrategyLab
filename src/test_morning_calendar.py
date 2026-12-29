@@ -248,6 +248,35 @@ class CalendarTests(CalendarFixture, unittest.TestCase):
         result = self.review()
         self.assertEqual((result["observations"], result["calendar"][0]["status"]), (3, "INCOMPLETE"))
 
+    def test_progress_cannot_fall_in_one_attempt_before_a_complete_report(self):
+        # A stale state can be read later. Only the registry timestamps order pulses.
+        self.add(0, TICK, "running", progress=95, updated="2020-02-14T19:58:00Z")
+        self.add(0, -TICK, "running", progress=1, updated="2020-02-15T02:58:00.000001+07:00")
+        self.add(0)
+        for reverse in (False, True):
+            if reverse:
+                self.entries.reverse()
+            with self.subTest(reverse=reverse), self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                self.review()
+
+    def test_tied_pulses_keep_the_highest_progress_until_reissue(self):
+        for offset in (-TICK, TICK):
+            self.entries.clear()
+            self.add(0, offset, "running", progress=95, updated="2020-02-14T19:58:00Z")
+            self.add(0, -offset, "running", progress=1, updated="2020-02-15T02:58:00+07:00")
+            with self.subTest(high_first=offset == -TICK):
+                self.assertEqual(self.review()["calendar"][0]["status"], "INCOMPLETE")
+                self.add(0, status="running", progress=1, updated="2020-02-14T19:58:00.000001Z")
+                with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                    self.review()
+                self.entries.pop()
+                self.add(0, status="running", attempts=2, progress=1, updated="2020-02-14T19:58:30Z")
+                with self.assertRaisesRegex(DataError, "CALENDAR_CONFLICT"):
+                    self.review()
+                self.entries.pop()
+                self.add(0, status="running", attempts=2, progress=1, updated="2020-02-14T19:58:30.000001Z")
+                self.assertEqual(self.review()["observations"], 3)
+
     def test_restart_counts_are_monotone_even_without_a_terminal_result(self):
         self.add(0, TICK, "running", attempts=2, progress=1, updated="2020-02-14T19:58:00Z")
         self.add(0, status="running", attempts=1, progress=70, updated="2020-02-14T19:57:00Z")
