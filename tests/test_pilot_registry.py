@@ -172,6 +172,25 @@ class PilotRegistryTests(unittest.TestCase):
         self.add(state="queued", progress=0, attempts=0, digest=None, variants=0)
         self.review("CALENDAR_CONFLICT")
 
+    def test_completed_error_on_selected_day_is_dated_even_without_observations(self):
+        for observed in (False, True):
+            if observed:
+                self.add()
+            with self.subTest(observed=observed):
+                with patch.dict(self.jobs[0], error="INTERRUPTED"):
+                    self.review("PILOT_REGISTRY_MISMATCH 2026-11-01")
+                # A completed row with error=null is valid but cannot replace a missing observation.
+                self.assertEqual(self.review()["registry"]["terminalMatches"], int(observed))
+
+    def test_completed_error_in_previous_copy_is_not_a_current_day_mismatch(self):
+        self.add()
+        earlier = self.root / "previous-error.registry.local.json"
+        with patch.dict(self.jobs[0], error="INTERRUPTED"):
+            earlier.write_bytes(self.export())
+        self.review("REGISTRY_ERROR", ["--registry", str(self.path), "--registry-sha256", sha(self.export()),
+                                       "--previous-registry", str(earlier),
+                                       "--previous-sha256", sha(earlier.read_bytes())])
+
     def test_result_time_is_bound_to_the_night_even_without_observations(self):
         for observed in (False, True):
             if observed:
@@ -455,7 +474,7 @@ class PilotRegistryTests(unittest.TestCase):
         row["updated_at"] = "2026-11-01T03:00:00.000001Z"
         self.assertEqual(self.review()["registry"]["jobs"], 2)
 
-    def test_unrelated_grid_publication_cannot_postdate_the_verified_instant(self):
+    def add_unrelated_grid(self):
         spec = dict(mode="explore", symbol="ETH", family="rsi", min=20, max=20, step=1)
         digest = search(self.root, spec, self.version)
         summary = json.loads((self.root / "search" / digest / "summary.json").read_bytes())
@@ -463,6 +482,15 @@ class PilotRegistryTests(unittest.TestCase):
         self.jobs.append(dict(self.final, id=str(uuid.UUID(int=43)), spec=spec,
                               fingerprint=key, updated_at=FIRST.isoformat()))
         self.results.append(dict(digest=digest, fingerprint=key, variants=1, created_at=FIRST.isoformat()))
+
+    def test_completed_error_in_unrelated_grid_keeps_registry_error(self):
+        self.add_unrelated_grid()
+        with patch.dict(self.jobs[-1], error="INTERRUPTED"):
+            self.review("REGISTRY_ERROR")
+        self.assertEqual(self.review()["registry"]["inWindow"], 1)
+
+    def test_unrelated_grid_publication_cannot_postdate_the_verified_instant(self):
+        self.add_unrelated_grid()
         self.assertEqual(self.review(control_time=FIRST)["registry"]["inWindow"], 1)
         self.results[-1]["created_at"] = "2026-11-01T03:00:00.000001Z"
         self.review("PILOT_REGISTRY_CUTOFF", control_time=FIRST)

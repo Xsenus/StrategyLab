@@ -184,7 +184,7 @@ def check_registry(root, observed, registry, digest, previous, previous_digest, 
     try:
         from attempt_ledger import build
         from morning import timestamp as job_time
-        from registry_backup import NightIdentityError, RegistryClockError
+        from registry_backup import RegistryJobError
     except ImportError as exc:
         raise AuditError("REGISTRY_DEPENDENCIES") from exc
 
@@ -192,7 +192,7 @@ def check_registry(root, observed, registry, digest, previous, previous_digest, 
     earlier = verified(previous, require_id(previous_digest)) if previous is not None else None
     try:
         ledger = build(root, raw, previous=earlier)
-    except (NightIdentityError, RegistryClockError) as exc:
+    except RegistryJobError as exc:
         if exc.registry_location.get("archive") == "current" and any(
                 r["job"]["spec"]["day"] == exc.day or r["job"]["id"] == exc.job_id for r in observed):
             raise AuditError("NIGHT_REGISTRY_MISMATCH") from exc
