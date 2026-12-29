@@ -109,6 +109,12 @@ def replay(root, study, head, *, exact):
     engine = paper.Paper(root / "fleet" / "paper" / study, study, report)
     engine.restore(head)
     view = engine.view()
+    # The replay reads the chain before calculating signals. Re-read all
+    # pinned digests and the exact plan after the last account is rebuilt.
+    if inventory(root, study, head) != sizes:
+        raise RecoveryError("COPY_MISMATCH")
+    if exact:
+        check_contents(root, study, head, sizes)
     return dict(
         study=study, head=head, planSha256=sha(compact(report["plan"])),
         viewSha256=sha(compact(view)), frame=engine.frame, steps=engine.count,
