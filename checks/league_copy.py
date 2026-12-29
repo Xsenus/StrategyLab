@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -85,7 +86,94 @@ def _record(folder):
     return json.loads((folder / "report.json").record(raw)), digest
 
 
-def inventory(root, day, pin, stage=None):
+def _optional(path, limit):
+    try:
+        return bounded_bytes(path, limit, "LEAGUE_COPY_SIZE")
+    except FileNotFoundError:
+        return None
+
+
+def _parts(folder):
+    path = folder.root / folder.relative
+    return (
+        _optional(path / "report.json", forward.LIMIT),
+        _optional(path / "sha256", 64),
+        _optional(path / "recovery.json", 1024),
+    )
+
+
+def _note(folder, report, digest, missing, old):
+    require(missing in ("report.json", "sha256", "both"), "LEAGUE_COPY_RECOVERY")
+    if missing == "report.json":
+        require_id(old)
+    else:
+        require(old is None, "LEAGUE_COPY_RECOVERY")
+    return dict(
+        schema="league-recovery-v1",
+        day=folder.name,
+        report=report,
+        comparison=digest,
+        missing=missing,
+        originalReceipt=old,
+    )
+
+
+def _comparison(folder, report, slate, pending):
+    raw, receipt, note = parts = _parts(folder)
+    if raw is None or receipt is None:
+        if pending is None or note is not None:
+            raise MissingRecord(folder.relative)
+        if receipt is not None:
+            require_id(receipt.decode("ascii"))
+        pending[folder.name] = parts
+        if raw is None:
+            return None
+    digest = sha(raw)
+    require(receipt is None or receipt == digest.encode(), "LEAGUE_COPY_HASH")
+    comparison = json.loads(raw)
+    require(
+        comparison["day"] == folder.name
+        and comparison["report"] == report
+        and comparison["slate"] == slate,
+        "LEAGUE_COPY_COMPARISON",
+    )
+    # Enforce the on-disk encoding even when the receipt is missing.
+    require(raw == compact(comparison), "LEAGUE_COPY_COMPARISON")
+    (folder / "report.json").record(raw)
+    if receipt is not None:
+        (folder / "sha256").record(receipt)
+    if note is not None:
+        info = json.loads(note)
+        expected = _note(
+            folder, report, digest, info["missing"], info["originalReceipt"]
+        )
+        require(encode(expected) == note, "LEAGUE_COPY_RECOVERY")
+        (folder / "recovery.json").record(note)
+        return expected
+    return None
+
+
+def _restore(stage, folder, report_pin, parts):
+    raw, receipt, _ = parts
+    if raw is None:
+        # Recompute only on staged, pinned inputs. No writer lock, sync or model.
+        report, digest = league.read(stage / "league" / "reports" / folder.name)
+        require(digest == report_pin, "LEAGUE_COPY_CHANGED")
+        raw = compact(benchmark.compute(stage, folder.name, report, digest))
+        require(len(raw) <= forward.LIMIT, "LEAGUE_COPY_SIZE")
+        (folder / "report.json").record(raw)
+        missing = "both" if receipt is None else "report.json"
+    else:
+        missing = "sha256"
+    digest = sha(raw)
+    (folder / "sha256").record(digest.encode())
+    old = None if receipt is None else receipt.decode("ascii")
+    info = _note(folder, report_pin, digest, missing, old)
+    (folder / "recovery.json").record(encode(info))
+    return info
+
+
+def inventory(root, day, pin, stage=None, *, pending=None):
     """Derive all filenames from the selected local chain, never from an index."""
     league.valid_day(day)
     require_id(pin)
@@ -111,6 +199,7 @@ def inventory(root, day, pin, stage=None):
     previous = prior = None
     seasons = []
     snapshots = []
+    recovered = {}
     for name in names:
         end = league.cycle(name).isoformat()
         report, digest = _record(folder / "reports" / name)
@@ -136,13 +225,9 @@ def inventory(root, day, pin, stage=None):
                 and set(slate["snapshots"]) == set(feed.ASSETS),
                 "LEAGUE_COPY_SLATE",
             )
-            comparison, _ = _record(folder / "comparisons" / name)
-            require(
-                comparison["day"] == name
-                and comparison["report"] == digest
-                and comparison["slate"] == key,
-                "LEAGUE_COPY_COMPARISON",
-            )
+            note = _comparison(folder / "comparisons" / name, digest, key, pending)
+            if note:
+                recovered[name] = note
             for asset, snap in slate["snapshots"].items():
                 snapshots.append((asset, snap, end))
             seasons.append(name)
@@ -152,8 +237,13 @@ def inventory(root, day, pin, stage=None):
     # Reject incomplete history or a wrong final pin before opening any ZIP.
     for asset, snap, end in snapshots:
         _snapshot(folder / "market", asset, snap, end)
+    if pending:
+        for name, parts in pending.items():
+            recovered[name] = _restore(
+                stage, folder / "comparisons" / name, history[name], parts
+            )
     require(marked(root) == demo, "LEAGUE_COPY_CHANGED")
-    return dict(
+    result = dict(
         schema="league-copy-v1",
         day=day,
         sha256=pin,
@@ -162,6 +252,21 @@ def inventory(root, day, pin, stage=None):
         seasons=seasons,
         files=files,
     )
+    if recovered:
+        result.update(schema="league-copy-v2", recovered=recovered)
+    return result
+
+
+def _clocks(comparison):
+    # Durations vary across runs. Only check internal consistency, after
+    # matching the independently replayed budgets and results.
+    for arm in comparison["arms"].values():
+        clocks = [arm.get(k) for k in ("cpuMs", "cpuMsPerCheck", "replayCpuMs")]
+        require(
+            all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in clocks)
+            and clocks[1] == clocks[0] / arm["checks"],
+            "LEAGUE_COPY_CLOCK",
+        )
 
 
 def replay(root, history):
@@ -181,6 +286,7 @@ def replay(root, history):
                 benchmark.stable(saved) == benchmark.stable(expected),
                 "LEAGUE_COPY_BENCHMARK",
             )
+            _clocks(saved)
         prior, previous = report, pin
 
 
@@ -202,7 +308,7 @@ def verify(root, digest):
         bounded_bytes(root / INDEX, MAX_INDEX, "LEAGUE_COPY_SIZE") == raw,
         "LEAGUE_COPY_CHANGED",
     )
-    return dict(
+    result = dict(
         status="LEAGUE_COPY_VERIFIED",
         day=actual["day"],
         sha256=actual["sha256"],
@@ -215,9 +321,12 @@ def verify(root, digest):
         archives=sum(key.endswith(".zip") for key in files),
         bytes=sum(v["bytes"] for v in files.values()),
     )
+    if "recovered" in actual:
+        result["recovered"] = actual["recovered"]
+    return result
 
 
-def create(root, day, pin, destination):
+def create(root, day, pin, destination, *, recover_comparisons=False):
     require(
         not os.path.lexists(destination)
         and not destination.resolve().is_relative_to(root.resolve()),
@@ -226,10 +335,15 @@ def create(root, day, pin, destination):
     _release_parents(destination)
     with TemporaryDirectory(dir=destination.parent, prefix=".pending-league-") as tmp:
         stage = Path(tmp) / "copy"
-        raw = encode(inventory(root, day, pin, stage))
+        pending = {} if recover_comparisons else None
+        raw = encode(inventory(root, day, pin, stage, pending=pending))
         require(len(raw) <= MAX_INDEX, "LEAGUE_COPY_SIZE")
         (stage / INDEX).write_bytes(raw)
         result = verify(stage, sha(raw))
+        if pending:
+            source = Members(root, None, {}) / "league" / "comparisons"
+            for name, parts in pending.items():
+                require(_parts(source / name) == parts, "LEAGUE_COPY_CHANGED")
         publish_new(stage, destination, "LEAGUE_COPY_DESTINATION")
     return result
 
@@ -240,13 +354,24 @@ def main(argv=None):
     build = commands.add_parser("create")
     build.add_argument("day")
     build.add_argument("--destination", required=True, type=Path)
+    build.add_argument(
+        "--recover-comparisons",
+        action="store_true",
+        help="Rebuild missing comparison files in the new copy only",
+    )
     for cmd in (build, commands.add_parser("verify")):
         cmd.add_argument("--root", required=True, type=Path)
         cmd.add_argument("--sha256", required=True)
     args = parser.parse_args(argv)
     try:
         if args.action == "create":
-            result = create(args.root, args.day, args.sha256, args.destination)
+            result = create(
+                args.root,
+                args.day,
+                args.sha256,
+                args.destination,
+                recover_comparisons=args.recover_comparisons,
+            )
         else:
             result = verify(args.root, args.sha256)
     except MissingRecord as exc:
