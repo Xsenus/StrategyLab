@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import stat
 
+from dataset import bounded_bytes
 from vision import DataError, sha
 
 DEMO = "SYNTHETIC-DEMO.txt"
@@ -83,3 +84,21 @@ def check_contents(root, files, index):
     for folder, expected in children.items():
         path = regular(root / folder, folder=True)
         require({p.name for p in path.iterdir()} == expected, "BUNDLE_CONTENTS")
+
+
+def recheck(root, files, index, raw, changed="BUNDLE_CHANGED"):
+    """Read only entries independently derived by the verifier, never index paths."""
+    # The first member may have changed during a long review of later entries.
+    # Preserve the original receipts and compare against them before returning.
+    try:
+        # A system directory above the bundle can be an alias (e.g. /tmp
+        # on macOS). Never resolve the bundle itself or any member through it.
+        root = root.parent.resolve(strict=True) / root.name
+        regular(root, folder=True)
+        for name, info in files.items():
+            data = bounded_bytes(root / name, info["bytes"], changed)
+            require(sha(data) == info["sha256"], changed)
+        check_contents(root, files, index)
+        require(bounded_bytes(root / index, len(raw), changed) == raw, changed)
+    except FileNotFoundError as exc:
+        raise DataError(changed) from exc

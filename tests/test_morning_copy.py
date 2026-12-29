@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from bundle_alias import directory_alias
 from test_history import vision
 import test_morning_calendar as examples
 
@@ -61,6 +62,45 @@ class CopyTests(unittest.TestCase):
 
     def verify(self, digest, **options):
         return self.invoke("verify", "--root", self.dest, "--sha256", digest, **options)
+
+    def change_after_calendar(self, relative):
+        review = copy.calendar.review
+
+        def changed(archive, *args):
+            result = review(archive, *args)
+            if archive.stage is None:
+                path = archive.root / relative
+                raw = path.read_bytes()
+                path.write_bytes(b"!" + raw[1:])
+            return result
+
+        self.enterContext(patch.object(copy.calendar, "review", side_effect=changed))
+
+    def test_morning_copy_below_directory_alias(self):
+        self.sample.add(0)
+        real = self.base / "physical"
+        real.mkdir()
+        alias = directory_alias(self.base / "alias", real)
+        self.dest = alias / "copy"
+        digest = self.create()["manifestSha256"]
+        self.assertEqual(self.verify(digest)["status"], "MORNING_COPY_VERIFIED")
+        link = directory_alias(self.base / "direct", self.dest)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_PATH"):
+            copy.verify(link, digest)
+
+    def test_changed_evidence_index_blocks_morning_publication(self):
+        self.sample.add(0)
+        self.change_after_calendar(copy.EVIDENCE / copy.INDEX)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_CHANGED"):
+            copy.create(self.root, self.index, self.pin(), self.first, "demo", self.dest)
+        self.assertFalse(self.dest.exists())
+
+    def test_changed_manifest_rejected_during_calendar_review(self):
+        self.sample.add(0)
+        record = self.create()
+        self.change_after_calendar(copy.MANIFEST)
+        with self.assertRaisesRegex(vision.DataError, "BUNDLE_CHANGED"):
+            copy.verify(self.dest, record["manifestSha256"])
 
     def test_move_without_originals_and_read_using_regular_calendar(self):
         self.sample.add(0)

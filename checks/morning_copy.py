@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import morning_calendar as calendar  # noqa: E402
 from atomic_directory import publish_new  # noqa: E402
-from bundle_files import DEMO, LABEL, Members, check_contents, marked, regular  # noqa: E402
+from bundle_files import DEMO, LABEL, Members, marked, recheck, regular  # noqa: E402
 from dataset import require_id, verified  # noqa: E402
 from morning import require, unique  # noqa: E402
 from vision import DataError, encode, sha  # noqa: E402
@@ -97,7 +97,7 @@ def verify(root, digest):
     actual = inventory(root, root / EVIDENCE / INDEX, info["indexSha256"],
                        date.fromisoformat(info["firstDay"]), info["scope"])
     require(encode(actual) == raw, "BUNDLE_INDEX")
-    check_contents(root, actual["files"], MANIFEST)
+    recheck(root, actual["files"], MANIFEST, raw)
     return dict(actual, status="MORNING_COPY_VERIFIED", manifestSha256=digest,
                 files=len(actual["files"]), accepted=False)
 
