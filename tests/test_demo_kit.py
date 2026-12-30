@@ -119,6 +119,113 @@ class PortableKit(unittest.TestCase):
             return {**self.pages, "summary.json": kit.encode(result)}, self.members, result
         self.enterContext(patch.object(kit, "reports", side_effect=reports))
 
+    def transfer(self):
+        packed = kit.execute(self.root, self.pin, output=self.output)
+        destination = self.output.with_name("Полученная копия")
+        return packed["zipSha256"], destination
+
+    def test_receive_publishes_only_after_verification_and_keeps_both_digests(self):
+        digest, target = self.transfer()
+        original = kit.reports.side_effect
+
+        def verify(stage, *args):
+            self.assertFalse(target.exists())
+            self.assertNotEqual(stage, target)
+            return original(stage, *args)
+
+        args = ["receive", "--archive", str(self.output), "--zip-sha256", digest.upper(),
+                "--sha256", self.pin, "--destination", str(target)]
+        with patch.object(kit, "reports", side_effect=verify), redirect_stdout(StringIO()) as out:
+            self.assertEqual(kit.main(args), 0)
+        proof = json.loads(out.getvalue())
+        self.assertEqual(proof, dict(kit.execute(target, self.pin), zipSha256=digest))
+        self.assertEqual(proof["controlsSha256"], self.pin)
+        self.assertEqual(sha(self.output.read_bytes()), digest)
+        with self.assertRaisesRegex(DataError, "KIT_EXISTS"):
+            kit.receive(self.output, digest, self.pin, target)
+        self.assertFalse(list(target.parent.glob(".demo-kit-*")))
+
+    def test_receive_checks_each_pin_before_rendering_and_leaves_no_copy(self):
+        digest, target = self.transfer()
+        for expected, pin in ((sha(b"wrong zip"), self.pin), (digest, sha(b"wrong controls"))):
+            args = ["receive", "--archive", str(self.output), "--zip-sha256", expected,
+                    "--sha256", pin, "--destination", str(target)]
+            with self.subTest(pin=pin), patch.object(kit, "reports") as render, \
+                    redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                self.assertEqual(kit.main(args), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(json.loads(err.getvalue()), {"error": "DIGEST_MISMATCH"})
+                render.assert_not_called()
+                self.assertFalse(target.exists())
+                self.assertFalse(list(target.parent.glob(".demo-kit-*")))
+
+    def test_receive_rejects_ambiguous_names_before_materializing_members(self):
+        for name in ("data-kit/../wrong", "data-kit/DATA/other", "data-kit/data",
+                     "data-kit/file.", "data-kit/CON.log", "other.txt"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp).resolve()
+                archive, target = folder / "test.zip", folder / "copy"
+                with ZipFile(archive, "w") as stream:
+                    stream.writestr("data-kit/data/.release.lock", b"")
+                    stream.writestr(name, b"")
+                with patch.object(ZipFile, "open", side_effect=AssertionError("unexpected read")), \
+                        self.assertRaisesRegex(DataError, "KIT_NAME|KIT_CONTENTS"):
+                    kit.receive(archive, sha(archive.read_bytes()), self.pin, target)
+                self.assertEqual(list(folder.iterdir()), [archive])
+
+    def test_receive_rejects_duplicates_and_limits_before_rendering(self):
+        digest, target = self.transfer()
+        with self.assertRaisesRegex(DataError, "KIT_NAME"):
+            kit.check_names(["data-kit/x", "data-kit/x"])
+        for limit in ("MAX_ZIP_BYTES", "MAX_EXPANDED_BYTES", "MAX_MEMBERS"):
+            with self.subTest(limit=limit), patch.object(kit, limit, 1), \
+                    patch.object(kit, "reports") as render, self.assertRaisesRegex(DataError, "KIT_ZIP_SIZE"):
+                kit.receive(self.output, digest, self.pin, target)
+            render.assert_not_called()
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".demo-kit-*")))
+
+    def test_receive_diagnoses_m1_without_publishing_a_partial_copy(self):
+        digest, target = self.transfer()
+        mismatch = kit.m1_review.EnvironmentMismatch("history", {"code": {}}, {"vision": "1"}, {})
+        args = ["receive", "--archive", str(self.output), "--zip-sha256", digest, "--diagnose",
+                "--sha256", self.pin, "--destination", str(target)]
+        with patch.object(kit, "reports", side_effect=mismatch), \
+                redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertEqual(kit.main(args), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(json.loads(err.getvalue()), {"error": "M1_ENVIRONMENT", "environment": mismatch.details})
+        self.assertFalse(target.exists())
+        self.assertFalse(list(target.parent.glob(".demo-kit-*")))
+
+    def test_receive_discards_stage_on_late_change_failure_or_competing_destination(self):
+        digest, target = self.transfer()
+        saved = self.output.read_bytes()
+        original = kit.reports.side_effect
+        for case, message in (("page", "DIGEST_MISMATCH"), ("archive", "DIGEST_MISMATCH"),
+                              ("competing", "KIT_EXISTS")):
+            def during_check(stage, *args):
+                result = original(stage, *args)
+                if case == "page":
+                    (stage / kit.LAB).write_bytes(b"different")
+                elif case == "archive":
+                    self.output.write_bytes(b"edited")
+                else:
+                    target.mkdir()
+                    (target / "owner.txt").write_bytes(b"theirs")
+                return result
+
+            self.output.write_bytes(saved)
+            with self.subTest(case=case), patch.object(kit, "reports", side_effect=during_check), \
+                    self.assertRaisesRegex(DataError, message):
+                kit.receive(self.output, digest, self.pin, target)
+            self.assertFalse(list(target.parent.glob(".demo-kit-*")))
+            if case == "competing":
+                self.assertEqual([p.name for p in target.iterdir()], ["owner.txt"])
+                self.assertEqual((target / "owner.txt").read_bytes(), b"theirs")
+            else:
+                self.assertFalse(target.exists())
+
     def test_rebuilds_published_pages_and_leaves_private_reports_behind(self):
         (self.root / kit.M1).write_bytes(b"changed")
         (self.root / "owner.local.json").write_bytes(b"private")

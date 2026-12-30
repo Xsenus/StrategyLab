@@ -132,8 +132,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
           $info = $packed | ConvertFrom-Json
           if ($info.zipSha256 -ne (Get-FileHash -LiteralPath $zip).Hash) { throw 'Changed ZIP' }
-          & $python -I -B -m zipfile -e $zip $copy
+          $received = & $python -I -B checks/demo_kit.py receive --archive $zip --zip-sha256 $info.zipSha256 --sha256 $pin --destination $copy
           if ($LASTEXITCODE -ne 0) { throw 'Transfer failed' }
+          $transfer = $received | ConvertFrom-Json
+          if ($transfer.status -ne 'DEMO_KIT_VERIFIED' -or $transfer.zipSha256 -cne $info.zipSha256 -or
+              $transfer.controlsSha256 -cne $pin) { throw 'Mismatched transfer' }
           $checked = & $python -I -B checks/demo_kit.py verify --root $copy --sha256 $pin
           if ($LASTEXITCODE -ne 0) { throw 'Verification failed' }
           $result = $checked | ConvertFrom-Json
@@ -194,7 +197,7 @@ jobs:
           & $python -I -B -m zipfile -e $zip $kit
           if ($LASTEXITCODE -ne 0) { throw 'Extraction failed' }
           Set-Location -LiteralPath $kit
-          foreach ($action in 'Check','Files','Install','Verify') {
+          foreach ($action in 'Check','Files','Install','Verify','Demo') {
             pwsh -NoProfile -NonInteractive -File ./Stand.ps1 -Action $action -PythonExe $python
             if ($LASTEXITCODE -ne 0) { throw "Failed $action" }
           }

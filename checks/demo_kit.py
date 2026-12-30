@@ -1,6 +1,7 @@
-"""Package verified local DEMO results or recheck the expanded portable kit."""
+"""Package, receive or recheck a portable DEMO kit."""
 
 import argparse
+from io import BytesIO
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -9,6 +10,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
+from zlib import error as ZlibError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import control_review  # noqa: E402
@@ -16,6 +18,7 @@ import demo_controls  # noqa: E402
 import demo_rehearsal  # noqa: E402
 import m1_review  # noqa: E402
 import validation_audit  # noqa: E402
+from atomic_directory import publish_new  # noqa: E402
 from bundle_files import check_contents, require  # noqa: E402
 from contracts import unique_object  # noqa: E402
 import dataset  # noqa: E402
@@ -28,6 +31,9 @@ M1 = "StrategyLab-M1.html"
 LAB = "StrategyLab-DEMO.html"
 LEDGERS = "StrategyLab-Controls.html"
 CHECKSUMS = "CHECKSUMS.txt"
+MAX_ZIP_BYTES = 64 * 1024 * 1024
+MAX_EXPANDED_BYTES = 256 * 1024 * 1024
+MAX_MEMBERS = 4096
 
 
 def safe_name(name):
@@ -85,8 +91,14 @@ def checksums(pages, inventories):
             require(safe_name(name), "KIT_NAME")
             files[folder + "/" + name] = dataset.require_id(digest)
     names = sorted(files)
+    check_names(names)
+    return "".join(f"{files[n]}  {n}\n" for n in names).encode("ascii")
+
+
+def check_names(names):
     # Every component must have one spelling and one type after extraction.
     # A file named DATA would otherwise shadow the directory data on Windows.
+    require(len(set(names)) == len(names), "KIT_NAME")
     entries = {}
     for name in names:
         parts = name.split("/")
@@ -94,7 +106,6 @@ def checksums(pages, inventories):
             prefix = "/".join(parts[:count])
             item = (prefix, count == len(parts))
             require(entries.setdefault(prefix.lower(), item) == item, "KIT_NAME")
-    return "".join(f"{files[n]}  {n}\n" for n in names).encode("ascii")
 
 
 def recheck_inputs(root, inventories):
@@ -171,12 +182,67 @@ def execute(root, pin, *, output=None):
     return dict(result, status="DEMO_KIT_VERIFIED", files=len(pages) + sum(map(len, inventories.values())))
 
 
+def read_zip(path, digest):
+    raw = dataset.bounded_bytes(path, MAX_ZIP_BYTES, "KIT_ZIP_SIZE")
+    require(sha(raw) == digest, "DIGEST_MISMATCH")
+    return raw
+
+
+def unpack(raw, stage):
+    # Inspect the complete list before creating files. Only materialize ordinary
+    # files from the pinned bytes, never output paths or permissions from a ZIP.
+    with ZipFile(BytesIO(raw)) as archive:
+        members = archive.infolist()
+        require(len(members) <= MAX_MEMBERS and
+                sum(item.file_size for item in members) <= MAX_EXPANDED_BYTES, "KIT_ZIP_SIZE")
+        pages = {M1, LAB, LEDGERS, "summary.json", CHECKSUMS}
+        names = [item.filename for item in members]
+        for item in members:
+            name = item.filename
+            require(item.orig_filename == name and len(name) <= 1024 and safe_name(name), "KIT_NAME")
+            require(name in pages or name.startswith((DATA + "/", CONTROLS + "/")), "KIT_CONTENTS")
+        check_names(names)
+        require(pages.issubset(names) and f"{CONTROLS}/{demo_controls.MANIFEST}" in names, "KIT_CONTENTS")
+        for item in members:
+            target = stage / item.filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(archive.read(item))
+
+
+def receive(archive, zip_pin, pin, destination):
+    """Verify a sender's two independent pins before publishing a new directory."""
+    archive, destination = archive.absolute(), destination.absolute()
+    require(all(".." not in p.parts and not p.drive.startswith("\\\\") and ":" not in p.name
+                and not p.is_reserved() for p in (archive, destination)), "KIT_DESTINATION")
+    dataset._release_parents(destination)
+    require(not os.path.lexists(destination), "KIT_EXISTS")
+    digest = dataset.require_id(zip_pin.lower())
+    dataset.require_id(pin)
+    raw = read_zip(archive, digest)
+    with TemporaryDirectory(dir=destination.parent, prefix=".demo-kit-") as private:
+        stage = Path(private) / "kit"
+        stage.mkdir()
+        unpack(raw, stage)
+        del raw
+        load(stage / CONTROLS / demo_controls.MANIFEST, pin)
+        result = execute(stage, pin)
+        read_zip(archive, digest)
+        publish_new(stage, destination, "KIT_EXISTS")
+    return dict(result, zipSha256=digest)
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = cli.add_subparsers(dest="action", required=True)
-    for action in ("pack", "verify"):
+    for action in ("pack", "verify", "receive"):
         sub = commands.add_parser(action, allow_abbrev=False)
-        sub.add_argument("--root", type=Path, required=True, help="Folder with data-kit and control-kit")
+        if action == "receive":
+            sub.add_argument("--archive", type=Path, required=True, help="Local ZIP from pack")
+            sub.add_argument("--zip-sha256", required=True, help="Independent SHA-256 of the ZIP")
+            sub.add_argument("--destination", type=Path, required=True, help="New folder for the verified copy")
+        else:
+            sub.add_argument("--root", type=Path, required=True, help="Folder with data-kit and control-kit")
         sub.add_argument("--sha256", required=True, help="Independent control-kit/controls.json SHA-256")
         if action == "pack":
             sub.add_argument("--output", type=Path, required=True, help="New ZIP outside the kit")
@@ -185,15 +251,18 @@ def main(argv=None):
                              help="Name mismatched M1 modules and dependencies on verification failure")
     args = cli.parse_args(argv)
     try:
-        result = execute(args.root, args.sha256, output=getattr(args, "output", None))
+        if args.action == "receive":
+            result = receive(args.archive, args.zip_sha256, args.sha256, args.destination)
+        else:
+            result = execute(args.root, args.sha256, output=getattr(args, "output", None))
     except DataError as error:
         failure = dict(error=str(error).split()[0])
-        if args.action == "verify" and args.diagnose and isinstance(error, m1_review.EnvironmentMismatch):
+        if getattr(args, "diagnose", False) and isinstance(error, m1_review.EnvironmentMismatch):
             failure["environment"] = error.details
         print(json.dumps(failure), file=sys.stderr)
         return 2
     except (OSError, ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RuntimeError,
-            sqlite3.Error, BadZipFile):
+            sqlite3.Error, BadZipFile, ZlibError, EOFError):
         print('{"error":"KIT_INPUT"}', file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
