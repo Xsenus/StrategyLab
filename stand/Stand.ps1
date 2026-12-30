@@ -176,8 +176,9 @@ try {
         $pin = $native.controlsSha256
         $packed = Invoke-LabTool $py @('-I','-B','checks/demo_kit.py','pack','--root',$exercise,'--sha256',$pin,'--output',$archive) | ConvertFrom-Json
         if ($packed.status -ne 'DEMO_KIT_CREATED' -or $packed.holdoutRead -or $packed.disclosureAuthorized -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $packed.zipSha256) { throw 'ZIP mismatch' }
-        Invoke-LabTool $py @('-I','-B','-m','zipfile','-e',$archive,$demo)
-        $proof = Invoke-LabTool $py @('-I','-B','checks/demo_kit.py','verify','--root',$demo,'--sha256',$pin) | ConvertFrom-Json
+        $proof = Invoke-LabTool $py @('-I','-B','checks/demo_kit.py','receive','--archive',$archive,
+            '--zip-sha256',$packed.zipSha256,'--sha256',$pin,'--destination',$demo) | ConvertFrom-Json
+        if ($proof.zipSha256 -cne $packed.zipSha256 -or $proof.controlsSha256 -cne $pin) { throw 'DEMO transfer mismatch' }
         if ($proof.status -ne 'DEMO_KIT_VERIFIED' -or $proof.holdoutRead -or $proof.disclosureAuthorized -or $proof.calendarDays -ne 0 -or $proof.accepted -or $proof.files -ne $packed.files -or $proof.verifiedRows -ne 4386 -or $proof.manifestSha256 -ne $native.manifestSha256) { throw 'Unexpected DEMO result' }
         $proof | Select-Object status,files,verifiedRows,decision,holdoutRead,accepted,controlsSha256,manifestSha256 | ConvertTo-Json -Compress
         $packed | Select-Object zipSha256 | ConvertTo-Json -Compress

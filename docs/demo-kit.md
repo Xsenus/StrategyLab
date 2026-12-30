@@ -53,22 +53,22 @@ $python = (Get-Command python -CommandType Application | Select-Object -First 1)
 $zip = (Get-Item -LiteralPath (Read-Host 'Полученный ZIP')).FullName
 $expected = Read-Host 'SHA-256 ZIP из описи отправителя'
 $pin = Read-Host 'SHA-256 controls.json из описи отправителя'
-if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'ZIP изменён' }
 $base = (Get-Item -LiteralPath (Read-Host 'Отдельная приватная папка вне комплекта, истории и Git')).FullName
 $copy = Join-Path $base ("copy-" + [guid]::NewGuid())
-if (Test-Path -LiteralPath $copy) { throw 'Выберите свободный путь' }
-& $python -I -B -m zipfile -e $zip $copy
-if ($LASTEXITCODE -ne 0) { throw 'Распаковка не удалась' }
-& $python -I -B checks/demo_kit.py verify --root $copy --sha256 $pin
+& $python -I -B checks/demo_kit.py receive --archive $zip --zip-sha256 $expected --sha256 $pin --destination $copy
 if ($LASTEXITCODE -ne 0) { throw 'Сверка не пройдена' }
 ```
 
-Ожидаются `DEMO_KIT_VERIFIED`, решение `NO_CANDIDATE`, 36 вариантов и 4 386 проверенных дневных записей по контрольным счетам. При `KIT_CONTENTS` сверьте состав папки. При `DIGEST_MISMATCH` проверьте версию шаблонов и целостность файлов. При `KIT_EXISTS` или `KIT_DESTINATION` выберите свободное имя вне исходной папки. В случае ошибки проверка выдаёт код 2 и не исправляет данные.
+Команда `receive` сверяет SHA-256 архива до распаковки, проверяет имена файлов и разворачивает комплект во временной папке рядом с `$copy`. Затем она сверяет `controls.json`, пересчитывает отчёты и повторно читает исходный ZIP. Только после этого появляется готовая папка `$copy`. Даже если другой процесс успел занять это имя, его файлы сохранятся. Не перемещайте архив до завершения команды.
+
+Ожидаются `DEMO_KIT_VERIFIED`, обе контрольные суммы, решение `NO_CANDIDATE`, 36 вариантов и 4 386 проверенных дневных записей по контрольным счетам. Для повторной сверки уже полученной папки выполните `& $python -I -B checks/demo_kit.py verify --root $copy --sha256 $pin`.
+
+При ошибке проверки команда возвращает код 2. При `KIT_CONTENTS` или `KIT_NAME` сверьте состав комплекта. При `DIGEST_MISMATCH` проверьте суммы отправителя, версию шаблонов и целостность файлов. При `KIT_EXISTS` или `KIT_DESTINATION` выберите свободное имя вне исходной папки. При `KIT_ZIP_SIZE` проверьте, что получили именно учебный комплект. Для переноса предусмотрено до 64 МиБ в ZIP, 256 МиБ после распаковки и 4 096 файлов.
 
 При `M1_ENVIRONMENT` повторите проверку с диагностикой в том же окружении.
 
 ```powershell
-& $python -I -B checks/demo_kit.py verify --root $copy --sha256 $pin --diagnose
+& $python -I -B checks/demo_kit.py receive --archive $zip --zip-sha256 $expected --sha256 $pin --destination $copy --diagnose
 ```
 
 Команда сохраняет код выхода 2 и пишет в stderr причину первого расхождения. Например, при смене двух модулей проекта ответ будет таким.
